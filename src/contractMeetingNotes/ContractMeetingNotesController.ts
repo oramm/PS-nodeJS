@@ -74,14 +74,36 @@ export default class ContractMeetingNotesController extends BaseController<
     ): Promise<ContractMeetingNote> {
         const instance = this.getInstance();
         ContractMeetingNoteValidator.validateEditPayload(payload);
+        const existingItems = await instance.repository.find([{ id: payload.id }]);
+        const existing = existingItems[0];
+        if (!existing) {
+            throw new Error(`ContractMeetingNote with id=${payload.id} not found`);
+        }
         const note = new ContractMeetingNote({
             id: payload.id,
-            contractId: payload.contractId ?? 0,
-            meetingId: payload.meetingId,
-            sequenceNumber: 0,
-            title: payload.title ?? '',
-            description: payload.description,
-            meetingDate: payload.meetingDate,
+            contractId:
+                payload.contractId !== undefined
+                    ? payload.contractId
+                    : existing.contractId,
+            meetingId:
+                payload.meetingId !== undefined
+                    ? payload.meetingId
+                    : existing.meetingId,
+            sequenceNumber: existing.sequenceNumber,
+            title:
+                payload.title !== undefined
+                    ? payload.title.trim()
+                    : existing.title,
+            description:
+                payload.description !== undefined
+                    ? payload.description
+                    : existing.description,
+            meetingDate:
+                payload.meetingDate !== undefined
+                    ? payload.meetingDate
+                    : existing.meetingDate,
+            protocolGdId: existing.protocolGdId,
+            createdByPersonId: existing.createdByPersonId,
         });
         await instance.repository.editInDb(note);
         return note;
@@ -328,20 +350,27 @@ export default class ContractMeetingNotesController extends BaseController<
                 }));
 
                 if (hasNamedRanges) {
-                    const docForCheck = (
-                        await ToolsDocs.getDocument(authClient, documentId)
-                    ).data;
-                    const agendaRange = ToolsDocs.getNamedRangeByName(
-                        docForCheck,
-                        'AGENDA_SECTION',
-                    );
-                    if (!agendaRange) {
-                        const agendaMsg =
-                            'Szablon Google Docs nie zawiera znacznika #ENVI#AGENDA_SECTION# — punkty agendy nie zostały wstawione. Dodaj ten znacznik do szablonu protokołu.';
-                        console.warn(
-                            'ContractMeetingNotesController: ' + agendaMsg,
+                    try {
+                        const docForCheck = (
+                            await ToolsDocs.getDocument(authClient, documentId)
+                        ).data;
+                        const agendaRange = ToolsDocs.getNamedRangeByName(
+                            docForCheck,
+                            'AGENDA_SECTION',
                         );
-                        warnings.push(agendaMsg);
+                        if (!agendaRange) {
+                            const agendaMsg =
+                                'Szablon Google Docs nie zawiera znacznika #ENVI#AGENDA_SECTION# — punkty agendy nie zostały wstawione. Dodaj ten znacznik do szablonu protokołu.';
+                            console.warn(
+                                'ContractMeetingNotesController: ' + agendaMsg,
+                            );
+                            warnings.push(agendaMsg);
+                        }
+                    } catch (rangeCheckError) {
+                        console.warn(
+                            'ContractMeetingNotesController: nie udało się zweryfikować znacznika AGENDA_SECTION',
+                            rangeCheckError,
+                        );
                     }
                 }
 
