@@ -105,6 +105,17 @@ export default class ContractMeetingNotesController extends BaseController<
             protocolGdId: existing.protocolGdId,
             createdByPersonId: existing.createdByPersonId,
         });
+        if (note.meetingId) {
+            const conflicts = await instance.repository.find([
+                { meetingId: note.meetingId },
+            ]);
+            const duplicate = conflicts.find((item) => item.id !== note.id);
+            if (duplicate) {
+                throw new Error(
+                    `ContractMeetingNote for meetingId=${note.meetingId} already exists`,
+                );
+            }
+        }
         await instance.repository.editInDb(note);
         return note;
     }
@@ -132,6 +143,24 @@ export default class ContractMeetingNotesController extends BaseController<
                 async (conn) => {
                     if (!payload.contractId) {
                         throw new Error('contractId is required');
+                    }
+                    if (payload.meetingId) {
+                        const [existingMeetingNotes] = await conn.execute(
+                            `SELECT Id
+                             FROM ContractMeetingNotes
+                             WHERE MeetingId = ?
+                             LIMIT 1
+                             FOR UPDATE`,
+                            [payload.meetingId],
+                        );
+                        if (
+                            Array.isArray(existingMeetingNotes) &&
+                            existingMeetingNotes.length > 0
+                        ) {
+                            throw new Error(
+                                `ContractMeetingNote for meetingId=${payload.meetingId} already exists`,
+                            );
+                        }
                     }
 
                     const createContext =
@@ -348,6 +377,7 @@ export default class ContractMeetingNotesController extends BaseController<
                         : arr.name || 'Punkt agendy',
                     body: arr.description || ' ',
                 }));
+                let canInsertAgenda = true;
 
                 if (hasNamedRanges) {
                     try {
@@ -365,20 +395,24 @@ export default class ContractMeetingNotesController extends BaseController<
                                 'ContractMeetingNotesController: ' + agendaMsg,
                             );
                             warnings.push(agendaMsg);
+                            canInsertAgenda = false;
                         }
                     } catch (rangeCheckError) {
                         console.warn(
                             'ContractMeetingNotesController: nie udało się zweryfikować znacznika AGENDA_SECTION',
                             rangeCheckError,
                         );
+                        canInsertAgenda = false;
                     }
                 }
 
-                await ToolsDocs.insertAgendaStructure(
-                    authClient,
-                    documentId,
-                    agendaItems,
-                );
+                if (canInsertAgenda) {
+                    await ToolsDocs.insertAgendaStructure(
+                        authClient,
+                        documentId,
+                        agendaItems,
+                    );
+                }
             }
         }
         return warnings;
