@@ -31,6 +31,12 @@ import { isValidNipChecksum } from '../aqmSync/AqmSync';
 
 const OUTBOX_TABLE = 'FidmanSyncOutbox';
 const PUSH_PATH = '/api/ps-sync';
+// Krótka próba blokady; zajętą dostawę ponowi drainer.
+const FOLDERS_DELIVERY_LOCK_SECONDS = 5;
+// Ogranicza także oczekiwanie na treść odpowiedzi FIDmana.
+const DELIVERY_TIMEOUT_MS = 15_000;
+// Limit prób drainera; ten sam próg rozstrzyga, czy umowa jest jeszcze „do dostarczenia".
+const FIDMAN_OUTBOX_MAX_ATTEMPTS = 10;
 
 type AnyContract = ContractOur | ContractOther;
 
@@ -39,7 +45,8 @@ export type FidmanKind =
     | 'entity.upsert'
     | 'project.upsert'
     | 'user.upsert'
-    | 'contract.personnel';
+    | 'contract.personnel'
+    | 'contract.folders';
 
 export type FidmanRole = 'EMPLOYER' | 'ENGINEER' | 'CONTRACTOR';
 
@@ -103,7 +110,196 @@ export type FidmanEnvelope =
     | { kind: 'entity.upsert'; payload: FidmanEntityPayload }
     | { kind: 'project.upsert'; payload: FidmanProjectPayload }
     | { kind: 'user.upsert'; payload: FidmanUserPayload }
-    | { kind: 'contract.personnel'; payload: FidmanPersonnelPayload };
+    | { kind: 'contract.personnel'; payload: FidmanPersonnelPayload }
+    | { kind: 'contract.folders'; payload: FidmanFoldersPayload };
+
+export type FidmanFoldersPayload = {
+    folderSetVersion: number;
+    legacyContractId: number;
+    contractFolderId: string | null;
+    cases: { psCaseId: number; psCaseTypeId: number; folderId: string }[];
+};
+
+/** Pełna lista kamieni 50, włącznie z podsprawami i sprawami zamkniętymi. */
+export async function buildContractFoldersPayload(
+    contractId: number,
+    conn: mysql.PoolConnection
+): Promise<{ kind: 'contract.folders'; payload: Omit<FidmanFoldersPayload, 'folderSetVersion'> }> {
+    const [contracts] = await conn.query(
+        'SELECT GdFolderId FROM Contracts WHERE Id = ? FOR UPDATE', [contractId]
+    );
+    const contract = (contracts as any[])[0];
+    if (!contract) throw new Error(`Nie znaleziono umowy ${contractId}.`);
+    const [rows] = await conn.query(
+        `SELECT c.Id, c.TypeId, c.GdFolderId
+         FROM Cases c JOIN Milestones m ON m.Id = c.MilestoneId
+         WHERE m.ContractId = ? AND m.TypeId = 50
+         ORDER BY c.Id FOR UPDATE`, [contractId]
+    );
+    const cases: FidmanFoldersPayload['cases'] = [];
+    for (const row of rows as any[]) {
+        // Kolumna dopuszcza NULL, a FIDman odrzuciłby cały komplet z jednym psCaseTypeId bez wartości.
+        if (row.TypeId == null) {
+            console.warn(`[FidmanSync] Pominięto sprawę bez rodzaju: umowa ${contractId}, sprawa ${row.Id}.`);
+            continue;
+        }
+        // Wzorzec driveFolderId z contractFoldersPayloadSchema po stronie FIDmana.
+        if (!row.GdFolderId || !/^[A-Za-z0-9_-]{10,128}$/.test(row.GdFolderId)) {
+            console.warn(`[FidmanSync] Pominięto sprawę bez poprawnego folderu: umowa ${contractId}, sprawa ${row.Id}.`);
+            continue;
+        }
+        cases.push({ psCaseId: row.Id, psCaseTypeId: row.TypeId, folderId: row.GdFolderId });
+    }
+    let contractFolderId = contract.GdFolderId || null;
+    if (contractFolderId && !/^[A-Za-z0-9_-]{10,128}$/.test(contractFolderId)) {
+        console.warn(`[FidmanSync] Pominięto niepoprawny folder umowy ${contractId}.`);
+        contractFolderId = null;
+    }
+    return {
+        kind: 'contract.folders',
+        payload: { legacyContractId: contractId, contractFolderId, cases },
+    };
+}
+
+/** Wywoływać w transakcji zapisu; force jest dla jednorazowego dopchnięcia. */
+export async function enqueueFidmanFoldersPush(
+    contractId: number,
+    conn: mysql.PoolConnection,
+    force = false
+): Promise<number | null> {
+    // Blokada umowy szereguje równoległe porównania i wpisy, także gdy kolejka jest pusta.
+    const [contracts] = await conn.query(
+        'SELECT TypeId, FidmanSyncEnabled FROM Contracts WHERE Id = ? FOR UPDATE', [contractId]
+    );
+    const contract = (contracts as any[])[0];
+    if (!contract || !isFidmanSyncEligible({
+        typeId: contract.TypeId, fidmanSyncEnabled: !!contract.FidmanSyncEnabled,
+    })) return null;
+    const envelope = await buildContractFoldersPayload(contractId, conn);
+    if (!force) {
+        const [rows] = await conn.query(
+            `SELECT Payload, Status FROM ${OUTBOX_TABLE}
+             WHERE Kind = 'contract.folders' AND RefId = ?
+             ORDER BY Id DESC LIMIT 1 FOR UPDATE`, [contractId]
+        );
+        const latest = (rows as any[])[0];
+        if (latest && ['PENDING', 'SENT'].includes(latest.Status)) {
+            const previous = typeof latest.Payload === 'string'
+                ? JSON.parse(latest.Payload) : latest.Payload;
+            // MariaDB może zmienić kolejność kluczy JSON; porównujemy jawne pola migawki.
+            if (previous.legacyContractId === envelope.payload.legacyContractId &&
+                previous.contractFolderId === envelope.payload.contractFolderId &&
+                Array.isArray(previous.cases) && previous.cases.length === envelope.payload.cases.length &&
+                previous.cases.every((entry: any, i: number) => {
+                    const current = envelope.payload.cases[i];
+                    return entry.psCaseId === current.psCaseId &&
+                        entry.psCaseTypeId === current.psCaseTypeId && entry.folderId === current.folderId;
+                })) return null;
+        }
+    }
+    const id = await enqueueRow(envelope, contractId, conn);
+    await conn.execute(
+        `UPDATE ${OUTBOX_TABLE}
+         SET Status = 'SKIPPED', SkipReason = 'SUPERSEDED', LastError = NULL
+         WHERE Kind = 'contract.folders' AND RefId = ? AND Id < ?
+           AND Status IN ('PENDING', 'FAILED')`, [contractId, id]
+    );
+    return id;
+}
+
+/** Blokuje wszystkie umowy przed zapisem kamieni/spraw lub składaniem migawek. */
+export async function lockFidmanFoldersContracts(
+    contractIds: (number | undefined)[],
+    conn: mysql.PoolConnection
+): Promise<number[]> {
+    const ids = [...new Set(contractIds)]
+        .filter((id): id is number => id != null).sort((a, b) => a - b);
+    for (const id of ids) {
+        await conn.query('SELECT Id FROM Contracts WHERE Id = ? FOR UPDATE', [id]);
+    }
+    return ids;
+}
+
+/** Rozwiązuje i blokuje również starą umowę sprawy przed przeniesieniem/usunięciem. */
+export async function findAndLockFidmanFoldersContractIds(
+    milestoneIds: number[],
+    conn: mysql.PoolConnection,
+    caseId?: number,
+    additionalContractIds: (number | undefined)[] = []
+): Promise<number[]> {
+    const ids = [...new Set(milestoneIds)].filter((id) => id != null);
+    if (!ids.length && !caseId) return lockFidmanFoldersContracts(additionalContractIds, conn);
+    const sql = (locking = false) => `SELECT DISTINCT m.ContractId FROM Milestones m
+         WHERE ${ids.length ? `m.Id IN (${ids.map(() => '?').join(',')})` : '0'}
+         ${caseId ? `OR m.Id = (SELECT MilestoneId FROM Cases WHERE Id = ?${locking ? ' FOR UPDATE' : ''})` : ''}
+         ${locking ? 'FOR UPDATE' : ''}`;
+    const params = [...ids, ...(caseId ? [caseId] : [])];
+    const [rows] = await conn.query(sql(), params);
+    const locked = await lockFidmanFoldersContracts([
+        ...additionalContractIds, ...(rows as any[]).map((row) => row.ContractId),
+    ], conn);
+    // Blokujący odczyt także wewnątrz podzapytania widzi bieżącego właściciela przy REPEATABLE READ.
+    const [current] = await conn.query(sql(true), params);
+    const missing = (current as any[]).map((row) => row.ContractId)
+        .filter((id) => id != null && !locked.includes(id));
+    // Dobranie blokady poza kolejnością jest świadome: podwójny wyścig przeniesień jest skrajnie rzadki.
+    return [...locked, ...await lockFidmanFoldersContracts(missing, conn)].sort((a, b) => a - b);
+}
+
+/** Umowy, których komplet zmieni kaskadowe usunięcie rodzaju. */
+export async function findFidmanFoldersContractsForType(
+    kind: 'case' | 'milestone', typeId: number
+): Promise<number[]> {
+    const rows = await ToolsDb.getQueryCallbackAsync(
+        kind === 'case'
+            ? `SELECT DISTINCT m.ContractId FROM Milestones m JOIN Cases c ON c.MilestoneId = m.Id
+               WHERE m.TypeId = 50 AND c.TypeId = ? AND m.ContractId IS NOT NULL`
+            : `SELECT DISTINCT m.ContractId FROM Milestones m
+               WHERE m.TypeId = 50 AND m.TypeId = ? AND m.ContractId IS NOT NULL`,
+        undefined, [typeId]
+    ) as { ContractId: number }[];
+    return rows.map((row) => row.ContractId);
+}
+
+export async function deliverFidmanFoldersAfterCommit(ids: number[]): Promise<void> {
+    for (const id of ids) {
+        await tryDeliverAfterCommit(id).catch((err) =>
+            console.error('[FidmanSync] folder delivery error:', err)
+        );
+    }
+}
+
+/** Bez conn zapis użytkownika jest już zatwierdzony: błąd synchronizacji tylko logujemy. */
+export async function enqueueFidmanFoldersForContracts(
+    contractIds: (number | undefined)[],
+    conn?: mysql.PoolConnection,
+    force = false
+): Promise<number[]> {
+    const contracts = [...new Set(contractIds)]
+        .filter((id): id is number => id != null).sort((a, b) => a - b);
+    if (!contracts.length) return [];
+    if (!conn) {
+        try {
+            const ids = await ToolsDb.transaction<number[]>(async (connection) =>
+                enqueueFidmanFoldersForContracts(contracts, connection, force)
+            );
+            void deliverFidmanFoldersAfterCommit(ids).catch((err) =>
+                console.error('[FidmanSync] folder delivery error:', err)
+            );
+            return ids;
+        } catch (err) {
+            console.error('[FidmanSync] folder enqueue after save error:', err);
+            return [];
+        }
+    }
+    await lockFidmanFoldersContracts(contracts, conn);
+    const ids: number[] = [];
+    for (const contractId of contracts) {
+        const id = await enqueueFidmanFoldersPush(contractId, conn, force);
+        if (id !== null) ids.push(id);
+    }
+    return ids;
+}
 
 export type FidmanPersonnelPayload = {
     legacyContractId: number;
@@ -357,7 +553,7 @@ export function buildProjectUpsert(project: Project): FidmanEnvelope {
  * commits atomically with the business write — or not at all. Returns insertId.
  */
 async function enqueueRow(
-    envelope: FidmanEnvelope,
+    envelope: FidmanEnvelope | { kind: 'contract.folders'; payload: Omit<FidmanFoldersPayload, 'folderSetVersion'> },
     refId: number | undefined,
     conn: mysql.PoolConnection
 ): Promise<number> {
@@ -371,11 +567,15 @@ async function enqueueRow(
 
 export async function enqueueFidmanContractPush(
     contract: AnyContract,
-    conn: mysql.PoolConnection
+    conn: mysql.PoolConnection,
+    foldersOutboxIds: number[] = [],
+    forceFolders = false
 ): Promise<number> {
+    await lockFidmanFoldersContracts([(contract as any).id], conn);
     const project = await new ProjectRepository().findForContract(contract.id!, conn);
     const id = await enqueueRow(buildContractPayload(contract, project), contract.id, conn);
     await enqueueFidmanPersonnelPush((contract as any).id, conn);
+    foldersOutboxIds.push(...await enqueueFidmanFoldersForContracts([(contract as any).id], conn, forceFolders));
     return id;
 }
 
@@ -628,12 +828,12 @@ function parsePayload(raw: any): any {
     return typeof raw === 'string' ? JSON.parse(raw) : raw;
 }
 
-async function markFailed(row: OutboxRow, error: string): Promise<void> {
+async function markFailed(row: OutboxRow, error: string, conn?: mysql.PoolConnection): Promise<void> {
     await ToolsDb.executeSQL(
         `UPDATE ${OUTBOX_TABLE}
          SET Status = 'FAILED', Attempts = Attempts + 1, LastError = ?
-         WHERE Id = ?`,
-        [error?.slice(0, 60000) ?? null, row.Id]
+         WHERE Id = ?${row.Kind === 'contract.folders' ? " AND Status IN ('PENDING', 'FAILED')" : ''}`,
+        [error?.slice(0, 60000) ?? null, row.Id], ...(conn ? [conn] : [])
     );
 }
 
@@ -646,42 +846,100 @@ async function markFailed(row: OutboxRow, error: string): Promise<void> {
  */
 export async function deliverOutboxRow(
     row: OutboxRow
-): Promise<'SENT' | 'FAILED' | 'SKIPPED'> {
+): Promise<'SENT' | 'FAILED' | 'SKIPPED' | null> {
+    if (row.Kind !== 'contract.folders') return deliverUnlockedOutboxRow(row);
+    const lockName = `fidman:contract.folders:${row.RefId}`;
+    let conn: mysql.PoolConnection | undefined;
+    let acquired = false;
+    let destroyConn = false;
+    try {
+        conn = await ToolsDb.getPoolConnectionWithTimeout();
+        const [locks] = await conn.query('SELECT GET_LOCK(?, ?) AS Acquired',
+            [lockName, FOLDERS_DELIVERY_LOCK_SECONDS]);
+        acquired = (locks as any[])[0]?.Acquired === 1;
+        if (!acquired) return null;
+        // Komplet nie wyprzedza umowy: bez SENT i z wpisem umowy jeszcze możliwym do dostarczenia
+        // czeka na drainer. Umowa martwa (próby wyczerpane) albo pominięta nie wstrzymuje kompletu.
+        const [rows] = await conn.query(
+            `SELECT Id, Kind, RefId, Payload, Status, Attempts, SkipReason FROM ${OUTBOX_TABLE}
+             WHERE Id = ? AND Status IN ('PENDING', 'FAILED')
+               AND NOT EXISTS (SELECT 1 FROM ${OUTBOX_TABLE} newer
+                   WHERE newer.Kind = 'contract.folders' AND newer.RefId = ? AND newer.Id > ?)
+               AND (EXISTS (SELECT 1 FROM ${OUTBOX_TABLE} sent
+                       WHERE sent.Kind = 'contract.upsert' AND sent.RefId = ? AND sent.Status = 'SENT')
+                    OR NOT EXISTS (SELECT 1 FROM ${OUTBOX_TABLE} pending
+                       WHERE pending.Kind = 'contract.upsert' AND pending.RefId = ?
+                         AND pending.Status IN ('PENDING', 'FAILED') AND pending.Attempts < ?))`,
+            [row.Id, row.RefId, row.Id, row.RefId, row.RefId, FIDMAN_OUTBOX_MAX_ATTEMPTS]
+        );
+        const current = (rows as OutboxRow[])[0];
+        return current ? await deliverUnlockedOutboxRow(current, conn) : null;
+    } catch (err) {
+        console.error('[FidmanSync] folder delivery lock error:', err);
+        return null;
+    } finally {
+        if (conn) {
+            try {
+                if (acquired) await conn.query('SELECT RELEASE_LOCK(?)', [lockName]);
+            } catch (err) {
+                // Połączenie może nadal trzymać blokadę nazwaną; do puli nie wraca.
+                console.error('[FidmanSync] folder delivery RELEASE_LOCK error:', err);
+                destroyConn = true;
+            }
+            if (destroyConn) conn.destroy(); else conn.release();
+        }
+    }
+}
+
+async function deliverUnlockedOutboxRow(row: OutboxRow, conn?: mysql.PoolConnection): Promise<'SENT' | 'FAILED' | 'SKIPPED'> {
     const { baseUrl, token } = Setup.FidmanSync;
     try {
         if (!baseUrl) throw new Error('FIDMAN_SYNC_BASE_URL nie ustawione');
 
+        let payload = parsePayload(row.Payload);
+        if (row.Kind === 'contract.folders') {
+            if (!Number.isSafeInteger(row.Id) || row.Id <= 0) {
+                throw new Error('Niepoprawny folderSetVersion: Id wpisu kolejki musi być dodatnią liczbą całkowitą.');
+            }
+            // Numer należy do dostarczanego wpisu, także dla starych migawek i ponowień.
+            payload = { ...payload, folderSetVersion: row.Id } satisfies FidmanFoldersPayload;
+        }
+        const signal = AbortSignal.timeout(DELIVERY_TIMEOUT_MS);
         const response = await fetch(`${baseUrl}${PUSH_PATH}`, {
             method: 'POST',
+            signal,
             headers: {
                 'Content-Type': 'application/json',
                 Authorization: `Bearer ${token ?? ''}`,
             },
             body: JSON.stringify({
                 kind: row.Kind,
-                payload: parsePayload(row.Payload),
+                payload,
             }),
         });
 
         if (response.status === 200) {
             const body = (await response
                 .json()
-                .catch(() => null)) as FidmanIngestResponse | null;
+                .catch((err) => {
+                    if (signal.aborted) throw err;
+                    return null;
+                })) as FidmanIngestResponse | null;
             const skip = body?.skipped?.[0];
             if (skip) {
                 await ToolsDb.executeSQL(
                     `UPDATE ${OUTBOX_TABLE}
                      SET Status = 'SKIPPED', SkipReason = ?, LastError = NULL
-                     WHERE Id = ?`,
-                    [skip.reason ?? null, row.Id]
+                     WHERE Id = ?${row.Kind === 'contract.folders' ? " AND Status IN ('PENDING', 'FAILED')" : ''}`,
+                    [skip.reason ?? null, row.Id], ...(conn ? [conn] : [])
                 );
                 return 'SKIPPED';
             }
             await ToolsDb.executeSQL(
                 `UPDATE ${OUTBOX_TABLE}
                  SET Status = 'SENT', SkipReason = NULL, LastError = NULL
-                 WHERE Id = ?`,
-                [row.Id]
+                 WHERE Id = ?${row.Kind === 'contract.folders' ? " AND Status IN ('PENDING', 'FAILED')" : ''}`,
+                [row.Id], ...(conn ? [conn] : [])
             );
             // DM-L1 reverse link: persist FIDman's own contract id (PK↔PK) onto PS Contracts.
             // RefId of a contract.upsert row = PS Contracts.Id (see enqueueRow). No-clobber:
@@ -699,11 +957,11 @@ export async function deliverOutboxRow(
         const bodyText = await response.text().catch(() => '');
         await markFailed(
             row,
-            `HTTP ${response.status} ${response.statusText} ${bodyText}`.trim()
+            `HTTP ${response.status} ${response.statusText} ${bodyText}`.trim(), conn
         );
         return 'FAILED';
     } catch (err: any) {
-        await markFailed(row, err?.message ?? String(err)).catch((dbErr) =>
+        await markFailed(row, err?.message ?? String(err), conn).catch((dbErr) =>
             console.error('[FidmanSync] nie udało się zapisać FAILED:', dbErr)
         );
         return 'FAILED';
@@ -712,7 +970,7 @@ export async function deliverOutboxRow(
 
 /**
  * Post-commit best-effort delivery of a freshly enqueued row.
- * MUST be awaited OUTSIDE the business transaction. Wrapped so a push failure
+ * Call OUTSIDE the business transaction. Wrapped so a push failure
  * can never bubble into the business path (L8).
  *
  * Gotcha (go-live playbook): on an Eco/idling dyno the drainer interval may not
@@ -749,6 +1007,8 @@ export type FidmanSyncStatus = {
 /** Human-readable meaning of a FIDman SkipReason, for the "awizo braków" UI. */
 export function fidmanSkipReasonLabel(reason: string | null): string | null {
     switch (reason) {
+        case 'SUPERSEDED':
+            return 'Wpis zastąpiony nowszą migawką folderów kontraktu.';
         case 'NEEDS_DATA':
             return 'FIDman potrzebuje uzupełnienia danych kontrahenta, aby zaktualizować rekord.';
         case 'NO_NIP':
@@ -763,6 +1023,9 @@ export function fidmanSkipReasonLabel(reason: string | null): string | null {
             return 'To ostatnie włączone konto administratora FIDmana — nie zostanie wyłączone.';
         case 'GOOGLE_EMAIL_TAKEN':
             return 'Ten adres Google należy już do innego konta w FIDmanie.';
+        // LMF wariant B: FIDman ma już nowszy komplet folderów umowy — starszy nie jest stosowany.
+        case 'STALE_FOLDER_SET':
+            return 'FIDman ma już nowszy komplet folderów tej umowy — starszy nie został zastosowany.';
         default:
             return reason ? `Nieznany powód pominięcia: ${reason}` : null;
     }
@@ -900,14 +1163,22 @@ export async function retryOrPushFidmanContract(
     const retried = await retryFidmanContractSync(contractId);
     if (retried.ok) {
         // Umowa została ponowiona; personel liczymy z bieżących ról, nie z dawnej migawki.
-        await ToolsDb.transaction(async (conn) => enqueueFidmanPersonnelPush(contractId, conn));
+        const folderIds = await ToolsDb.transaction<number[]>(async (conn) => {
+            await lockFidmanFoldersContracts([contractId], conn);
+            await enqueueFidmanPersonnelPush(contractId, conn);
+            // Ręczne dopchnięcie wymusza komplet, także gdy ostatni wpis jest SENT i identyczny.
+            return enqueueFidmanFoldersForContracts([contractId], conn, true);
+        });
+        await deliverFidmanFoldersAfterCommit(folderIds);
         return retried;
     }
 
+    const folderIds: number[] = [];
     const outboxId = await ToolsDb.transaction<number>(async (conn) =>
-        enqueueFidmanContractPush(contract, conn)
+        enqueueFidmanContractPush(contract, conn, folderIds, true)
     );
     await tryDeliverAfterCommit(outboxId);
+    await deliverFidmanFoldersAfterCommit(folderIds);
     return { ok: true, status: await getFidmanContractSyncStatus(contractId) };
 }
 
@@ -926,7 +1197,7 @@ export async function drainFidmanOutbox(options?: {
     processed: number;
 }> {
     const batchSize = options?.batchSize ?? 50;
-    const maxAttempts = options?.maxAttempts ?? 10;
+    const maxAttempts = options?.maxAttempts ?? FIDMAN_OUTBOX_MAX_ATTEMPTS;
 
     const summary = { sent: 0, failed: 0, skipped: 0, processed: 0 };
 
@@ -943,6 +1214,7 @@ export async function drainFidmanOutbox(options?: {
 
         for (const row of rows ?? []) {
             const result = await deliverOutboxRow(row);
+            if (result === null) continue;
             summary.processed += 1;
             if (result === 'SENT') summary.sent += 1;
             else if (result === 'SKIPPED') summary.skipped += 1;

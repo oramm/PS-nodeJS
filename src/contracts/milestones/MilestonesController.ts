@@ -19,6 +19,12 @@ import MilestoneRepository, {
 } from './MilestoneRepository';
 import ApprovedDocsController from './approvedDocs/ApprovedDocsController';
 import Setup from '../../setup/Setup';
+import {
+    lockFidmanFoldersContracts,
+    findAndLockFidmanFoldersContractIds,
+    enqueueFidmanFoldersForContracts,
+    deliverFidmanFoldersAfterCommit,
+} from '../fidmanSync/FidmanSync';
 import type { ResolvedCaseType } from '../contractTemplatesTree/ContractTemplatesTreeController';
 
 /**
@@ -85,10 +91,17 @@ export default class MilestonesController extends BaseController<
         externalConn?: mysql.PoolConnection
     ): Promise<Milestone[]> {
         const instance = this.getInstance();
-        return await instance.repository.addMilestonesWithDates(
-            milestones,
-            externalConn
-        );
+        const ids = await ToolsDb.transaction<number[]>(async (conn) => {
+            await lockFidmanFoldersContracts(milestones.map((m) => m.contractId), conn);
+            await instance.repository.addMilestonesWithDates(milestones, conn);
+            return enqueueFidmanFoldersForContracts(milestones.map((m) => m.contractId), conn);
+        }, externalConn);
+        if (!externalConn) {
+            void deliverFidmanFoldersAfterCommit(ids).catch((err) =>
+                console.error('[FidmanSync] folder delivery error:', err)
+            );
+        }
+        return milestones;
     }
 
     /**
@@ -114,10 +127,8 @@ export default class MilestonesController extends BaseController<
             caseTypesByMilestone?: Map<Milestone, ResolvedCaseType[]>;
         }
     ): Promise<Milestone[]> {
-        const instance = this.getInstance();
-
         // 1. Zapisz wszystkie Milestones z Dates do DB
-        await instance.repository.addMilestonesWithDates(milestones);
+        await this.addBulkWithDates(milestones);
         console.log('Milestones saved in DB');
 
         // 2. Dla każdego Milestone utwórz Cases z Tasks
@@ -190,7 +201,7 @@ export default class MilestonesController extends BaseController<
 
                     try {
                         // 2. Transakcja DB - Milestone + Dates (pojedynczy insert)
-                        await instance.repository.addMilestonesWithDates([
+                        await MilestonesController.addBulkWithDates([
                             milestone,
                         ]);
 
@@ -222,11 +233,13 @@ export default class MilestonesController extends BaseController<
                             .catch((error: unknown) => {
                                 console.error('Error deleting folder:', error);
                             });
-                        await instance.repository
-                            .deleteFromDb(milestone)
-                            .catch((error: unknown) => {
-                                console.error('Error deleting from DB:', error);
-                            });
+                        try {
+                            const stored = await instance.repository.findById(milestone.id!);
+                            await instance.repository.deleteFromDb(milestone);
+                            await enqueueFidmanFoldersForContracts([stored?.contractId]);
+                        } catch (error) {
+                            console.error('Error deleting from DB:', error);
+                        }
                         throw dbError;
                     }
                 } finally {
@@ -292,11 +305,17 @@ export default class MilestonesController extends BaseController<
                         );
 
                     // 1. Transakcja DB - Milestone + Dates
-                    await instance.repository.editMilestoneWithDates(
-                        milestone,
-                        undefined,
-                        false,
-                        fieldsToUpdate
+                    const ids = await ToolsDb.transaction<number[]>(async (conn) => {
+                        const contractIds = await findAndLockFidmanFoldersContractIds(
+                            [milestone.id!], conn, undefined, [milestone.contractId]
+                        );
+                        await instance.repository.editMilestoneWithDates(
+                            milestone, conn, true, fieldsToUpdate
+                        );
+                        return enqueueFidmanFoldersForContracts(contractIds, conn);
+                    });
+                    void deliverFidmanFoldersAfterCommit(ids).catch((err) =>
+                        console.error('[FidmanSync] folder delivery error:', err)
                     );
 
                     console.log('Milestone edited in DB');
@@ -350,10 +369,8 @@ export default class MilestonesController extends BaseController<
                 instance: MilestonesController,
                 authClient: OAuth2Client
             ) => {
-                return await instance.editMilestoneFolder(
-                    authClient,
-                    milestone
-                );
+                await instance.editMilestoneFolder(authClient, milestone);
+                await enqueueFidmanFoldersForContracts([milestone.contractId]);
             },
             auth
         );
@@ -417,7 +434,9 @@ export default class MilestonesController extends BaseController<
 
                 try {
                     // 1. Usuń z bazy (CASCADE usunie też MilestoneDates i powiązane Cases)
+                    const stored = await instance.repository.findById(milestone.id!);
                     await instance.repository.deleteFromDb(milestone);
+                    await enqueueFidmanFoldersForContracts([stored?.contractId]);
                     console.log('Milestone deleted from DB');
 
                     // 2. Równolegle: GD + Scrum (błędy nie wpływają na DB)
