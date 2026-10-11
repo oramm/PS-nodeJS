@@ -18,6 +18,7 @@ describe('WNM-2 personel', () => {
         return {
             query: jest.fn(async (sql: string, params: any[]) => {
                 expect(params).toEqual([42]);
+                if (sql.includes('FROM Projects p')) return [[{ Id: 1, OurId: project, Name: 'Projekt' }]];
                 expect(sql).toContain('r.ContractId IS NULL');
                 expect(sql).toContain('LEFT(c.ProjectOurId, 6)');
                 expect(sql).toContain('p.Email');
