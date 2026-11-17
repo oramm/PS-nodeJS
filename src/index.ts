@@ -39,6 +39,7 @@ import Setup from './setup/Setup';
 import { drainAqmOutbox } from './contracts/aqmSync/AqmSync';
 import { drainFidmanOutbox } from './contracts/fidmanSync/FidmanSync';
 import { runGusSweepUntilDone } from './entities/gusBir/GusSweep';
+import { runFolderGuard } from './folderGuard/FolderGuard';
 
 declare global {
     namespace Express {
@@ -880,6 +881,17 @@ if (process.env.BUGFIX_RETENTION_CRON_ENABLED === 'true') {
             console.error('[BugFixCron] Retention failed:', error);
         }
     });
+}
+
+if (process.env.FOLDER_GUARD_CRON_ENABLED === 'true') {
+    cron.schedule(process.env.FOLDER_GUARD_CRON_EXPRESSION || '15 * * * *', async () => {
+        try {
+            const { findings, ...summary } = await runFolderGuard(false);
+            console.log('[FolderGuardCron]', summary);
+        } catch (error) {
+            console.error('[FolderGuardCron] Kontrola przerwana:', error);
+        }
+    }, { noOverlap: true });
 }
 
 /**

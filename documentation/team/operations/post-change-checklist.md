@@ -6,6 +6,19 @@ This file is the active operational index, not a full rollout log.
 
 Keep only recent entries here. Move older entries to quarterly archive files under `documentation/team/operations/post-change-checklist-archive/`.
 
+## 2026-11-17 - UPR U5: strażnik folderów, przygotowanie lokalne
+
+- ENV: `FOLDER_GUARD_CRON_ENABLED=false`, `FOLDER_GUARD_CRON_EXPRESSION=15 * * * *` (czas serwera). Włączenie na Heroku wymaga osobnej decyzji właściciela po pomiarze zaległości. Bez migracji i nowych zależności.
+- Przed włączeniem dyspozytor wykonuje odczyt z [runbooka](../runbooks/folder-guard.md); agent nie uruchamia go na prawdziwym Dysku. Cron powinien działać w jednym procesie; blokada przebiegu jest lokalna.
+- Deduplikacja: `BugEvents.request_context.folderGuardStates`, jeden odcisk na środowisko dla pełnego przebiegu; `--drive-id` ma osobny odcisk dla każdego dysku i nie zmienia stanu pełnego przebiegu. Pozostawić rekord aktywny, aby retencja zamkniętych zgłoszeń nie usunęła stanu. Usunięcie stanu powoduje ponowne zgłoszenie istniejących zaległości. Mail według `ToolsMail.sendServerErrorReport`; awaria poczty nie usuwa zgłoszenia w bazie.
+- Cofnięcie: `FOLDER_GUARD_CRON_ENABLED=false` i restart procesu. Wyłączenie nie cofa wykonanych przywróceń; strażnik nigdy nie przenosi folderów. Instalacja bibliotek, migracje i migration gate: nie dotyczy.
+- Checklist PR (`.github/PULL_REQUEST_TEMPLATE.md`): post-change i `.env.example` uzupełnione; config vars Heroku i kroki włączenia opisane powyżej i w runbooku; frontend, pointer klienta i GitHub Pages: nie dotyczy. PR/push/deploy nie wykonywano.
+
+- Weryfikacja lokalna: strażnik i helpery Dysku 5 zestawów / 34 testy PASS (nowy moduł 2 / 28); pełna suita 232 zestawy PASS, 1 FAIL, 2 SKIP; testy 3505 PASS, 2 timeouty, 5 SKIP. Te same dwa timeouty 5000 ms w `SigningJobsController.test.ts` odtworzone w kopii bez U5 (43 PASS / 2 timeouty). `tsc --noEmit`: 0 błędów. Niezależny przegląd: APPROVE po korektach rodzica `CaseTypeFolders` i urwanego łańcucha kosza.
+- Poprawka zakresu próby: opcjonalny parametr `--drive-id` w istniejących funkcjach; spis i foldery z bazy ograniczone do wybranego dysku, bez GET dla ID spoza spisu; obcy lub nieznany przodek blokuje zapis, zmiana dysku sprawdzana ponownie przed przywróceniem. Osobny odcisk chroni deduplikację pełnego przebiegu; cron i zachowanie bez opcji bez zmian. Usunięto roboczy baseline i 6 logów U5. Przegląd ręczny poprawności, kontraktu i prostoty: bez uwag.
+- Weryfikacja poprawki `--drive-id`: `src/folderGuard` 3 zestawy / 52 testy PASS; pełne `yarn test` 234 zestawy / 3531 testów PASS, 2 zestawy / 5 testów SKIP (łącznie 236 / 3536); `yarn tsc --noEmit`: 0 błędów. Wstępny przebieg z `--runInBand` przerwano po błędzie zastanego testu poczty odczytującego tę flagę jako argument własnego CLI; końcowy przebieg bez flag Jesta przeszedł.
+- Testy i kompilacja przez Yarn z `--no-default-rc --ignore-engines`: sandbox odmawia odczytu prywatnego `.yarnrc`, a lokalny Node 24.19.0 przekracza zakres repo. Przed wydaniem użyć wspieranej wersji Node. Pomiar na sucho 2026-11-17 (prawdziwy Dysk tylko do odczytu, lokalna kopia bazy z 2026-11-14): 12 511 folderów, 7 do przywrócenia z kosza, 179 przeniesionych, 278 nieosiągalnych (404), 5 bez ustalonego rodzica; przebieg 16 min. Zero zapisów, zero poczty.
+
 ## 2026-11-02 - ENVI Podpis 1.4.0: lokalna instalacja
 
 - Owner jawnie zatwierdzil konkretny build 1.4.0 / installer-s3nxr4 z zachowaniem obecnej 1.3.1 do cofniecia. Instalator SHA256 B1390971C44ED63961064568EB5D3774E2B5C48880EBFAAE96E27901A7759A25, /silent exit 0.

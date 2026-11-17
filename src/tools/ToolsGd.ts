@@ -65,10 +65,56 @@ export default class ToolsGd {
         const drive = google.drive({ version: 'v3', auth });
         const fileSchema = await drive.files.get({
             fileId: id,
-            fields: 'id, name, parents, mimeType',
+            fields: 'id, name, parents, mimeType, trashed, explicitlyTrashed, driveId',
             supportsAllDrives: true,
         });
         return fileSchema.data;
+    }
+
+    /** Pełny spis folderów, także w koszu. Brak pełnego wyniku przerywa kontrolę. */
+    static async getFolderInventory(auth: OAuth2Client, driveId?: string) {
+        const drive = google.drive({ version: 'v3', auth });
+        const driveIds: (string | undefined)[] = driveId ? [driveId] : [undefined];
+        let pageToken: string | undefined;
+        if (!driveId) {
+            do {
+                const response = await drive.drives.list({
+                    pageSize: 100,
+                    pageToken,
+                    fields: 'nextPageToken,drives(id)',
+                });
+                for (const item of response.data.drives ?? []) {
+                    if (item.id) driveIds.push(item.id);
+                }
+                pageToken = response.data.nextPageToken ?? undefined;
+            } while (pageToken);
+        }
+
+        const folders = new Map<string, drive_v3.Schema$File>();
+        // Foldery własne poza dyskami współdzielonymi; pozostałe wyjątki dopytuje strażnik.
+        for (const driveId of driveIds) {
+            pageToken = undefined;
+            do {
+                const response: { data: drive_v3.Schema$FileList } = await drive.files.list({
+                    corpora: driveId ? 'drive' : 'user',
+                    driveId,
+                    q: "mimeType = 'application/vnd.google-apps.folder'" +
+                        (driveId ? '' : " and 'me' in owners"),
+                    pageSize: 1000,
+                    pageToken,
+                    supportsAllDrives: true,
+                    includeItemsFromAllDrives: true,
+                    fields: 'nextPageToken,incompleteSearch,files(id,name,parents,mimeType,trashed,explicitlyTrashed,driveId)',
+                });
+                if (response.data.incompleteSearch)
+                    throw new Error('Niepełny spis folderów Google Drive; kontrola przerwana.');
+                for (const folder of response.data.files ?? []) {
+                    if (folder.id) folders.set(folder.id, folder);
+                }
+                pageToken = response.data.nextPageToken ?? undefined;
+            } while (pageToken);
+        }
+        return folders;
     }
 
     /**
