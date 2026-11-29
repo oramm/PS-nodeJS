@@ -71,7 +71,7 @@ describe('AGD-2: mapa dostępów agenta osoby', () => {
         expect(map.psRoutes.routes.every((r) => !r.allowed)).toBe(true);
         expect(map.psRoutes.counts.odczyt + map.psRoutes.counts.zapis + map.psRoutes.counts.zamkniete).toBe(map.psRoutes.routes.length);
         expect(map.systems.map((s) => s.system)).toEqual(
-            ['psRead', 'psWrite', 'drive', 'mail', 'costInvoices', 'fin', 'fidman', 'tar', 'aqm', 'sbRepos']);
+            ['psRead', 'psWrite', 'drive', 'mail', 'calendar', 'costInvoices', 'fin', 'fidman', 'tar', 'aqm', 'sbRepos']);
         expect(system(map, 'sbRepos').state).toBe('nie ma');
     });
 

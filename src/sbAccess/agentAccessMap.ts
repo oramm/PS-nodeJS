@@ -11,7 +11,7 @@ import { SbAccessLevels, SbAccessStatus, SbHealthTool } from './sbAccessTypes';
 
 export type AgentAccessState = 'ma' | 'nie ma' | 'agent tego nie robi';
 export type AgentAccessSystem =
-    | 'psRead' | 'psWrite' | 'drive' | 'mail' | 'costInvoices' | 'fin' | 'fidman' | 'tar' | 'aqm' | 'sbRepos';
+    | 'psRead' | 'psWrite' | 'drive' | 'mail' | 'calendar' | 'costInvoices' | 'fin' | 'fidman' | 'tar' | 'aqm' | 'sbRepos';
 
 export interface AgentAccessEntry {
     system: AgentAccessSystem;
@@ -138,6 +138,10 @@ export function agentAccessMap(input: AgentAccessInput): AgentAccessMap {
                     ? entry('mail', 'poczta', 'ma', mailSentence(input.mailboxes), [],
                         { mailboxes: input.mailboxes.map(({ code, address, source }) => ({ code, address, source })) })
                     : entry('mail', 'poczta', 'nie ma', `Agent nie ma żadnej skrzynki poczty. Skrzynki dają przypisania do projektów w PS albo ekran Dostępy SB. ${ask(sbAsk)}`, sbAsk, { mailboxes: [] }),
+            // Kalendarz idzie konektorem Claude kontem osoby, poza PS (SB: dostep-agentow-do-google, 2026-11-29); PS tego nie sprawdza.
+            entry('calendar', 'Kalendarz Google', 'agent tego nie robi',
+                'PS nie daje agentowi kalendarza. Podłącz w Claude konektor Google Calendar swoim kontem (Ustawienia → Konektory): agent zobaczy Twój kalendarz i wspólny kalendarz biura (biuro@envi.com.pl), jeśli masz go udostępniony. '
+                + `Brak kalendarza biura: ${askAdmin}`, admin),
             !input.hasCostInvoiceAccess
                 ? entry('costInvoices', 'faktury kosztowe', 'nie ma', `Faktury kosztowe widzą kierownicy, administratorzy i koordynatorzy kontraktów; inni - na prośbę, więc agent ich nie czyta. ${ask(accountAsk, 'Personel i uprawnienia')}`, accountAsk)
                 : psWorks
