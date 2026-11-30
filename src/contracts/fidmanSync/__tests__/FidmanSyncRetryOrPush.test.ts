@@ -228,6 +228,33 @@ describe('retryOrPushFidmanContract — „dopchnij synchronizację" (WYK-2 zada
         if (result.ok) expect(result.status.status).toBe('SENT');
     });
 
+    it('(c) SRM-2b: ponowienie starej migawki bez pola metody wysyła metodę z bazy', async () => {
+        latest = {
+            Id: OLD_OUTBOX_ID,
+            Kind: 'contract.upsert',
+            RefId: CONTRACT_ID,
+            Payload: { legacyContractId: CONTRACT_ID, entities: [] },
+            Status: 'SKIPPED',
+            SkipReason: 'NEEDS_DATA',
+            LastError: null,
+            Attempts: 0,
+        };
+        const defaultQuery = (ToolsDb.getQueryCallbackAsync as any).getMockImplementation();
+        (ToolsDb.getQueryCallbackAsync as any).mockImplementation(async (sql: string, cb: any, params: any[]) =>
+            sql.includes('SELECT SettlementMethod, TypeId FROM Contracts')
+                ? (expect(params).toEqual([CONTRACT_ID]), [{ SettlementMethod: 'MEASUREMENT', TypeId: 3 }])
+                : defaultQuery(sql, cb, params)
+        );
+
+        const result = await retryOrPushFidmanContract(makeContract());
+
+        expect(result.ok).toBe(true);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        const body = JSON.parse((fetchMock.mock.calls[0] as any)[1].body);
+        expect(body.kind).toBe('contract.upsert');
+        expect(body.payload.settlementMethod).toBe('MEASUREMENT');
+    });
+
     // ================= KONTROLA NEGATYWNA =================
 
     it('umowa wykluczona znacznikiem: odmawia z czytelnym powodem i NIE wstawia wiersza do kolejki ani nie wysyła żądania', async () => {

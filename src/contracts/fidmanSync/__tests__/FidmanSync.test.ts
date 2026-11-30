@@ -297,6 +297,40 @@ describe('enqueueFidmanContractPush (same tx conn)', () => {
     });
 });
 
+describe('SRM-2b: metoda rozliczenia z bazy przy kolejkowaniu', () => {
+    // Obiekt jak z częściowej edycji (np. status z ekranu terminów): bez pola settlementMethod.
+    const enqueueWithDbRow = async (contract: any, dbRow: any) => {
+        (ToolsDb.sqlToString as any).mockImplementation((value: any) => value);
+        const conn: any = {
+            query: jest.fn<any>().mockImplementation(async (sql: string) => [
+                sql.includes('SELECT SettlementMethod, TypeId FROM Contracts') ? [dbRow]
+                    : sql.includes('FROM Projects p') ? [{ Id: 88, OurId: 'PRJ-001', Name: 'Projekt' }] : [],
+                undefined,
+            ]),
+            execute: jest.fn<any>().mockResolvedValue([{ insertId: 1 }, undefined]),
+        };
+        await enqueueFidmanContractPush(contract, conn);
+        const settlementQuery = conn.query.mock.calls.find(([sql]: any) => sql.includes('SettlementMethod'));
+        expect(settlementQuery[1]).toEqual([4567]);
+        return JSON.parse(conn.execute.mock.calls[0][1][2]);
+    };
+
+    it('(a) żółty, w bazie obmiar, edycja bez pola → MEASUREMENT, nie LUMP_SUM', async () => {
+        const payload = await enqueueWithDbRow(baseContract({ typeId: 3 }), { SettlementMethod: 'MEASUREMENT', TypeId: 3 });
+        expect(payload.settlementMethod).toBe('MEASUREMENT');
+    });
+
+    it('(b) czerwony, w bazie wpis, edycja bez pola → wartość z bazy, nie null', async () => {
+        const payload = await enqueueWithDbRow(baseContract({ typeId: 4 }), { SettlementMethod: 'LUMP_SUM', TypeId: 4 });
+        expect(payload.settlementMethod).toBe('LUMP_SUM');
+    });
+
+    it('baza wygrywa także z nieświeżą wartością z żądania; NULL + żółty → LUMP_SUM', async () => {
+        const payload = await enqueueWithDbRow(baseContract({ typeId: 3, settlementMethod: 'MEASUREMENT' }), { SettlementMethod: null, TypeId: 3 });
+        expect(payload.settlementMethod).toBe('LUMP_SUM');
+    });
+});
+
 describe('SPR-P project.upsert ze starego formularza', () => {
     it('wysyła zachowane pola z bazy na połączeniu zapisu', async () => {
         (ToolsDb.sqlToString as any).mockImplementation((value: any) => value);

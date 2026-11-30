@@ -519,6 +519,24 @@ export function contractSettlementMethodForFidman(c: { settlementMethod?: string
     return c.settlementMethod ?? (c.typeId === YELLOW_CONTRACT_TYPE_ID ? 'LUMP_SUM' : null);
 }
 
+/** SRM-2b: metoda do ładunku zawsze z bazy, nie z obiektu umowy. Obiekt zbudowany z żądania nie ma
+ *  pola, gdy trasa go nie niesie (np. edycja statusu z ekranu terminów), a wtedy powyższa reguła wzięłaby
+ *  brak za „bez wpisu" (żółty z obmiarem -> LUMP_SUM). `undefined` = nie ma takiej umowy, wołający zostawia
+ *  ładunek bez zmian. Połączenie jak w readContractFidmanSyncEnabled: w transakcji to samo `conn`. */
+export async function readContractSettlementMethodForFidman(
+    contractId: number | undefined,
+    conn?: mysql.PoolConnection
+): Promise<string | null | undefined> {
+    if (contractId == null) return undefined;
+    const sql = 'SELECT SettlementMethod, TypeId FROM Contracts WHERE Id = ? LIMIT 1';
+    const rows = conn
+        ? ((await conn.query(sql, [contractId]))[0] as any[])
+        : ((await ToolsDb.getQueryCallbackAsync(sql, undefined, [contractId])) as any[]);
+    if (!Array.isArray(rows) || rows.length === 0) return undefined;
+    // `||`, nie `??`: pusty sql_mode na produkcji zapisuje niedozwolony ENUM jako ''.
+    return contractSettlementMethodForFidman({ settlementMethod: rows[0].SettlementMethod || null, typeId: rows[0].TypeId });
+}
+
 /**
  * Build the FIDman `contract.upsert` envelope: the contract + inline project ref
  * + entities-with-roles. Source-owned fields only (FIDman owns its own fields).
@@ -585,7 +603,10 @@ export async function enqueueFidmanContractPush(
 ): Promise<number> {
     await lockFidmanFoldersContracts([(contract as any).id], conn);
     const project = await new ProjectRepository().findForContract(contract.id!, conn);
-    const id = await enqueueRow(buildContractPayload(contract, project), contract.id, conn);
+    const envelope = buildContractPayload(contract, project) as { kind: 'contract.upsert'; payload: FidmanContractPayload };
+    const settlementMethod = await readContractSettlementMethodForFidman(contract.id, conn);
+    if (settlementMethod !== undefined) envelope.payload.settlementMethod = settlementMethod;
+    const id = await enqueueRow(envelope, contract.id, conn);
     await enqueueFidmanPersonnelPush((contract as any).id, conn);
     foldersOutboxIds.push(...await enqueueFidmanFoldersForContracts([(contract as any).id], conn, forceFolders));
     return id;
@@ -982,6 +1003,11 @@ async function deliverUnlockedOutboxRow(row: OutboxRow, conn?: mysql.PoolConnect
         // PE6: dostęp do FIN i skrót klucza agenta czytane w chwili dostawy, nie przy kolejkowaniu - ponowienie
         // starego wiersza nie przywróci dostępu ani klucza odebranego później.
         if (recipient === 'fin' && row.Kind === 'user.upsert') payload = await withCurrentFinState(payload, row.RefId, conn);
+        // SRM-2b: także ponowienie i drenaż; stare migawki nie mają pola albo mają je z obiektu żądania.
+        if (row.Kind === 'contract.upsert') {
+            const settlementMethod = await readContractSettlementMethodForFidman(row.RefId, conn);
+            if (settlementMethod !== undefined) payload = { ...payload, settlementMethod };
+        }
         if (recipient === 'fin' && row.Kind === 'entity.upsert') {
             const current = await currentFinEntity(row.RefId, conn);
             if (!current) {
