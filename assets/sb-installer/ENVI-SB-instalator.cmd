@@ -1,11 +1,11 @@
 @echo off
-REM ENVI Second Brain - instalator, wersja 0.25.0. Dwuklik: wypakowuje instalator do
+REM ENVI Second Brain - instalator, wersja 0.32.2. Dwuklik: wypakowuje instalator do
 REM %USERPROFILE%\.envi\instalator i uruchamia go. Log: tam, bootstrap.log.
 setlocal
 set "SB_INSTALATOR=%~f0"
 set "SB_INSTALATOR_DIR=%USERPROFILE%\.envi\instalator"
 set "SB_INSTALATOR_KONIEC=%SB_INSTALATOR_DIR%\bootstrap.koniec"
-set "SB_INSTALATOR_WERSJA=0.25.0"
+set "SB_INSTALATOR_WERSJA=0.32.2"
 set "PSModulePath="
 set "SB_TU=%~dp0"
 if defined CODEX_THREAD_ID goto :agent
@@ -67,7 +67,7 @@ echo  3. Jesli to sie powtorzy, sprawdz Kwarantanne antywirusa i wyslij wlascici
 pause
 exit /b 1
 :SB-LADUNEK
-#SB-PLIK bootstrap.ps1 184777
+#SB-PLIK bootstrap.ps1 182543
 #Requires -Version 5.1
 <#
   ENVI.SB canon bootstrap - two roles, resolved from server state, never asked as a
@@ -2722,49 +2722,7 @@ function Get-KluczKomputera {
   return $rsa
 }
 
-function Register-KluczAgenta([string]$Token) {
-  # SBZ-2 (plan SBZ w PS.APP.01): osobisty klucz agenta - 32 losowe bajty, base64url, 43 znaki,
-  # ten sam format co token urzadzenia. Jawny klucz zostaje na tym komputerze pod DPAPI; do PS
-  # idzie tylko skrot SHA-256 (PUT /sbAccess/me/agentKey -> changed; 409 = skrot zajety, losujemy
-  # nowy). Rejestrujemy zawsze; PS wpuszcza klucz dopiero przy poziomie "baza PS: zapis".
-  # Istniejacy klucz uzywamy ponownie: po blokadzie PS kasuje skrot, a ten przebieg go przywraca.
-  $plik = Get-PlikSekretuSerwera 'envi-ps'
-  if (-not $plik) {
-    $script:SekretyTodo += 'Zapis do PS przez agenta: serwer envi-ps jeszcze nie dojechal z Dysku Google, wiec klucza agenta nie bylo gdzie zapisac. Uruchom ENVI-SB-instalator.cmd jeszcze raz, gdy Dysk skonczy synchronizacje.'
-    return 'pominiety - brak serwera envi-ps'
-  }
-  # Plik chwilowo nie do odczytu (antywirus) przerywa krok: nowy klucz uniewaznilby w PS klucz,
-  # ktory trzyma w pamieci dzialajacy serwer envi-ps. Nowy losujemy tylko bez pliku albo bez DPAPI.
-  try { $klucz = Unprotect-TekstDpapi $plik -BladOdczytuWyjatkiem }
-  catch { throw "plik klucza agenta ($plik) jest chwilowo nie do odczytu - klucza nie wymieniam. Uruchom ENVI-SB-instalator.cmd jeszcze raz za kilka minut." }
-  $nowy = $klucz -notmatch '^[A-Za-z0-9_-]{43}$'
-  for ($proba = 1; $proba -le 3; $proba++) {
-    if ($nowy) {
-      $b = New-Object byte[] 32
-      $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
-      try { $rng.GetBytes($b) } finally { $rng.Dispose() }
-      $klucz = ConvertTo-Base64Url $b
-      Protect-TekstDpapi -Sciezka $plik -Tekst $klucz
-      $script:SekretyZmiana = $true
-    }
-    $sha = [Security.Cryptography.SHA256]::Create()
-    try { $skrot = (($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($klucz)) | ForEach-Object { $_.ToString('x2') }) -join '') } finally { $sha.Dispose() }
-    try {
-      $odp = Invoke-PsUrzadzenie -Metoda 'PUT' -Sciezka '/sbAccess/me/agentKey' -Token $Token -Tresc @{ agentKeyHash = $skrot }
-      $klucz = $null
-      Log ("[SBZ] klucz agenta {0} w PS" -f $(if ($odp.changed) { 'zarejestrowany' } else { 'juz zarejestrowany' }))
-      if ($nowy) { return 'nowy, zarejestrowany w PS' }
-      if ($odp.changed) { return 'zarejestrowany w PS ponownie' }
-      return 'zarejestrowany w PS'
-    } catch {
-      # Invoke-PsUrzadzenie podaje kod w tresci wyjatku ("PS odpowiedzial bledem 409: ...").
-      if ($_.Exception.Message -notlike 'PS odpowiedzial bledem 409*') { throw }
-      Log '[SBZ] skrot klucza agenta zajety w PS - losuje nowy klucz'
-      $nowy = $true
-    }
-  }
-  throw 'PS trzy razy odrzucil skrot klucza agenta jako zajety'
-}
+# Register-KluczAgenta zyje w poczta-lib.ps1 (wspolna z zadaniem raportu zdrowia, EAG_FIN-4 2026-11-30).
 
 function Invoke-N5Sekrety {
   # Klucz komputera w PS + hasla od administratora do dotychczasowych plikow DPAPI. Gdy cos sie
@@ -2804,6 +2762,8 @@ function Invoke-N5Sekrety {
     # jego blad nie zatrzymuje pobrania hasel i odwrotnie.
     try {
       $script:KluczAgentaStan = Register-KluczAgenta $token
+      if ($script:KluczAgentaStan -like 'nowy*') { $script:SekretyZmiana = $true }
+      if ($script:KluczAgentaStan -like 'pominiety*') { $script:SekretyTodo += 'Zapis do PS przez agenta: serwer envi-ps jeszcze nie dojechal z Dysku Google, wiec klucza agenta nie bylo gdzie zapisac. Zalozy sie sam przy kolejnej synchronizacji, gdy Dysk skonczy.' }
       # L2 (pulapka 12): klucz zarejestrowany, ale dostep czeka na "To moje konto" - ponowny instalator
       # tego nie zalatwi, wiec mowimy, co kliknac. Sprawdza ten sam serwer envi-ps co raport zdrowia.
       $startPs = Join-Path $env:LOCALAPPDATA 'ENVI\mcp\envi-ps\start.py'
