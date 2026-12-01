@@ -187,6 +187,34 @@ export async function buildContractFoldersPayload(
     };
 }
 
+/** Klucze posortowane, bo MariaDB zmienia kolejność kluczy JSON; służy tylko do porównania migawek. */
+function canonicalJson(value: unknown): string {
+    if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+    if (value && typeof value === 'object') {
+        return `{${Object.entries(value as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : 1))
+            .map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(',')}}`;
+    }
+    return JSON.stringify(value);
+}
+
+/**
+ * Jedyne porównanie "nie kolejkuj, gdy treść jak ostatnia" dla kompletów (foldery, lista osób): bierze NAJNOWSZY wpis
+ * rodzaju i umowy bez filtra statusu - nowszy FAILED nie może być przeskoczony starszym SENT, bo dostawa i tak
+ * dowiezie FAILED. Pomija tylko, gdy ten najnowszy jest PENDING/SENT i ma tę samą treść. Czyta z blokadą jak dotąd.
+ */
+async function latestSetRowHasSamePayload(
+    kind: SetKind, contractId: number, payload: unknown, conn: mysql.PoolConnection
+): Promise<boolean> {
+    const [rows] = await conn.query(
+        `SELECT Payload, Status FROM ${OUTBOX_TABLE}
+         WHERE Kind = '${kind}' AND RefId = ?
+         ORDER BY Id DESC LIMIT 1 FOR UPDATE`, [contractId]
+    );
+    const latest = (rows as any[])[0];
+    return !!latest && ['PENDING', 'SENT'].includes(latest.Status) &&
+        canonicalJson(parsePayload(latest.Payload)) === canonicalJson(payload);
+}
+
 /** Wywoływać w transakcji zapisu; force jest dla jednorazowego dopchnięcia. */
 export async function enqueueFidmanFoldersPush(
     contractId: number,
@@ -203,25 +231,7 @@ export async function enqueueFidmanFoldersPush(
     })) return null;
     const envelope = await buildContractFoldersPayload(contractId, conn);
     if (!force) {
-        const [rows] = await conn.query(
-            `SELECT Payload, Status FROM ${OUTBOX_TABLE}
-             WHERE Kind = 'contract.folders' AND RefId = ?
-             ORDER BY Id DESC LIMIT 1 FOR UPDATE`, [contractId]
-        );
-        const latest = (rows as any[])[0];
-        if (latest && ['PENDING', 'SENT'].includes(latest.Status)) {
-            const previous = typeof latest.Payload === 'string'
-                ? JSON.parse(latest.Payload) : latest.Payload;
-            // MariaDB może zmienić kolejność kluczy JSON; porównujemy jawne pola migawki.
-            if (previous.legacyContractId === envelope.payload.legacyContractId &&
-                previous.contractFolderId === envelope.payload.contractFolderId &&
-                Array.isArray(previous.cases) && previous.cases.length === envelope.payload.cases.length &&
-                previous.cases.every((entry: any, i: number) => {
-                    const current = envelope.payload.cases[i];
-                    return entry.psCaseId === current.psCaseId &&
-                        entry.psCaseTypeId === current.psCaseTypeId && entry.folderId === current.folderId;
-                })) return null;
-        }
+        if (await latestSetRowHasSamePayload('contract.folders', contractId, envelope.payload, conn)) return null;
     }
     const id = await enqueueRow(envelope, contractId, conn);
     await supersedeOlderSetRows('contract.folders', contractId, id, conn);
@@ -451,16 +461,6 @@ export async function buildContractPersonnelPayload(
     return { kind: 'contract.personnel', payload: { legacyContractId: contractId, personnel } };
 }
 
-/** Klucze posortowane, bo MariaDB zmienia kolejność kluczy JSON; służy tylko do porównania migawek. */
-function canonicalJson(value: unknown): string {
-    if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
-    if (value && typeof value === 'object') {
-        return `{${Object.entries(value as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : 1))
-            .map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(',')}}`;
-    }
-    return JSON.stringify(value);
-}
-
 /**
  * Kolejkuje listę personelu umowy. `onlyIfChanged` (zmiana danych osoby): bez wpisu, gdy lista jest taka sama
  * jak ostatnia kolejkowana albo wysłana - tak zmiana pola nieistotnego (np. telefonu osoby bez zgody) nie robi nic.
@@ -475,13 +475,7 @@ export async function enqueueFidmanPersonnelPush(
     await lockFidmanFoldersContracts([contractId], conn);
     const envelope = await buildContractPersonnelPayload(contractId, conn);
     if (onlyIfChanged) {
-        const [rows] = await conn.query(
-            `SELECT Payload FROM ${OUTBOX_TABLE}
-             WHERE Kind = 'contract.personnel' AND RefId = ? AND Status IN ('PENDING', 'SENT')
-             ORDER BY Id DESC LIMIT 1 FOR UPDATE`, [contractId]
-        );
-        const latest = (rows as any[])[0];
-        if (latest && canonicalJson(parsePayload(latest.Payload)) === canonicalJson(envelope.payload)) return null;
+        if (await latestSetRowHasSamePayload('contract.personnel', contractId, envelope.payload, conn)) return null;
     }
     const id = await enqueueRow(envelope, contractId, conn);
     await supersedeOlderSetRows('contract.personnel', contractId, id, conn);
@@ -515,11 +509,10 @@ export async function enqueueFidmanPersonnelForPerson(
             const ids = await ToolsDb.transaction<number[]>(async (connection) =>
                 enqueueFidmanPersonnelForPerson(personId, connection)
             );
-            for (const id of ids) {
-                await tryDeliverAfterCommit(id).catch((err) =>
-                    console.error('[FidmanSync] personnel delivery error:', err)
-                );
-            }
+            // Dostawa w tle jak przy folderach: odpowiedź zapisu osoby nie czeka na FIDmana.
+            void deliverFidmanFoldersAfterCommit(ids).catch((err) =>
+                console.error('[FidmanSync] personnel delivery error:', err)
+            );
             return ids;
         } catch (err) {
             console.error('[FidmanSync] personnel enqueue after person save error:', err);

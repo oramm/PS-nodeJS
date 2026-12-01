@@ -47,9 +47,10 @@ function makeConn(): any {
                     }))];
             }
             if (sql.includes('FROM FidmanSyncOutbox') && sql.includes("Kind = 'contract.personnel'")) {
-                const mine = outbox.filter((o) => o.Kind === 'contract.personnel' && o.RefId === params[0] &&
-                    ['PENDING', 'SENT'].includes(o.Status));
-                return [mine.slice(-1).map((o) => ({ Payload: o.Payload }))];
+                // Odwzorowuje zapytanie: najnowszy wpis rodzaju i umowy, bez filtra statusu (status ocenia kod).
+                expect(sql).not.toMatch(/Status IN/);
+                const mine = outbox.filter((o) => o.Kind === 'contract.personnel' && o.RefId === params[0]);
+                return [mine.slice(-1).map((o) => ({ Payload: o.Payload, Status: o.Status }))];
             }
             throw new Error(`Nieobsłużone zapytanie: ${sql}`);
         }),
@@ -225,6 +226,20 @@ describe('ZK-3 ponowne kolejkowanie po zmianie osoby', () => {
         await enqueueFidmanPersonnelPush(42, conn);
         outbox[0].Status = 'FAILED';
         expect(await enqueueFidmanPersonnelForPerson(7, conn)).toHaveLength(1);
+    });
+
+    it('lista A wysłana, B nieudana (FAILED), powrót do A: powstaje nowy wpis z treścią A', async () => {
+        roles.push(role());
+        const conn = makeConn();
+        await enqueueFidmanPersonnelPush(42, conn);
+        outbox[0].Status = 'SENT';
+        persons[7].Surname = 'Nowak';
+        const [idB] = await enqueueFidmanPersonnelForPerson(7, conn);
+        outbox[idB - 1].Status = 'FAILED';
+        persons[7].Surname = 'Kowalski';
+        const ids = await enqueueFidmanPersonnelForPerson(7, conn);
+        expect(ids).toHaveLength(1);
+        expect(payloadOf(ids[0]).personnel[0].lastName).toBe('Kowalski');
     });
 
     it('nowy wpis zastępuje starszy niedostarczony, a wysłanego nie rusza', async () => {
