@@ -21,6 +21,8 @@ jest.mock('../../contracts/chatSpaces/ChatSpacesController');
 jest.mock('../../contracts/fidmanSync/FidmanSync', () => ({
     ...(jest.requireActual('../../contracts/fidmanSync/FidmanSync') as any),
     enqueueFidmanUserPush: jest.fn(),
+    // ZK-3: lista osob kontraktu ma osobne testy (FidmanPersonnelSync); tu atrapa bez zapytan na polaczeniu.
+    enqueueFidmanPersonnelForPerson: jest.fn(async () => []),
     tryDeliverAfterCommit: jest.fn(),
 }));
 

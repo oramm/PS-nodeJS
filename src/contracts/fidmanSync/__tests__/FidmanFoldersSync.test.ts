@@ -174,7 +174,7 @@ describe('LMF-2 foldery kontraktu', () => {
         expect(outbox.slice(0, 2).map((r) => [r.Status, r.SkipReason, r.LastError]))
             .toEqual([['SKIPPED', 'SUPERSEDED', null], ['SKIPPED', 'SUPERSEDED', null]]);
         expect(outbox.slice(2).map((r) => r.Status)).toEqual(['SENT', 'SKIPPED', 'FAILED', 'FAILED', 'PENDING']);
-        expect(fidmanSkipReasonLabel('SUPERSEDED')).toBe('Wpis zastąpiony nowszą migawką folderów kontraktu.');
+        expect(fidmanSkipReasonLabel('SUPERSEDED')).toBe('Wpis zastąpiony nowszą migawką tego samego rodzaju (foldery albo lista osób kontraktu).');
         expect(conn.execute.mock.calls[0][0]).toContain('INSERT');
         expect(conn.execute.mock.calls[1][0]).toContain('UPDATE');
         expect(JSON.parse(outbox[6].Payload)).toEqual({ legacyContractId: 42, contractFolderId: folder, cases: [] });

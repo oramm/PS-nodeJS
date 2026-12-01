@@ -16,6 +16,8 @@ export default class ContractRole
     contractId?: number | null;
     _contract?: OurContractData | OtherContractData;
     groupName: string;
+    /** ZK-3: zgoda na pokazanie telefonu osoby w FIDmanie przy tej roli (Roles.FidmanPhoneConsent); brak pola = bez zmiany. */
+    fidmanPhoneConsent?: boolean;
     personId: number | null;
     _person?: PersonData;
 
@@ -25,6 +27,7 @@ export default class ContractRole
         this.name = initParamObject.name;
         this.description = initParamObject.description;
         this.groupName = initParamObject.groupName;
+        this.fidmanPhoneConsent = initParamObject.fidmanPhoneConsent;
         this.contractId = initParamObject._contract?.id ?? initParamObject.contractId ?? null;
         this._contract = initParamObject._contract;
         this._person = initParamObject._person;

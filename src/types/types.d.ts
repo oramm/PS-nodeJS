@@ -1025,6 +1025,7 @@ export interface ContractRoleData extends RepositoryDataItem {
     name: string;
     description: string;
     groupName: string;
+    fidmanPhoneConsent?: boolean;
     contractId?: number | null;
     _contract?: OurContract | OtherContract;
 }

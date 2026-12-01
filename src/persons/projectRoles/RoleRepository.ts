@@ -102,6 +102,7 @@ export default class RoleRepository extends BaseRepository<ContractRole> {
                 Roles.Name, 
                 Roles.Description, 
                 Roles.GroupName, 
+                Roles.FidmanPhoneConsent, 
                 Persons.Id AS PersonId,
                 Persons.Name AS PersonName, 
                 Persons.Surname AS PersonSurName, 
@@ -276,6 +277,7 @@ export default class RoleRepository extends BaseRepository<ContractRole> {
             name: row.Name,
             description: row.Description,
             groupName: row.GroupName,
+            fidmanPhoneConsent: !!row.FidmanPhoneConsent,
             personId: row.PersonId,
             _person: new Person({
                 id: row.PersonId,

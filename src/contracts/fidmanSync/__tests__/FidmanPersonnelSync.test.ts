@@ -9,7 +9,7 @@ import {
     drainFidmanOutbox,
 } from '../FidmanSync';
 
-const person = { PersonId: 7, FirstName: 'Jan', LastName: 'Kowalski', Email: 'jan@envi.pl', RoleName: 'Inspektor', GroupName: 'Inżynier' };
+const person = { PersonId: 7, FirstName: 'Jan', LastName: 'Kowalski', Email: 'jan@envi.pl', RoleName: 'Inspektor', GroupName: 'Inżynier', EntityTaxNumber: '747-191-75-75' };
 
 describe('WNM-2 personel', () => {
     beforeEach(() => { jest.clearAllMocks(); });

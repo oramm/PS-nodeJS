@@ -8,6 +8,11 @@ jest.mock('../../tools/ToolsDb');
 jest.mock('../../setup/Sessions/SessionRevoker');
 jest.mock('../../sbAccess/SbAccessController');
 jest.mock('../../contracts/chatSpaces/ChatSpacesController');
+// ZK-3: lista osob kontraktu ma osobne testy (FidmanPersonnelSync); tu atrapa bez zapytan na polaczeniu.
+jest.mock('../../contracts/fidmanSync/FidmanSync', () => ({
+    ...(jest.requireActual('../../contracts/fidmanSync/FidmanSync') as any),
+    enqueueFidmanPersonnelForPerson: jest.fn(async () => []),
+}));
 
 describe('PersonsController P3-A v2 dedicated endpoints', () => {
     const mockConn = { threadId: 1001 } as any;

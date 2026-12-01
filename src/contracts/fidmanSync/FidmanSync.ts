@@ -39,6 +39,26 @@ const DELIVERY_TIMEOUT_MS = 15_000;
 // Limit prób drainera; ten sam próg rozstrzyga, czy umowa jest jeszcze „do dostarczenia".
 const FIDMAN_OUTBOX_MAX_ATTEMPTS = 10;
 
+/**
+ * Rodzaje wpisów, które niosą numer wersji kompletu (= Id wpisu kolejki, nadawany przy dostawie)
+ * i są szeregowane per umowa: nowszy wpis zastępuje starszy, starszy po nowszym nie jest dostarczany.
+ * Dopisując rodzaj, dopisz jego powód STALE_* w fidmanSkipReasonLabel.
+ */
+const SET_VERSION_FIELD = {
+    'contract.folders': 'folderSetVersion',
+    'contract.personnel': 'personnelSetVersion',
+} as const;
+type SetKind = keyof typeof SET_VERSION_FIELD;
+const isSetKind = (kind: string): kind is SetKind => kind in SET_VERSION_FIELD;
+
+/** NIP podmiotu ENVI (ZK-T9): jedyna stała w module wysyłki; porównanie po cyfrach, bo w bazie jest z kreskami. */
+const ENVI_TAX_NUMBER_DIGITS = '7471917575';
+export const isEnviTaxNumber = (taxNumber: string | null | undefined): boolean =>
+    (taxNumber ?? '').replace(/\D/g, '') === ENVI_TAX_NUMBER_DIGITS;
+
+/** Limit pola `phone` listy personelu po stronie FIDmana (ZK-T10/T14). */
+const FIDMAN_PERSONNEL_PHONE_MAX = 25;
+
 type AnyContract = ContractOur | ContractOther;
 
 export type FidmanKind =
@@ -204,13 +224,21 @@ export async function enqueueFidmanFoldersPush(
         }
     }
     const id = await enqueueRow(envelope, contractId, conn);
+    await supersedeOlderSetRows('contract.folders', contractId, id, conn);
+    return id;
+}
+
+/** Starsze, jeszcze niedostarczone wpisy tego samego rodzaju i umowy zastępuje nowszy. */
+async function supersedeOlderSetRows(
+    kind: SetKind, contractId: number, newId: number, conn: mysql.PoolConnection
+): Promise<void> {
+    // Rodzaj jest z zamkniętej listy SET_VERSION_FIELD, więc trafia do SQL jako literał (jak dotąd w folderach).
     await conn.execute(
         `UPDATE ${OUTBOX_TABLE}
          SET Status = 'SKIPPED', SkipReason = 'SUPERSEDED', LastError = NULL
-         WHERE Kind = 'contract.folders' AND RefId = ? AND Id < ?
-           AND Status IN ('PENDING', 'FAILED')`, [contractId, id]
+         WHERE Kind = '${kind}' AND RefId = ? AND Id < ?
+           AND Status IN ('PENDING', 'FAILED')`, [contractId, newId]
     );
-    return id;
 }
 
 /** Blokuje wszystkie umowy przed zapisem kamieni/spraw lub składaniem migawek. */
@@ -317,6 +345,8 @@ export type FidmanPersonnelPayload = {
         loginEmail?: string;
         roleName: string;
         group: 'Zamawiający' | 'Inżynier' | 'Wykonawca/Podwykonawcy' | 'Pozostali';
+        /** Telefon komórkowy osoby - tylko przy roli ze zgodą (Roles.FidmanPhoneConsent), inaczej pola nie ma. */
+        phone?: string;
     }[];
 };
 
@@ -363,22 +393,30 @@ export async function buildContractPersonnelPayload(
 ): Promise<{ kind: 'contract.personnel'; payload: FidmanPersonnelPayload }> {
     const [rows] = await conn.query(
         `SELECT r.PersonId, p.Name AS FirstName, p.Surname AS LastName,
-                p.Email, pa.SystemEmail AS LoginEmail, r.Name AS RoleName, r.GroupName
+                p.Email, p.Cellphone, pa.SystemEmail AS LoginEmail, r.Name AS RoleName, r.GroupName,
+                r.FidmanPhoneConsent, e.TaxNumber AS EntityTaxNumber
          FROM Contracts c
          JOIN Roles r ON (r.ContractId = c.Id AND
              (r.ProjectOurId IS NULL OR LEFT(r.ProjectOurId, 6) <> 'ROZNE.')) OR
              (r.ContractId IS NULL AND r.ProjectOurId = c.ProjectOurId
               AND LEFT(c.ProjectOurId, 6) <> 'ROZNE.')
          JOIN Persons p ON p.Id = r.PersonId
+         LEFT JOIN Entities e ON e.Id = p.EntityId
          LEFT JOIN PersonAccounts pa ON pa.PersonId = p.Id AND pa.IsActive = 1
          WHERE c.Id = ?
          ORDER BY (r.ContractId IS NULL), r.Id`, [contractId]
     );
     const personnel: FidmanPersonnelPayload['personnel'] = [];
-    const seen = new Set<string>();
+    const seen = new Map<string, FidmanPersonnelPayload['personnel'][number]>();
     for (const row of rows as any[]) {
+        // ZK-T3/T9: dane stron nigdy nie wychodzą z PS; osoba bez podmiotu albo spoza ENVI nie jedzie.
+        if (!isEnviTaxNumber(row.EntityTaxNumber)) continue;
         const loginEmail = trimmedOrEmpty(row.LoginEmail);
-        const entry = {
+        const cellphone = trimmedOrEmpty(row.Cellphone);
+        // Za długi numer pominięty (nie przycinany): jedno złe pole odrzuciłoby całą listę, a obcięty numer wygląda na prawdziwy.
+        const phone = row.FidmanPhoneConsent && cellphone && cellphone.length <= FIDMAN_PERSONNEL_PHONE_MAX
+            ? cellphone : '';
+        const entry: FidmanPersonnelPayload['personnel'][number] = {
             psPersonId: row.PersonId,
             firstName: trimmedOrEmpty(row.FirstName),
             lastName: trimmedOrEmpty(row.LastName),
@@ -387,6 +425,7 @@ export async function buildContractPersonnelPayload(
                 FIDMAN_EMAIL_PATTERN.test(loginEmail) ? { loginEmail } : {}),
             roleName: trimmedOrEmpty(row.RoleName),
             group: row.GroupName,
+            ...(phone ? { phone } : {}),
         };
         // Limity i wzorzec z contractPersonnelPayloadSchema w FIDmanie.
         if (!Number.isInteger(entry.psPersonId) ||
@@ -400,18 +439,53 @@ export async function buildContractPersonnelPayload(
             continue;
         }
         const key = JSON.stringify([entry.psPersonId, entry.roleName]);
-        if (seen.has(key)) continue;
-        seen.add(key);
+        const first = seen.get(key);
+        if (first) {
+            // Ta sama rola z umowy i z projektu: zgoda na telefon w którejkolwiek kopii wystarcza.
+            if (phone && !first.phone) first.phone = phone;
+            continue;
+        }
+        seen.set(key, entry);
         personnel.push(entry);
     }
     return { kind: 'contract.personnel', payload: { legacyContractId: contractId, personnel } };
 }
 
+/** Klucze posortowane, bo MariaDB zmienia kolejność kluczy JSON; służy tylko do porównania migawek. */
+function canonicalJson(value: unknown): string {
+    if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+    if (value && typeof value === 'object') {
+        return `{${Object.entries(value as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : 1))
+            .map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(',')}}`;
+    }
+    return JSON.stringify(value);
+}
+
+/**
+ * Kolejkuje listę personelu umowy. `onlyIfChanged` (zmiana danych osoby): bez wpisu, gdy lista jest taka sama
+ * jak ostatnia kolejkowana albo wysłana - tak zmiana pola nieistotnego (np. telefonu osoby bez zgody) nie robi nic.
+ * Wpis zastępuje starsze niedostarczone (numer wersji nadaje dostawa).
+ */
 export async function enqueueFidmanPersonnelPush(
     contractId: number,
-    conn: mysql.PoolConnection
-): Promise<number> {
-    return enqueueRow(await buildContractPersonnelPayload(contractId, conn), contractId, conn);
+    conn: mysql.PoolConnection,
+    onlyIfChanged = false
+): Promise<number | null> {
+    // Ta sama blokada umowy co przy folderach szereguje porównanie i wpis.
+    await lockFidmanFoldersContracts([contractId], conn);
+    const envelope = await buildContractPersonnelPayload(contractId, conn);
+    if (onlyIfChanged) {
+        const [rows] = await conn.query(
+            `SELECT Payload FROM ${OUTBOX_TABLE}
+             WHERE Kind = 'contract.personnel' AND RefId = ? AND Status IN ('PENDING', 'SENT')
+             ORDER BY Id DESC LIMIT 1 FOR UPDATE`, [contractId]
+        );
+        const latest = (rows as any[])[0];
+        if (latest && canonicalJson(parsePayload(latest.Payload)) === canonicalJson(envelope.payload)) return null;
+    }
+    const id = await enqueueRow(envelope, contractId, conn);
+    await supersedeOlderSetRows('contract.personnel', contractId, id, conn);
+    return id;
 }
 
 export async function enqueueFidmanPersonnelForRoles(
@@ -420,7 +494,45 @@ export async function enqueueFidmanPersonnelForRoles(
 ): Promise<number[]> {
     const ids: number[] = [];
     for (const contractId of await findFidmanPersonnelContracts(scopes, conn)) {
-        ids.push(await enqueueFidmanPersonnelPush(contractId, conn));
+        ids.push((await enqueueFidmanPersonnelPush(contractId, conn))!);
+    }
+    return ids;
+}
+
+/**
+ * ZK-3: jedyne miejsce kolejkowania listy po zapisie danych osoby (imię, nazwisko, e-mail, e-mail logowania,
+ * telefon komórkowy, podmiot). Lista każdej umowy objętej wysyłką, na której osoba ma rolę (także przez rolę
+ * projektową); gdy lista się nie zmieniła, wpisu nie ma. Z `conn` - w transakcji wołającego, dostawa po jej
+ * zatwierdzeniu (`tryDeliverAfterCommit`); bez `conn` - własna transakcja i dostawa, błąd tylko do logu,
+ * bo zapis osoby jest już zatwierdzony.
+ */
+export async function enqueueFidmanPersonnelForPerson(
+    personId: number,
+    conn?: mysql.PoolConnection
+): Promise<number[]> {
+    if (!conn) {
+        try {
+            const ids = await ToolsDb.transaction<number[]>(async (connection) =>
+                enqueueFidmanPersonnelForPerson(personId, connection)
+            );
+            for (const id of ids) {
+                await tryDeliverAfterCommit(id).catch((err) =>
+                    console.error('[FidmanSync] personnel delivery error:', err)
+                );
+            }
+            return ids;
+        } catch (err) {
+            console.error('[FidmanSync] personnel enqueue after person save error:', err);
+            return [];
+        }
+    }
+    const [roles] = await conn.query(
+        'SELECT ContractId, ProjectOurId FROM Roles WHERE PersonId = ?', [personId]
+    );
+    const ids: number[] = [];
+    for (const contractId of await findFidmanPersonnelContracts(roles as FidmanRoleScope[], conn)) {
+        const id = await enqueueFidmanPersonnelPush(contractId, conn, true);
+        if (id !== null) ids.push(id);
     }
     return ids;
 }
@@ -928,7 +1040,7 @@ async function markFailed(row: OutboxRow, error: string, conn?: mysql.PoolConnec
     await ToolsDb.executeSQL(
         `UPDATE ${OUTBOX_TABLE}
          SET Status = 'FAILED', Attempts = Attempts + 1, LastError = ?
-         WHERE Id = ?${row.Kind === 'contract.folders' ? " AND Status IN ('PENDING', 'FAILED')" : ''}`,
+         WHERE Id = ?${isSetKind(row.Kind) ? " AND Status IN ('PENDING', 'FAILED')" : ''}`,
         [error?.slice(0, 60000) ?? null, row.Id], ...(conn ? [conn] : [])
     );
 }
@@ -943,8 +1055,8 @@ async function markFailed(row: OutboxRow, error: string, conn?: mysql.PoolConnec
 export async function deliverOutboxRow(
     row: OutboxRow
 ): Promise<'SENT' | 'FAILED' | 'SKIPPED' | null> {
-    if (row.Kind !== 'contract.folders') return deliverUnlockedOutboxRow(row);
-    const lockName = `fidman:contract.folders:${row.RefId}`;
+    if (!isSetKind(row.Kind)) return deliverUnlockedOutboxRow(row);
+    const lockName = `fidman:${row.Kind}:${row.RefId}`;
     let conn: mysql.PoolConnection | undefined;
     let acquired = false;
     let destroyConn = false;
@@ -954,13 +1066,13 @@ export async function deliverOutboxRow(
             [lockName, FOLDERS_DELIVERY_LOCK_SECONDS]);
         acquired = (locks as any[])[0]?.Acquired === 1;
         if (!acquired) return null;
-        // Komplet nie wyprzedza umowy: bez SENT i z wpisem umowy jeszcze możliwym do dostarczenia
-        // czeka na drainer. Umowa martwa (próby wyczerpane) albo pominięta nie wstrzymuje kompletu.
+        // Komplet (folderów albo listy osób) nie wyprzedza umowy: bez SENT i z wpisem umowy jeszcze możliwym
+        // do dostarczenia czeka na drainer. Umowa martwa (próby wyczerpane) albo pominięta nie wstrzymuje kompletu.
         const [rows] = await conn.query(
             `SELECT Id, Kind, RefId, Payload, Status, Attempts, SkipReason FROM ${OUTBOX_TABLE}
              WHERE Id = ? AND Status IN ('PENDING', 'FAILED')
                AND NOT EXISTS (SELECT 1 FROM ${OUTBOX_TABLE} newer
-                   WHERE newer.Kind = 'contract.folders' AND newer.RefId = ? AND newer.Id > ?)
+                   WHERE newer.Kind = '${row.Kind}' AND newer.RefId = ? AND newer.Id > ?)
                AND (EXISTS (SELECT 1 FROM ${OUTBOX_TABLE} sent
                        WHERE sent.Kind = 'contract.upsert' AND sent.RefId = ? AND sent.Status = 'SENT')
                     OR NOT EXISTS (SELECT 1 FROM ${OUTBOX_TABLE} pending
@@ -1019,12 +1131,13 @@ async function deliverUnlockedOutboxRow(row: OutboxRow, conn?: mysql.PoolConnect
             }
             payload = current;
         }
-        if (row.Kind === 'contract.folders') {
+        if (isSetKind(row.Kind)) {
+            const versionField = SET_VERSION_FIELD[row.Kind];
             if (!Number.isSafeInteger(row.Id) || row.Id <= 0) {
-                throw new Error('Niepoprawny folderSetVersion: Id wpisu kolejki musi być dodatnią liczbą całkowitą.');
+                throw new Error(`Niepoprawny ${versionField}: Id wpisu kolejki musi być dodatnią liczbą całkowitą.`);
             }
             // Numer należy do dostarczanego wpisu, także dla starych migawek i ponowień.
-            payload = { ...payload, folderSetVersion: row.Id } satisfies FidmanFoldersPayload;
+            payload = { ...payload, [versionField]: row.Id };
         }
         const signal = AbortSignal.timeout(DELIVERY_TIMEOUT_MS);
         const post = (p: unknown) => fetch(`${baseUrl}${PUSH_PATH}`, {
@@ -1062,7 +1175,7 @@ async function deliverUnlockedOutboxRow(row: OutboxRow, conn?: mysql.PoolConnect
                 await ToolsDb.executeSQL(
                     `UPDATE ${OUTBOX_TABLE}
                      SET Status = 'SKIPPED', SkipReason = ?, LastError = NULL
-                     WHERE Id = ?${row.Kind === 'contract.folders' ? " AND Status IN ('PENDING', 'FAILED')" : ''}`,
+                     WHERE Id = ?${isSetKind(row.Kind) ? " AND Status IN ('PENDING', 'FAILED')" : ''}`,
                     [skip.reason ?? null, row.Id], ...(conn ? [conn] : [])
                 );
                 return 'SKIPPED';
@@ -1070,7 +1183,7 @@ async function deliverUnlockedOutboxRow(row: OutboxRow, conn?: mysql.PoolConnect
             await ToolsDb.executeSQL(
                 `UPDATE ${OUTBOX_TABLE}
                  SET Status = 'SENT', SkipReason = NULL, LastError = NULL
-                 WHERE Id = ?${row.Kind === 'contract.folders' ? " AND Status IN ('PENDING', 'FAILED')" : ''}`,
+                 WHERE Id = ?${isSetKind(row.Kind) ? " AND Status IN ('PENDING', 'FAILED')" : ''}`,
                 [row.Id], ...(conn ? [conn] : [])
             );
             // DM-L1 reverse link: persist FIDman's own contract id (PK↔PK) onto PS Contracts.
@@ -1203,7 +1316,7 @@ export type FidmanSyncStatus = {
 export function fidmanSkipReasonLabel(reason: string | null): string | null {
     switch (reason) {
         case 'SUPERSEDED':
-            return 'Wpis zastąpiony nowszą migawką folderów kontraktu.';
+            return 'Wpis zastąpiony nowszą migawką tego samego rodzaju (foldery albo lista osób kontraktu).';
         case 'NEEDS_DATA':
             return 'FIDman potrzebuje uzupełnienia danych umowy: daty rozpoczęcia i zakończenia, a dla nowej umowy innej niż Żółta także metody rozliczenia (ryczałt albo obmiar).';
         case 'NO_NIP':
@@ -1221,6 +1334,9 @@ export function fidmanSkipReasonLabel(reason: string | null): string | null {
         // LMF wariant B: FIDman ma już nowszy komplet folderów umowy — starszy nie jest stosowany.
         case 'STALE_FOLDER_SET':
             return 'FIDman ma już nowszy komplet folderów tej umowy — starszy nie został zastosowany.';
+        // ZK-2/ZK-3: to samo dla listy osób kontraktu.
+        case 'STALE_PERSONNEL_SET':
+            return 'FIDman ma już nowszą listę osób tej umowy — starsza nie została zastosowana.';
         default:
             return reason ? `Nieznany powód pominięcia: ${reason}` : null;
     }

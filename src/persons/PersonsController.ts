@@ -19,6 +19,7 @@ import StaffMemberRepository from '../staff/StaffMemberRepository';
 import Setup from '../setup/Setup';
 import {
     enqueueFidmanUserPush,
+    enqueueFidmanPersonnelForPerson,
     validateFidmanUserSource,
     tryDeliverAfterCommit as tryDeliverFidmanAfterCommit,
     type FidmanUserSource,
@@ -226,6 +227,8 @@ export default class PersonsController extends BaseController<
                 undefined,
                 personFieldsToUpdate,
             );
+            // ZK-3: lista osób kontraktu w FIDmanie niesie imię, nazwisko, e-mail i telefon - odświeża się po zapisie.
+            if (person.id) await enqueueFidmanPersonnelForPerson(person.id);
         }
         console.log(`Person ${person.name} ${person.surname} updated in db`);
 
@@ -338,6 +341,8 @@ export default class PersonsController extends BaseController<
                     });
                 }
             }
+            if (user.id && (personFieldsToUpdate.length > 0 || accountFieldsToSync.includes('systemEmail')))
+                await enqueueFidmanPersonnelForPerson(user.id);
             console.log(`User ${user.name} ${user.surname} updated in db`);
 
             // Lista pól zaszłej trasy zawsze zawiera rolę; brak pola w treści = rola nie była zapisywana.
@@ -494,6 +499,10 @@ export default class PersonsController extends BaseController<
             );
             // ROD-3: ślad „kto, kiedy, co" w tej samej transakcji co zmiana konta. Tylko pola
             // faktycznie zapisywane w tym żądaniu i tylko te, które się zmieniły.
+            // ZK-3: e-mail logowania (i aktywność konta, od której zależy jego obecność) jedzie w liście osób kontraktu.
+            if (fieldsToSync.includes('systemEmail') || fieldsToSync.includes('isActive')) {
+                outboxIds.push(...(await enqueueFidmanPersonnelForPerson(accountData.personId, conn)));
+            }
             await PersonAccountEventsController.recordChanges(conn, {
                 personId: accountData.personId,
                 editorId: actorPersonId ?? null,

@@ -283,7 +283,9 @@ describe('enqueueFidmanContractPush (same tx conn)', () => {
         };
         const id = await enqueueFidmanContractPush(baseContract({ _project: { id: 999, ourId: 'STARY', name: 'Nieświeży projekt' } }) as any, conn);
         expect(id).toBe(999);
-        expect(conn.execute).toHaveBeenCalledTimes(2);
+        // upsert umowy, lista osob i (ZK-3) zastapienie starszych wpisow listy osob.
+        expect(conn.execute).toHaveBeenCalledTimes(3);
+        expect(conn.execute.mock.calls[2][0]).toContain("Kind = 'contract.personnel' AND RefId = ? AND Id < ?");
         const [sql, params] = conn.execute.mock.calls[0];
         expect(sql).toContain('INSERT INTO FidmanSyncOutbox');
         expect(sql).toContain("'PENDING'");

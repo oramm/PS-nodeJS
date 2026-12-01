@@ -31,6 +31,8 @@ jest.mock('../../contracts/fidmanSync/FidmanSync', () => {
     return {
         ...actual,
         enqueueFidmanUserPush: jest.fn(),
+        // ZK-3: lista osob kontraktu ma osobne testy (FidmanPersonnelSync); tu atrapa bez zapytan na polaczeniu.
+        enqueueFidmanPersonnelForPerson: jest.fn(async () => []),
         tryDeliverAfterCommit: jest.fn(),
     };
 });
