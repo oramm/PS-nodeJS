@@ -580,17 +580,24 @@ export default class PostalRegisterWriter {
         const last = this.findLastBlock(snapshot.rows);
         if (!last && !this.isPreparedEmpty(snapshot)) fail('Zakładka poczty jest pusta lub niekompletna. Sprawdź arkusz.');
         if (last) {
-            let previousNumber = 0, previousSum = 0;
-            for (let r = 1; r <= snapshot.rows.length; r++) {
-                if (!/^\d+$/.test(this.cell(snapshot.rows, r, 0))) continue;
-                const number = Number(this.cell(snapshot.rows, r, 0)), sum = this.findSumRow(snapshot.rows, r);
-                const labels = this.readHeaderLabels(snapshot.rows, r);
-                if (number <= previousNumber || r <= previousSum || !sum || sum <= r + 1 ||
-                    this.cell(snapshot.rows, sum, 6).replace(/\s|\$/g, '').toUpperCase() !== this.buildSumFormula(r + 1, sum - 1) ||
-                    !this.cell(snapshot.rows, r, 1) || labels.tracking.trim() !== 'nr listu' || labels.date.trim() !== 'data' || labels.amount.trim() !== 'kwota')
-                    fail('Bloki poczty są niekompletne lub niejednoznaczne. Sprawdź numerację, nagłówki i sumy.');
-                previousNumber = number; previousSum = sum!;
+            let previousNumber = 0;
+            for (let row = 1; row <= snapshot.rows.length; row++) {
+                const value = this.cell(snapshot.rows, row, POSTAL_COL.blockNumber);
+                if (!/^\d+$/.test(value)) continue;
+                const number = Number(value);
+                if (number <= previousNumber)
+                    fail(`Niejednoznaczna numeracja bloków poczty (wiersz ${row}).`);
+                previousNumber = number;
             }
+
+            // Only the last block provides the append location and formatting.
+            const { headerRow, firstItemRow, lastItemRow, sumRow } = last;
+            const labels = this.readHeaderLabels(snapshot.rows, headerRow);
+            const sum = this.cell(snapshot.rows, sumRow, POSTAL_COL.amount).replace(/\s|\$/g, '').toUpperCase();
+            if (lastItemRow < firstItemRow || sum !== this.buildSumFormula(firstItemRow, lastItemRow) ||
+                !this.cell(snapshot.rows, headerRow, POSTAL_COL.itemIndex) ||
+                labels.tracking.trim() !== 'nr listu' || labels.date.trim() !== 'data' || labels.amount.trim() !== 'kwota')
+                fail(`Ostatni blok poczty (wiersz ${headerRow}) jest niekompletny. Sprawdź nagłówek i sumę.`);
         }
         return snapshot;
     }

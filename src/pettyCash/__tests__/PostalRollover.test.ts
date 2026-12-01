@@ -75,5 +75,19 @@ it.each(['postal:before', 'cash:before', 'postal:after', 'cash:after'])('reports
 it('unknown transport state never claims absence', async () => { failure = 'postal:unknown'; await expect(add()).rejects.toMatchObject({ outcome: { register: 'unknown', cash: 'unknown' } }); readsFail = false; await add(); expect(count('postal')).toBe(1); expect(count('cash')).toBe(1); });
 it('cash-only manual row is preserved while missing postal block is completed', async () => { await Cash.write({} as any, entry(), { spreadsheetId: 'cash' }); target('cash').rows[2][13] = ''; const before = JSON.stringify(target('cash')); const result = await add(); expect(result.cash.action).toBe('skip'); expect(result.register?.action).toBe('write'); expect(JSON.stringify(target('cash'))).toBe(before); });
 it.each(['date', 'amount', 'tracking', 'addressee', 'sum', 'marker', 'duplicate'])('same invoice with changed postal %s blocks before cash mutation', async field => { await add(); const tab = target('postal'); if (field === 'date') tab.rows[5][5] = '1'; if (field === 'amount') tab.rows[5][6] = '12'; if (field === 'tracking') tab.rows[5][4] = 'bad'; if (field === 'addressee') tab.rows[5][2] = 'OTHER'; if (field === 'sum') tab.rows[7][6] = '=SUM(G6)'; if (field === 'marker') tab.rows[4][8] = 'auto:OTHER'; if (field === 'duplicate') tab.rows.push([...tab.rows[4]]); const before = JSON.stringify(files); await expect(add()).rejects.toThrow(); expect(JSON.stringify(files)).toBe(before); });
+it.each(['=SUM(G5)', '=SUM(G6;G7)'])('appends after the last block when an older sum is %s', async historicalSum => {
+    const rows = postalRows();
+    rows[7][6] = historicalSum;
+    const labels = { tracking: 'nr listu', date: 'data', amount: 'kwota' };
+    rows.push([], ...Postal.buildBlockRows(entry('VALID/LAST'), 2, 10, labels).map(rowCells));
+    files.postal.push({ id: 21, title: 'poczta wych. 2027', rows });
+    const historicalRows = JSON.stringify(rows);
+
+    const result = await add();
+
+    expect(result.register).toMatchObject({ action: 'write', blockNumber: 3, headerRow: 15 });
+    expect(result.cash.action).toBe('write');
+    expect(JSON.stringify(rows.slice(0, 13))).toBe(historicalRows);
+});
 it('same cash document with changed contents blocks missing postal write', async () => { await Cash.write({} as any, entry(), { spreadsheetId: 'cash' }); target('cash').rows[2][4] = '99'; await expect(add()).rejects.toMatchObject({ outcome: { register: 'absent', cash: 'conflict' } }); expect(count('postal')).toBe(0); });
 it.each(['blank', 'duplicate title', 'incomplete', 'duplicate number'])('rejects %s existing annual tab', async kind => { files.postal.push({ id: 21, title: 'poczta wych. 2027', rows: kind === 'blank' ? [] : postalRows() }); if (kind === 'duplicate title') files.postal.push({ id: 22, title: 'Poczta wych. 2027 ', rows: [] }); if (kind === 'incomplete') target('postal').rows[7][6] = ''; if (kind === 'duplicate number') target('postal').rows.push([], ...Postal.buildBlockRows(entry('OTHER'), 1, 10, { tracking: 'nr listu', date: 'data', amount: 'kwota' }).map(rowCells)); const before = JSON.stringify(files); await expect(add()).rejects.toThrow(); expect(JSON.stringify(files)).toBe(before); });
