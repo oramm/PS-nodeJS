@@ -34,6 +34,8 @@ export interface SigningDrive {
         parentFolderId: string;
         bytes: Buffer;
     }): Promise<{ id: string }>;
+    createFolder(parentId: string, name: string): Promise<string>;
+    moveFile(fileId: string, fromParentId: string, toParentId: string): Promise<void>;
     /** Wyrzuca plik do kosza (odwracalnie) - sprzatanie po nieudanym zapisie wielu plikow. */
     trashFile(fileId: string): Promise<void>;
 }

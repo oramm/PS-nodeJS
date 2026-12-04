@@ -108,7 +108,8 @@ export default class SigningJobValidator {
 
         const seen = new Set<string>();
         let letterDocs = 0;
-        const parsed: RequestedFile[] = files.map((raw: any) => {
+        const parsed: RequestedFile[] = [];
+        for (const raw of files) {
             const kind = raw?.kind;
             if (kind !== 'LETTER_DOC' && kind !== 'DRIVE_FILE')
                 return bad('Nieznany rodzaj pliku w zleceniu.');
@@ -121,7 +122,10 @@ export default class SigningJobValidator {
                 letterDocs++;
             }
             const key = kind === 'LETTER_DOC' ? 'LETTER_DOC' : `F:${gdFileId}`;
-            if (seen.has(key)) return bad('Ten sam plik wybrano dwa razy.');
+            if (seen.has(key)) {
+                if (hasOffer && kind === 'DRIVE_FILE') continue;
+                return bad('Ten sam plik wybrano dwa razy.');
+            }
             seen.add(key);
             // Pismo zawsze z grafika - wymusza kontroler; tu tylko normalizujemy typ.
             const withGraphic = raw.withGraphic === true;
@@ -129,8 +133,8 @@ export default class SigningJobValidator {
                 withGraphic && raw.placement !== undefined && raw.placement !== null
                     ? SigningJobValidator.parsePlacement(raw.placement)
                     : undefined;
-            return { kind, gdFileId, withGraphic, placement };
-        });
+            parsed.push({ kind, gdFileId, withGraphic, placement });
+        }
         if (letterDocs > 1) return bad('Pismo można wybrać tylko raz.');
         return { source: { type: hasLetter ? 'LETTER' : hasOffer ? 'OFFER' : 'CONTRACT', id: sourceId }, files: parsed };
     }

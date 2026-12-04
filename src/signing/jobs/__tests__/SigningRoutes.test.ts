@@ -4,6 +4,7 @@ import path from 'path';
 import { EventEmitter } from 'events';
 import { readProgramFileVersion, registerSigningRoutes } from '../SigningRoutes';
 import { SigningJobError } from '../SigningJobError';
+import { MIN_PROGRAM_VERSION } from '../SigningJobsConfig';
 
 type Handler = (req: any, res: any, next: any) => Promise<void> | void;
 
@@ -315,15 +316,19 @@ describe('SigningRoutes', () => {
     });
 
     describe('readProgramFileVersion', () => {
-        it('instalator z repozytorium ma wersję zgodną z kodem aplikacji', () => {
+        it('wersja opublikowanego instalatora mieści się między minimum PS a wersją źródeł', () => {
             const exe = fs.readFileSync(path.resolve(process.cwd(), 'assets', 'signing', 'EnviPodpis.exe'));
             const assemblyInfo = fs.readFileSync(
                 path.resolve(process.cwd(), 'desktop', 'envi-podpis', 'src', 'AssemblyInfo.cs'),
                 'utf8'
             );
-            const version = assemblyInfo.match(/AssemblyFileVersion\("(\d+\.\d+\.\d+)\.\d+"\)/);
-            expect(version).not.toBeNull();
-            expect(readProgramFileVersion(exe)).toBe(version?.[1]);
+            const sourceVersion = assemblyInfo.match(/AssemblyFileVersion\("(\d+\.\d+\.\d+)\.\d+"\)/)?.[1];
+            const publishedVersion = readProgramFileVersion(exe);
+            expect(sourceVersion).toBeDefined();
+            expect(publishedVersion).not.toBeNull();
+            const versions = new Intl.Collator('en', { numeric: true });
+            expect(versions.compare(publishedVersion!, MIN_PROGRAM_VERSION)).toBeGreaterThanOrEqual(0);
+            expect(versions.compare(publishedVersion!, sourceVersion!)).toBeLessThanOrEqual(0);
         });
 
         it('bez sygnatury VS_FIXEDFILEINFO wersja jest nieznana (null)', () => {

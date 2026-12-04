@@ -262,7 +262,7 @@ export const MIME = {
 export class FakeDrive implements SigningDrive {
     files = new Map<string, DriveFileInfo & { bytes?: Buffer }>();
     /** Wszystko, co zapisuje na Dysk. Testy odmowy twierdza: writes.length === 0. */
-    writes: Array<{ op: 'upload' | 'trash'; name?: string; id: string; parent?: string }> = [];
+    writes: Array<{ op: 'upload' | 'trash' | 'mkdir' | 'move'; name?: string; id: string; parent?: string }> = [];
     reads: string[] = [];
     failUploadAt: number | undefined;
     hideUploadedFromParent = false;
@@ -320,6 +320,20 @@ export class FakeDrive implements SigningDrive {
             bytes: params.bytes,
         });
         return { id };
+    }
+
+    async createFolder(parentId: string, name: string) {
+        const id = `FOLDER_${this.nextId++}_XXXXXXXXXXXX`;
+        this.writes.push({ op: 'mkdir', id, name, parent: parentId });
+        this.add({ id, name, mimeType: MIME.folder, parents: [parentId] });
+        return id;
+    }
+
+    async moveFile(fileId: string, fromParentId: string, toParentId: string) {
+        const file = this.files.get(fileId);
+        if (!file?.parents?.includes(fromParentId)) throw new Error('Pliku nie ma w folderze źródłowym');
+        this.writes.push({ op: 'move', id: fileId, name: file.name, parent: toParentId });
+        file.parents = [...file.parents.filter((parent) => parent !== fromParentId), toParentId];
     }
 
     async trashFile(fileId: string) {

@@ -55,7 +55,7 @@ namespace EnviPodpis
 
         public MainForm()
         {
-            Text = Config.ProductName;
+            Text = Config.ProductName + " " + Config.VersionText;
             Font = new Font("Segoe UI", 10f);
             AutoScaleMode = AutoScaleMode.Font;
             FormBorderStyle = FormBorderStyle.FixedDialog;

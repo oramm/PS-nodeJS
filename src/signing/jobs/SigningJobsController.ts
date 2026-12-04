@@ -62,6 +62,18 @@ export type SigningSourceRef = { type: 'LETTER' | 'OFFER' | 'CONTRACT'; id: numb
 
 /** Nazwa podfolderu z plikami oferty w folderze sprawy "Przygotowanie oferty" (tworzy go PS przy zakladaniu oferty). */
 const OFFER_FILES_FOLDER_NAME = 'Oferta';
+const BEFORE_SIGNING_FOLDER_NAME = 'Przed podpisem';
+
+function documentBaseName(name: string): string {
+    return name.trim().replace(/\.(pdf|docx)$/i, '').trim().toLowerCase();
+}
+
+function isBeforeSigningFolder(file: DriveFileInfo): boolean {
+    return file.mimeType === MIME_GOOGLE_FOLDER &&
+        file.name.trim().toLowerCase() === BEFORE_SIGNING_FOLDER_NAME.toLowerCase();
+}
+
+type SavedJobFile = { file: JobFileRecord; id: string; name: string; folderId: string };
 
 /**
  * To, czym zrodla roznia sie miedzy soba. Reszta przebiegu (zlecenie, certyfikat, przygotowanie,
@@ -352,6 +364,7 @@ const driveUrl = (id: string): string => `https://drive.google.com/file/d/${id}/
  * zapisy na Dysk to ostatni krok, po przejsciu wszystkich sprawdzen.
  */
 export default class SigningJobsController {
+    private readonly offerFolderCleanup = new Map<string, Promise<void>>();
     constructor(private readonly deps: SigningJobsDeps) {}
 
     // ------------------------------------------------------------------ pismo i jego pliki
@@ -490,7 +503,7 @@ export default class SigningJobsController {
     private isSourceSubfolder(source: SigningSource, folder: DriveFileInfo, parentId: string): boolean {
         // Gdy oferta korzysta z całej sprawy, SWZ jest osobnym folderem dokumentów zamawiającego.
         return source.ref.type !== 'CONTRACT' && !folder.trashed &&
-            folder.mimeType === MIME_GOOGLE_FOLDER &&
+            folder.mimeType === MIME_GOOGLE_FOLDER && !isBeforeSigningFolder(folder) &&
             !(source.offerFolder === 'CASE' && parentId === source.gdFolderId &&
                 folder.name.trim().toLowerCase() === 'swz');
     }
@@ -559,7 +572,15 @@ export default class SigningJobsController {
         const notSignable: NotSignableFile[] = [];
         const exportName = doc ? `${doc.name}.pdf`.toLowerCase() : undefined;
 
-        for await (const { file: child, folder } of this.listSourceFiles(source)) {
+        const children = [];
+        const pdfNames = new Set<string>();
+        for await (const entry of this.listSourceFiles(source)) {
+            children.push(entry);
+            if (entry.file.mimeType === MIME_PDF)
+                pdfNames.add(entry.folder.id + ':' + documentBaseName(entry.file.name));
+        }
+
+        for (const { file: child, folder } of children) {
             if (child.id === doc?.id) continue;
             const location = folder.path ? { folderPath: folder.path, folderId: folder.id } : {};
             const lower = child.name.toLowerCase();
@@ -570,7 +591,15 @@ export default class SigningJobsController {
                 continue;
 
             const binary = child.mimeType === MIME_PDF || this.supportsDocx(source, child.mimeType);
-            if (binary && child.size !== undefined && child.size > MAX_PDF_BYTES) {
+            if (child.mimeType === MIME_DOCX && pdfNames.has(folder.id + ':' + documentBaseName(child.name))) {
+                notSignable.push({
+                    ...location,
+                    gdFileId: child.id,
+                    name: child.name,
+                    mimeType: child.mimeType,
+                    reason: 'Obok leży PDF o tej samej nazwie – podpisujemy PDF',
+                });
+            } else if (binary && child.size !== undefined && child.size > MAX_PDF_BYTES) {
                 notSignable.push({
                     ...location,
                     gdFileId: child.id,
@@ -1306,7 +1335,7 @@ export default class SigningJobsController {
         token: unknown,
         body: unknown,
         onProgress?: (progress: SigningProgress) => void
-    ): Promise<{ status: JobStatus }> {
+    ): Promise<{ status: JobStatus; warnings?: string[] }> {
         const job = await this.loadJobByToken(token);
         this.assertState(job, 'prepared');
         const files = (await this.deps.repository.listFiles(job.id, false)).filter((file) => file.checkCode !== null);
@@ -1385,9 +1414,11 @@ export default class SigningJobsController {
         }
 
         // --- Faza 2: zapis podpisanych kopii na Dysku. ---
-        const uploaded: Array<{ file: JobFileRecord; id: string; name: string }> = [];
+        const uploaded: SavedJobFile[] = [];
+        let isOffer = false;
         try {
             const source = await this.resolveSourceForJob(job);
+            isOffer = source.ref.type === 'OFFER';
             const destinations: Array<{ folderId: string; name: string }> = [];
             for (const [index, file] of files.entries()) {
                 onProgress?.({ stage: 'checkingFolders', index: index + 1, total: files.length, name: file.displayName });
@@ -1432,7 +1463,7 @@ export default class SigningJobsController {
                     parentFolderId: folderId,
                     bytes: await readFile(signedPaths[i]),
                 });
-                uploaded.push({ file: files[i], id: created.id, name });
+                uploaded.push({ file: files[i], id: created.id, name, folderId });
                 const back = await this.deps.drive.getFile(created.id);
                 if (!back || back.trashed || !(back.parents ?? []).includes(folderId))
                     throw new Error(
@@ -1507,13 +1538,78 @@ export default class SigningJobsController {
         } finally {
             await cleanStaging();
         }
+        const warnings = isOffer ? await this.archiveOfferSources(job.id, uploaded) : [];
         // Po zatwierdzeniu: blad sprzatania nie moze cofac zapisanych plikow (dokonczy go sprzatanie zbiorcze).
         try {
             await this.deps.repository.clearSensitive(job.id);
         } catch (error) {
             console.error(`[Signing] Czyszczenie danych zlecenia ${job.id} po podpisie nieudane:`, error);
         }
-        return { status: 'done' };
+        return { status: 'done', ...(warnings.length ? { warnings } : {}) };
+    }
+
+    private async archiveOfferSources(jobId: number, uploaded: SavedJobFile[]): Promise<string[]> {
+        const drive = this.deps.drive;
+        const byFolder = new Map<string, SavedJobFile[]>();
+        for (const item of uploaded) {
+            const items = byFolder.get(item.folderId) ?? [];
+            items.push(item);
+            byFolder.set(item.folderId, items);
+        }
+        const signedIds = new Set(uploaded.map((item) => item.id));
+        const warnings: string[] = [];
+        for (const [folderId, items] of byFolder) {
+            // W tym procesie tylko jedno zlecenie naraz szuka lub tworzy podfolder.
+            const previousCleanup = this.offerFolderCleanup.get(folderId);
+            let release!: () => void;
+            const cleanup = new Promise<void>((resolve) => { release = resolve; });
+            this.offerFolderCleanup.set(folderId, cleanup);
+            await previousCleanup;
+            let names = items.map((item) => item.file.displayName);
+            try {
+                const children = await drive.listFolder(folderId);
+                const folders = children.filter(isBeforeSigningFolder);
+                if (folders.length > 1) {
+                    const reason = 'Znaleziono więcej niż jeden podfolder „Przed podpisem”.';
+                    console.error(`[Signing] Folder ${folderId}, zlecenie ${jobId}: ${reason}`);
+                    warnings.push(`Podpisy zapisane. ${reason} Pliki pozostawione na miejscu: ${names.join(', ')}.`);
+                    continue;
+                }
+
+                const sourceIds = new Set(items.map((item) => item.file.sourceGdFileId));
+                const candidates = children.filter((file) => !signedIds.has(file.id) &&
+                    !file.mimeType.startsWith('application/vnd.google-apps.') &&
+                    !isOwnSignedFileCopy(file.name.trim()));
+                const twins = new Set<string>();
+                for (const file of candidates) {
+                    if (!sourceIds.has(file.id)) continue;
+                    if (file.mimeType === MIME_PDF) twins.add(MIME_DOCX + ':' + documentBaseName(file.name));
+                    if (file.mimeType === MIME_DOCX) twins.add(MIME_PDF + ':' + documentBaseName(file.name));
+                }
+                const toMove = candidates.filter((file) => sourceIds.has(file.id) ||
+                    twins.has(file.mimeType + ':' + documentBaseName(file.name)));
+                if (toMove.length > 0) names = toMove.map((file) => file.name);
+                const archiveId = folders[0]?.id ?? await drive.createFolder(folderId, BEFORE_SIGNING_FOLDER_NAME);
+                const failed: string[] = [];
+                for (const file of toMove) {
+                    try {
+                        await drive.moveFile(file.id, folderId, archiveId);
+                    } catch (error) {
+                        failed.push(file.name);
+                        console.error(`[Signing] Przeniesienie pliku ${file.id} zlecenia ${jobId} nieudane:`, error);
+                    }
+                }
+                if (failed.length > 0)
+                    warnings.push(`Podpisy zapisane. Nie udało się przenieść do „Przed podpisem”: ${failed.join(', ')}.`);
+            } catch (error) {
+                console.error(`[Signing] Porządkowanie folderu ${folderId} zlecenia ${jobId} nieudane:`, error);
+                warnings.push(`Podpisy zapisane. Nie udało się przenieść do „Przed podpisem”: ${names.join(', ')}.`);
+            } finally {
+                release();
+                if (this.offerFolderCleanup.get(folderId) === cleanup) this.offerFolderCleanup.delete(folderId);
+            }
+        }
+        return warnings;
     }
 
     // ------------------------------------------------------------------ "Wgraj podpisany"
