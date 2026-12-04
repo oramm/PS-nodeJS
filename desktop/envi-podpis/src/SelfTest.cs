@@ -314,7 +314,7 @@ namespace EnviPodpis
             Shot(f, Path.Combine(dir, "03-preparing.png"), delegate { f.ShowPreparing(); });
             Shot(f, Path.Combine(dir, "04-pin.png"), delegate { f.ShowPin(prepared); });
             // PIN nie moze wyciekac przez dostepnosc (czytniki ekranu, automatyzacja): sprawdzamy wartosc testowa.
-            TextBox pinBox = FindTextBox(f);
+            TextBox pinBox = FindTextBox(f, "PIN do karty");
             pinBox.Text = "ZZtestZZ";
             string accName = pinBox.AccessibilityObject.Name;
             string accValue = null;
@@ -338,18 +338,6 @@ namespace EnviPodpis
             });
             Check(true, "zrzuty zapisane w " + dir);
             f.Dispose();
-        }
-
-        private static TextBox FindTextBox(Control c)
-        {
-            foreach (Control child in c.Controls)
-            {
-                TextBox t = child as TextBox;
-                if (t != null) return t;
-                TextBox inner = FindTextBox(child);
-                if (inner != null) return inner;
-            }
-            return null;
         }
 
         private static void Shot(MainForm f, string path, Action show)

@@ -19,6 +19,12 @@ const DIGEST_ALGORITHMS: Record<string, string> = {
     '2.16.840.1.101.3.4.2.2': 'sha384',
     '2.16.840.1.101.3.4.2.3': 'sha512',
 };
+// Some CMS producers put a combined RSA signature OID in SignerInfo.digestAlgorithm.
+const RSA_DIGEST_ALIASES: Record<string, string> = {
+    '1.2.840.113549.1.1.11': 'sha256',
+    '1.2.840.113549.1.1.12': 'sha384',
+    '1.2.840.113549.1.1.13': 'sha512',
+};
 const OID_RSA_PSS = '1.2.840.113549.1.1.10';
 const OID_ECDSA_PREFIX = '1.2.840.10045.4.';
 
@@ -172,10 +178,11 @@ function checkOneSignature(pdf: Buffer, range: ByteRange): SignatureCheck {
         return { reasons, cert, certDers: ordered };
     }
 
-    const hashName = DIGEST_ALGORITHMS[signerInfo.digestAlgorithm.algorithmId];
+    const digestOid = signerInfo.digestAlgorithm.algorithmId;
+    const hashName = DIGEST_ALGORITHMS[digestOid] || RSA_DIGEST_ALIASES[digestOid];
     if (!hashName) {
         reasons.push(
-            'Unsupported digest algorithm ' + signerInfo.digestAlgorithm.algorithmId + '.',
+            'Unsupported digest algorithm ' + digestOid + '.',
         );
         return { reasons, cert, certDers: ordered };
     }

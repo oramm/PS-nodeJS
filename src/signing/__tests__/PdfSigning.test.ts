@@ -607,6 +607,29 @@ describe('further PDF signatures', () => {
             expect((await widgets(two.signed)).map((w) => w.hasAppearance)).toEqual([false, placement !== 'none']);
         });
 
+        it('preserves a prior signature with sha256WithRSAEncryption as its CMS digestAlgorithm', async () => {
+            const digestOid = '1.2.840.113549.1.1.11';
+            const one = replaceCms((await sign(unsigned)).signed, (cms) => {
+                cms.digestAlgorithms[0].algorithmId = digestOid;
+                cms.signerInfos[0].digestAlgorithm.algorithmId = digestOid;
+            });
+            expect(readCms(one).signerInfos[0].digestAlgorithm.algorithmId).toBe(digestOid);
+
+            const prepared = await prepare(one, second.chainDer, 'none', {
+                now: NOW,
+                requireValidPriorSignatures: true,
+            });
+            const two = finalize(prepared.preparedPdf, prepared.signedAttrsDer,
+                softwareCardSign(prepared.hashToSign, second.privateKey), second.chainDer);
+
+            expect(two.subarray(0, one.length).equals(one)).toBe(true);
+            const result = validate(two);
+            expect(result.reasons).toEqual([]);
+            expect(result.valid).toBe(true);
+            expect(result.signatures.map((s) => [s.signerName, s.valid]))
+                .toEqual([['Signer One', true], ['Signer Two', true]]);
+        });
+
         it('adds a third signature on top of two', async () => {
             const one = (await sign(unsigned)).signed;
             const two = (await sign(one, second)).signed;
