@@ -3,7 +3,7 @@
 - Przed wydaniem wykonaj kopię tabel `SigningJobFiles` i `DocumentSignatures`. Sprawdź `yarn migrate:list`. Gdy lista zawiera wyłącznie oczekiwane migracje wydania, zastosuj `src/signing/migrations/006_signing_protected_pdf.sql` przez `yarn migrate:apply` i potwierdź stan przez `yarn migrate:verify` przed publikacją backendu. Nowy backend odczytuje nowe kolumny również dla starszych klientów.
 - Zależność QPDF jest ładowana z paczki Yarn jako WebAssembly. Heroku używa dotychczasowych zmiennych i Node, a nowa biblioteka nie wymaga pakietu systemowego. Zgodny wstecz interfejs PS może zostać opublikowany niezależnie od aktualizacji programu Windows.
 - Przy wycofaniu najpierw przywróć starszy backend. Zachowaj kolumny audytu, jeżeli są już w nich dane. Przed ewentualnym użyciem pliku `006_signing_protected_pdf_down.sql` wyeksportuj skróty źródeł i przyczyny pominięcia.
-- Migracja przygotowana w kodzie. Weryfikacja schematu na docelowej bazie pozostaje częścią wydania.
+- 2026-12-04: migracja 006 zastosowana na produkcji (envi-konsulting.kylos.pl/envikons_myEnvi) po kopii `C:/systems-dev/ps-envi/backups/pre-sig006_20261204-1245.sql`; verify PASS, kolumny potwierdzone w information_schema. Instalator 1.4.8.0 w `assets/signing/EnviPodpis.exe`, SHA-256 `04F7103781C6A0FC2A40447E682A7D2864A139AC1824C7594F57DC9804615163`. MIN_PROGRAM_VERSION bez zmian.
 
 ## 2026-12-04 - ENVI Podpis 1.4.7
 

@@ -2,6 +2,9 @@
 
 Live schema is the source of truth; this is a dated verification record.
 
+- 2026-12-04, Claude (ENVI Podpis 1.4.8, zgoda ownera na wydanie): migrate list przed: repo113/pending1 (tylko signing006)/drift0. Kolejka podpisu pusta (ostatnie zlecenie 43 done).
+- Applied 11:45:37UTC: src/signing/migrations/006_signing_protected_pdf.sql, 652ms; verify PASS. information_schema: SigningJobFiles.SourceSha256 char(64) NULL, SigningJobFiles.SkipReason varchar(500) NULL, DocumentSignatures.SourceSha256 char(64) NULL.
+- Backup: C:/systems-dev/ps-envi/backups/pre-sig006_20261204-1245.sql (SigningJobs, SigningJobFiles, DocumentSignatures, SchemaMigrations; Dump completed). Rollback: najpierw starszy backend (1.4.7 dziala na nowym schemacie, kolumny addytywne); _down tylko po eksporcie skrotow i przyczyn.
 - Target: remote-kylos, NODE_ENV=production, envi-konsulting.kylos.pl/envikons_myEnvi.
 - Verified 2026-10-11 by Codex, release source c5692c4; global runner verify85 migrations/pending0/drift0 PASS.
 - Scoped live information_schema pre/post checks: SigningJobs and DocumentSignatures OfferId/ContractId, nullable LetterId, signing graphic columns, index/FK and CHECK definitions; OFFER_DOCUMENT enum.
