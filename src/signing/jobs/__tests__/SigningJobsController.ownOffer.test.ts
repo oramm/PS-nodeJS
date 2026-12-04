@@ -180,6 +180,8 @@ describe('oferta zewnetrzna z podfolderem "Oferta" (bez zmian)', () => {
         );
         const result = await kit.controller.listOfferSignableFiles(OFFER_ID);
         expect(result.folder).toBe('OFERTA');
-        expect(result.files.map((f) => f.gdFileId)).toEqual([OFFER_FILE_IDS.formularz, OFFER_FILE_IDS.zalacznik2, OFFER_FILE_IDS.formularzSig]);
+        expect(result.files.map((f) => f.gdFileId)).toEqual([
+            OFFER_FILE_IDS.formularz, OFFER_FILE_IDS.zalacznik2, OFFER_FILE_IDS.wykaz, OFFER_FILE_IDS.formularzSig,
+        ]);
     });
 });

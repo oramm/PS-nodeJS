@@ -9,11 +9,13 @@ import {
     Kit,
     LETTER_FOLDER_ID,
     LETTER_ID,
+    MIME,
     PERSON_ID,
     b64,
     makeIdentity,
     makeKit,
     makeLetterPdf,
+    makePlainPdf,
     sha256Hex,
     softwareCardSign,
     tokenOf,
@@ -74,17 +76,48 @@ async function rejected(promise: Promise<unknown>): Promise<SigningJobError> {
 }
 
 describe('lista plikow do podpisu', () => {
-    it('pismo z blokada grafiki, zalaczniki PDF/Doc, pomija eksport pisma i stare podpisane, reszte oznacza jako niepodpisywalna', async () => {
+    it('pismo z blokada grafiki, zalaczniki PDF/Doc/DOCX, pomija eksport pisma i stare podpisane', async () => {
         const result = await kit.controller.listSignableFiles(LETTER_ID);
 
         expect(result.files.map((f) => [f.kind, f.name, f.withGraphic, f.graphicLocked])).toEqual([
             ['LETTER_DOC', 'Pismo testowe', true, true],
             ['DRIVE_FILE', 'Zalacznik 1.pdf', false, false],
             ['DRIVE_FILE', 'Notatka', false, false],
+            ['DRIVE_FILE', 'Umowa.docx', false, false],
         ]);
-        expect(result.notSignable.map((f) => f.name)).toEqual(['Umowa.docx']);
-        expect(result.notSignable[0].reason).toMatch(/PDF oraz Dokumenty i Arkusze Google/);
+        expect(result.notSignable).toEqual([]);
     });
+
+    it('podpisuje jedną paczkę z folderu pisma i z dwóch poziomów podfolderów', async () => {
+        const nested = 'LETTER_NESTED_FOLDER_01';
+        const docx = 'NESTED_ATTACHMENT_DOCX';
+        const sameNamePdf = 'NESTED_LETTER_NAME_PDF';
+        kit.drive.add({ id: nested, name: 'Dokumenty', mimeType: MIME.folder, parents: ['SUBFOLDER_ID_00001'] });
+        const pdf = await makePlainPdf('Treść załącznika');
+        kit.drive.add({ id: docx, name: 'Umowa.docx', mimeType: MIME.docx, parents: [nested] }, pdf);
+        kit.drive.add({ id: sameNamePdf, name: 'Pismo testowe.pdf', mimeType: MIME.pdf, parents: [nested] }, pdf);
+
+        const listed = await kit.controller.listSignableFiles(LETTER_ID);
+        expect(listed.files).toContainEqual(expect.objectContaining({
+            gdFileId: docx, folderPath: 'Podfolder / Dokumenty', folderId: nested, mimeType: MIME.docx,
+        }));
+        expect(listed.files.map((file) => file.gdFileId)).toContain(sameNamePdf);
+        const job = await prepareJob([
+            ...LETTER_ONLY,
+            { kind: 'DRIVE_FILE', gdFileId: sameNamePdf, withGraphic: false },
+            { kind: 'DRIVE_FILE', gdFileId: docx, withGraphic: false },
+        ]);
+        expect(kit.drive.reads).toContain('convert:' + docx);
+
+        await expect(kit.controller.submitSignatures(job.token, cardSignatures(job.prepared))).resolves.toEqual({ status: 'done' });
+        expect(kit.drive.writes.map(({ name, parent, op }) => [name, parent, op])).toEqual([
+            ['Pismo testowe_pdp.pdf', LETTER_FOLDER_ID, 'upload'],
+            ['Pismo testowe_pdp.pdf', nested, 'upload'],
+            ['Umowa_pdp.pdf', nested, 'upload'],
+        ]);
+        expect(kit.drive.files.get(docx)).toMatchObject({ name: 'Umowa.docx', parents: [nested], bytes: pdf });
+        expect(kit.repo.signatures).toHaveLength(3);
+    }, 20_000);
 
     it('sprawdza zakres projektu pisma przed czymkolwiek innym', async () => {
         kit.rejectScope.value = true;
@@ -116,11 +149,12 @@ describe('zakladanie zlecenia', () => {
     });
 
     it('odrzuca plik spoza folderu pisma, eksport pisma, stary podpisany, nieobslugiwany format i smieci', async () => {
+        kit.drive.add({ id: 'UNSUPPORTED_FILE_01', name: 'notatki.txt', mimeType: 'text/plain', parents: [LETTER_FOLDER_ID] });
         for (const gdFileId of [
             'NIE_MA_TAKIEGO_PLIKU',
             'EXPORT_PDF_ID_0001',
             'OLD_SIGNED_ID_0001',
-            'ATTACHMENT_DOCX_01',
+            'UNSUPPORTED_FILE_01',
         ]) {
             const error = await rejected(
                 kit.controller.createJob(PERSON_ID, {

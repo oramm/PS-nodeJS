@@ -101,17 +101,17 @@ async function signatureWidgetRects(pdf: Buffer): Promise<number[][]> {
 }
 
 describe('lista plikow oferty', () => {
-    it('pokazuje PDF-y z folderu Oferta wraz z cudzym podpisem; nasze kopie, docx i podfolder sa poza lista', async () => {
+    it('pokazuje PDF i DOCX w folderze Oferta, wraz z cudzym podpisem i bez naszych kopii', async () => {
         const result = await kit.controller.listOfferSignableFiles(OFFER_ID);
 
         expect(result).toMatchObject({ offerId: OFFER_ID, offerAlias: 'OS test' });
         expect(result.files.map((f) => [f.kind, f.gdFileId, f.name, f.withGraphic, f.graphicLocked])).toEqual([
             ['DRIVE_FILE', FORM, 'Formularz oferty.pdf', false, false],
             ['DRIVE_FILE', ATT2, 'Zalacznik 2.pdf', false, false],
+            ['DRIVE_FILE', OFFER_FILE_IDS.wykaz, 'Wykaz.docx', false, false],
             ['DRIVE_FILE', OFFER_FILE_IDS.formularzSig, 'Formularz oferty-sig.pdf', false, false],
         ]);
-        expect(result.notSignable.map((f) => f.name)).toEqual(['Wykaz.docx']);
-        expect(result.notSignable[0].reason).toMatch(/PDF oraz Dokumenty i Arkusze Google/);
+        expect(result.notSignable).toEqual([]);
         const listed = [...result.files, ...result.notSignable].map((f) => f.name);
         for (const hidden of ['Stary_pdp.pdf', 'MG', 'SWZ.pdf']) {
             expect(listed).not.toContain(hidden);
@@ -199,7 +199,7 @@ describe('zrodlo oferty: odmowy przed czymkolwiek innym', () => {
 
         const result = await kit.controller.listOfferSignableFiles(OFFER_ID);
 
-        expect(result.files.map((f) => f.name)).toEqual(['Formularz oferty.pdf', 'Zalacznik 2.pdf', 'Formularz oferty-sig.pdf']);
+        expect(result.files.map((f) => f.name)).toEqual(['Formularz oferty.pdf', 'Zalacznik 2.pdf', 'Wykaz.docx', 'Formularz oferty-sig.pdf']);
     });
 });
 
@@ -466,6 +466,22 @@ describe('zmiany na Dysku miedzy krokami zlecenia', () => {
         expect(kit.repo.jobs[0].failureMessage).toBe(error.message);
         noWrites();
     });
+
+    it('pokazuje podgląd DOCX w podfolderze oferty i odmawia zapisu po przeniesieniu podfolderu poza ofertę', async () => {
+        const file = kit.drive.files.get(OFFER_FILE_IDS.wykaz)!;
+        file.parents = [OFFER_FILE_IDS.mgFolder];
+        file.bytes = await makePlainPdf('Wykaz materiałów');
+        const list = await kit.controller.listOfferSignableFiles(OFFER_ID);
+        expect(list.files).toContainEqual(expect.objectContaining({ gdFileId: file.id, folderPath: 'MG' }));
+        expect(await kit.controller.renderOfferFilePage(OFFER_ID, file.id, 1)).toBeInstanceOf(Buffer);
+        const job = await prepareOfferJob(plain(file.id, FORM));
+
+        kit.drive.files.get(OFFER_FILE_IDS.mgFolder)!.parents = [OFFER_CASE_FOLDER_ID_0001];
+        const signatures = cardSignatures(job.prepared);
+        const error = await rejected(kit.controller.submitSignatures(job.token, signatures));
+        expect(error.status).toBe(409);
+        noWrites();
+    }, 20_000);
 
     it('podfolder Oferta zniknal po zalozeniu zlecenia: zlecenie failed z czytelnym komunikatem, zero zapisow', async () => {
         const job = await startOfferJob(plain(FORM));

@@ -31,7 +31,9 @@ import SigningJobValidator, { CreateJobDto } from './SigningJobValidator';
 import {
     FILE_NAME_TIME_ZONE,
     JOB_TTL_MS,
+    MAX_FILES_PER_JOB,
     MAX_PDF_BYTES,
+    MIME_DOCX,
     MIME_GOOGLE_DOC,
     MIME_GOOGLE_FOLDER,
     MIME_GOOGLE_SHEET,
@@ -67,7 +69,7 @@ interface SigningSource {
     ref: SigningSourceRef;
     /** Numer do odpowiedzi dla strony i do awaryjnej nazwy pliku. */
     number: string | null;
-    /** Folder na Dysku: stad lista plikow i tu trafiaja podpisane kopie. */
+    /** Folder na Dysku wyznaczający zakres wyboru plików. */
     gdFolderId: string;
     /** Dokument glowny: zawsze z grafika, w miejscu `placement`. null = same pliki z folderu. */
     mainDoc: { gdFileId: string; placement: SignaturePlacement } | null;
@@ -85,17 +87,6 @@ interface SigningSource {
     /** Tylko oferta: czy pliki leza w podfolderze "Oferta", czy wprost w folderze sprawy (gdy podfolderu nie ma). */
     offerFolder?: OfferFolderKind;
     ownOfferDocId?: string;
-    /**
-     * true = folder nie ma id w bazie i jest szukany po nazwie przy kazdym kroku (oferta). Wtedy przed
-     * zapisem sprawdzamy, ze pliki zrodlowe nadal w nim leza: folder o tej samej nazwie mogl zostac
-     * podmieniony miedzy przygotowaniem a podpisem.
-     */
-    folderFoundByName: boolean;
-    /**
-     * Folder ma id w bazie, ale moze sie tam zmienic w trakcie zlecenia (sprawa kontraktu): przed zapisem
-     * sprawdzamy to samo co przy folderze szukanym po nazwie - ze pliki zrodlowe nadal w nim leza.
-     */
-    recheckSourcesBeforeUpload?: boolean;
 }
 
 export interface SignableFile {
@@ -107,6 +98,8 @@ export interface SignableFile {
     withGraphic: boolean;
     graphicLocked: boolean;
     signedNameHint?: boolean;
+    folderPath?: string;
+    folderId?: string;
 }
 
 export interface NotSignableFile {
@@ -114,6 +107,7 @@ export interface NotSignableFile {
     name: string;
     mimeType: string;
     reason: string;
+    folderPath?: string;
 }
 
 export interface SignableFilesResult {
@@ -121,6 +115,7 @@ export interface SignableFilesResult {
     letterNumber: string | null;
     files: SignableFile[];
     notSignable: NotSignableFile[];
+    maxFiles: number;
 }
 
 /** Gdzie leza pliki oferty: w podfolderze "Oferta" albo wprost w folderze sprawy "Przygotowanie oferty". */
@@ -133,6 +128,7 @@ export interface OfferSignableFilesResult {
     folder: OfferFolderKind;
     files: SignableFile[];
     notSignable: NotSignableFile[];
+    maxFiles: number;
 }
 
 /**
@@ -219,6 +215,7 @@ export interface ContractSignableFilesResult {
     contractLabel: string;
     files: SignableFile[];
     notSignable: NotSignableFile[];
+    maxFiles: number;
 }
 
 export interface ContractSignaturesResult {
@@ -274,6 +271,8 @@ function describeSigningError(error: unknown): string {
         return SIGNING_ERROR_TEXT[error.code] ?? 'nie udało się go przygotować do podpisu';
     return 'nie udało się go przygotować do podpisu';
 }
+
+const MAX_FILE_SIZE_MB = Math.floor(MAX_PDF_BYTES / 1024 / 1024);
 
 function stripPdfExtension(name: string): string {
     return name.replace(/\.pdf$/i, '');
@@ -380,7 +379,6 @@ export default class SigningJobsController {
             signatureTypes: { mainDoc: 'LETTER', file: 'LETTER_ATTACHMENT' },
             fileGraphic: 'lastPageCorner',
             isSignedCopy: isSignedLetterCopy,
-            folderFoundByName: false,
         };
     }
 
@@ -426,7 +424,6 @@ export default class SigningJobsController {
             signatureTypes: { mainDoc: 'OFFER_DOCUMENT', file: 'OFFER_DOCUMENT' },
             fileGraphic: 'explicit',
             isSignedCopy: isSignedFileCopy,
-            folderFoundByName: true,
         };
     }
 
@@ -454,8 +451,6 @@ export default class SigningJobsController {
             signatureTypes: { mainDoc: 'CONTRACT_DOCUMENT', file: 'CONTRACT_DOCUMENT' },
             fileGraphic: 'explicit',
             isSignedCopy: isSignedFileCopy,
-            folderFoundByName: false,
-            recheckSourcesBeforeUpload: true,
         };
     }
 
@@ -484,6 +479,53 @@ export default class SigningJobsController {
         return this.letterSource(await this.requireLetterForJob(job));
     }
 
+    private isSourceSubfolder(source: SigningSource, folder: DriveFileInfo, parentId: string): boolean {
+        // Gdy oferta korzysta z całej sprawy, SWZ jest osobnym folderem dokumentów zamawiającego.
+        return source.ref.type !== 'CONTRACT' && !folder.trashed &&
+            folder.mimeType === MIME_GOOGLE_FOLDER &&
+            !(source.offerFolder === 'CASE' && parentId === source.gdFolderId &&
+                folder.name.trim().toLowerCase() === 'swz');
+    }
+
+    private async *listSourceFiles(source: SigningSource) {
+        const folders = [{ id: source.gdFolderId, path: '' }];
+        const seen = new Set([source.gdFolderId]);
+        for (const folder of folders) {
+            for (const file of await this.deps.drive.listFolder(folder.id)) {
+                if (seen.has(file.id) || file.trashed) continue;
+                seen.add(file.id);
+                if (this.isSourceSubfolder(source, file, folder.id)) {
+                    const path = folder.path ? folder.path + ' / ' + file.name : file.name;
+                    folders.push({ id: file.id, path });
+                } else if (file.mimeType !== MIME_GOOGLE_FOLDER) {
+                    yield { file, folder };
+                }
+            }
+        }
+    }
+
+    /** Do podglądu i podpisu ponownie sprawdza aktualnych rodziców pliku, aż do folderu źródła. */
+    private async getSourceFile(source: SigningSource, fileId: string) {
+        const meta = await this.deps.drive.getFile(fileId);
+        const folderId = meta?.parents?.[0];
+        if (!meta || meta.trashed || !folderId) return undefined;
+        let parentId = folderId;
+        const seen = new Set([fileId]);
+        while (parentId !== source.gdFolderId) {
+            if (source.ref.type === 'CONTRACT' || seen.has(parentId)) return undefined;
+            seen.add(parentId);
+            const parent = await this.deps.drive.getFile(parentId);
+            const nextId = parent?.parents?.[0];
+            if (!parent || !nextId || !this.isSourceSubfolder(source, parent, nextId)) return undefined;
+            parentId = nextId;
+        }
+        return { meta, folderId };
+    }
+
+    private supportsDocx(source: SigningSource, mimeType: string): boolean {
+        return source.ref.type !== 'CONTRACT' && mimeType === MIME_DOCX;
+    }
+
     private async buildSignable(
         source: SigningSource
     ): Promise<{ files: SignableFile[]; notSignable: NotSignableFile[] }> {
@@ -506,43 +548,44 @@ export default class SigningJobsController {
                 graphicLocked: true,
             });
         }
-        const children = await this.deps.drive.listFolder(source.gdFolderId);
         const notSignable: NotSignableFile[] = [];
         const exportName = doc ? `${doc.name}.pdf`.toLowerCase() : undefined;
 
-        for (const child of children) {
+        for await (const { file: child, folder } of this.listSourceFiles(source)) {
             if (child.id === doc?.id) continue;
-            if (child.mimeType === MIME_GOOGLE_FOLDER) continue;
+            const location = folder.path ? { folderPath: folder.path, folderId: folder.id } : {};
             const lower = child.name.toLowerCase();
             const hiddenCopy = source.ref.type === 'LETTER'
                 ? source.isSignedCopy(child.name)
                 : isOwnSignedFileCopy(child.name);
-            if (child.mimeType === MIME_PDF && (lower === exportName || hiddenCopy))
+            if (child.mimeType === MIME_PDF && (hiddenCopy || (!folder.path && lower === exportName)))
                 continue;
 
-            if (child.mimeType === MIME_PDF) {
-                if (child.size !== undefined && child.size > MAX_PDF_BYTES) {
-                    notSignable.push({
-                        gdFileId: child.id,
-                        name: child.name,
-                        mimeType: child.mimeType,
-                        reason: `Plik jest za duży (limit ${Math.floor(MAX_PDF_BYTES / 1024 / 1024)} MB).`,
-                    });
-                    continue;
-                }
-                files.push({
-                    ...this.asAttachment(child),
-                    ...(source.ref.type !== 'LETTER' && hasSignedNameHint(child.name) ? { signedNameHint: true } : {}),
-                });
-            } else if (child.mimeType === MIME_GOOGLE_DOC || child.mimeType === MIME_GOOGLE_SHEET) {
-                files.push(this.asAttachment(child));
-            } else {
+            const binary = child.mimeType === MIME_PDF || this.supportsDocx(source, child.mimeType);
+            if (binary && child.size !== undefined && child.size > MAX_PDF_BYTES) {
                 notSignable.push({
+                    ...location,
                     gdFileId: child.id,
                     name: child.name,
                     mimeType: child.mimeType,
-                    reason:
-                        'Ten format nie jest podpisywany w PS. Podpisujemy PDF oraz Dokumenty i Arkusze Google.',
+                    reason: 'Plik jest za duży (limit ' + MAX_FILE_SIZE_MB + ' MB).',
+                });
+            } else if (binary || child.mimeType === MIME_GOOGLE_DOC || child.mimeType === MIME_GOOGLE_SHEET) {
+                files.push({
+                    ...this.asAttachment(child),
+                    ...location,
+                    ...(child.mimeType === MIME_PDF && source.ref.type !== 'LETTER' &&
+                        hasSignedNameHint(child.name) ? { signedNameHint: true } : {}),
+                });
+            } else {
+                notSignable.push({
+                    ...location,
+                    gdFileId: child.id,
+                    name: child.name,
+                    mimeType: child.mimeType,
+                    reason: source.ref.type === 'CONTRACT'
+                        ? 'Ten format nie jest podpisywany w PS. Podpisujemy PDF oraz Dokumenty i Arkusze Google.'
+                        : 'Ten format nie jest podpisywany w PS. Podpisujemy PDF, DOCX oraz Dokumenty i Arkusze Google.',
                 });
             }
         }
@@ -566,7 +609,7 @@ export default class SigningJobsController {
     ): Promise<SignableFilesResult> {
         const source = await this.resolveSource({ type: 'LETTER', id: letterId }, scope);
         const { files, notSignable } = await this.buildSignable(source);
-        return { letterId, letterNumber: source.number, files, notSignable };
+        return { letterId, letterNumber: source.number, files, notSignable, maxFiles: MAX_FILES_PER_JOB };
     }
 
     // ------------------------------------------------------------------ oferta i jej pliki
@@ -583,10 +626,11 @@ export default class SigningJobsController {
             folder: source.offerFolder ?? 'OFERTA',
             files,
             notSignable,
+            maxFiles: MAX_FILES_PER_JOB,
         };
     }
 
-    /** Tresc jednego pliku z folderu zrodla jako PDF - do szukania miejsca grafiki i obrazu strony. Tylko odczyt. */
+    /** PDF ze źródła do wyznaczenia miejsca grafiki i wyświetlenia strony. */
     private async readSourceFilePdf(
         ref: SigningSourceRef,
         gdFileId: unknown,
@@ -595,14 +639,11 @@ export default class SigningJobsController {
         const source = await this.resolveSource(ref, scope);
         if (!SigningJobValidator.isDriveId(gdFileId))
             return fail('BAD_REQUEST', 'Nieprawidłowy identyfikator pliku z Dysku Google.', 400);
-        const meta = await this.deps.drive.getFile(gdFileId);
-        // Nazwy pliku spoza folderu zrodla nie powtarzamy w komunikacie.
-        const name =
-            meta && (meta.parents ?? []).includes(source.gdFolderId) ? meta.name : 'wybrany plik';
-        const bytes = await this.fetchSourcePdf(
-            { sourceKind: 'DRIVE_FILE', sourceGdFileId: gdFileId, displayName: name },
-            source
-        );
+        const origin = await this.getSourceFile(source, gdFileId);
+        if (!origin)
+            return fail('PREPARE_FAILED', 'Wybranego pliku nie ma już w folderze ' + source.genitive + '.', 409);
+        const name = origin.meta.name;
+        const bytes = await this.readPdf(origin.meta, source, name);
         return { bytes, name, source };
     }
 
@@ -683,7 +724,7 @@ export default class SigningJobsController {
     ): Promise<ContractSignableFilesResult> {
         const source = await this.resolveSource({ type: 'CONTRACT', id: contractId }, scope);
         const { files, notSignable } = await this.buildSignable(source);
-        return { contractId, contractLabel: source.number ?? '', files, notSignable };
+        return { contractId, contractLabel: source.number ?? '', files, notSignable, maxFiles: MAX_FILES_PER_JOB };
     }
 
     async locateContractGraphicPlace(
@@ -1034,7 +1075,8 @@ export default class SigningJobsController {
     /**
      * Krok 2 kontraktu: program przysyla certyfikat. Serwer (1) sprawdza go kryptograficznie,
      * (2) zajmuje zlecenie (created -> preparing, tylko jeden zwyciezca), (3) zamraza tresc:
-     * pobiera/eksportuje pliki z Dysku (TYLKO ODCZYT), przygotowuje PDF-y z miejscem na podpis.
+     * pobiera/eksportuje pliki i przygotowuje PDF-y z miejscem na podpis.
+     * Przy DOCX tworzy prywatną kopię wyłącznie na czas konwersji.
      * Odrzucony certyfikat zostawia zlecenie w 'created' (mozna wybrac inny w programie).
      */
     async submitCertificate(
@@ -1162,49 +1204,49 @@ export default class SigningJobsController {
         return letter as LetterContext & { gdDocumentId: string; gdFolderId: string };
     }
 
-    /** Zamraza tresc pliku zrodlowego jako PDF. Tylko odczyt z Dysku. */
+    /** Przygotowuje PDF źródła, sprawdzając jego aktualne położenie przed odczytem. */
     private async fetchSourcePdf(
         file: Pick<JobFileRecord, 'sourceKind' | 'sourceGdFileId' | 'displayName'>,
         source: SigningSource
     ): Promise<Buffer> {
-        const tooBig = () =>
-            new SigningJobError(
-                'PREPARE_FAILED',
-                `Plik „${file.displayName}” jest za duży do podpisania w PS (limit ${Math.floor(MAX_PDF_BYTES / 1024 / 1024)} MB).`,
-                422
-            );
         if (file.sourceKind === 'LETTER_DOC') {
             if (file.sourceGdFileId !== source.mainDoc?.gdFileId)
-                throw new SigningJobError(
+                return fail(
                     'PREPARE_FAILED',
-                    `Dokument ${source.genitive} został zmieniony po założeniu zlecenia. Zacznij od nowa.`,
+                    'Dokument ' + source.genitive + ' został zmieniony po założeniu zlecenia. Zacznij od nowa.',
                     409
                 );
-            const bytes = await this.deps.drive.exportToPdf(file.sourceGdFileId);
-            if (bytes.length > MAX_PDF_BYTES) throw tooBig();
-            return bytes;
+            const meta = await this.deps.drive.getFile(file.sourceGdFileId);
+            if (!meta || meta.trashed)
+                return fail('PREPARE_FAILED', 'Dokument ' + source.genitive + ' nie istnieje już na Dysku Google.', 409);
+            return this.readPdf(meta, source, file.displayName);
         }
-        const meta = await this.deps.drive.getFile(file.sourceGdFileId);
-        if (!meta || meta.trashed || !(meta.parents ?? []).includes(source.gdFolderId))
-            throw new SigningJobError(
-                'PREPARE_FAILED',
-                `Pliku „${file.displayName}” nie ma już w folderze ${source.genitive}.`,
-                409
-            );
+        const origin = await this.getSourceFile(source, file.sourceGdFileId);
+        if (!origin)
+            return fail('PREPARE_FAILED', 'Pliku „' + file.displayName + '” nie ma już w folderze ' + source.genitive + '.', 409);
+        return this.readPdf(origin.meta, source, file.displayName);
+    }
+
+    private async readPdf(meta: DriveFileInfo, source: SigningSource, name: string): Promise<Buffer> {
+        const docx = this.supportsDocx(source, meta.mimeType);
+        const tooLarge = () => fail('PREPARE_FAILED', 'Plik „' + name + '” jest za duży do podpisania w PS (limit ' + MAX_FILE_SIZE_MB + ' MB).', 422);
+        if ((meta.mimeType === MIME_PDF || docx) && meta.size !== undefined && meta.size > MAX_PDF_BYTES)
+            return tooLarge();
         let bytes: Buffer;
         if (meta.mimeType === MIME_PDF) {
-            if (meta.size !== undefined && meta.size > MAX_PDF_BYTES) throw tooBig();
             bytes = await this.deps.drive.downloadFile(meta.id);
         } else if (meta.mimeType === MIME_GOOGLE_DOC || meta.mimeType === MIME_GOOGLE_SHEET) {
             bytes = await this.deps.drive.exportToPdf(meta.id);
+        } else if (docx) {
+            try {
+                bytes = await this.deps.drive.convertDocxToPdf(meta.id);
+            } catch {
+                return fail('PREPARE_FAILED', 'Nie udało się zamienić pliku Word „' + name + '” na PDF.', 422);
+            }
         } else {
-            throw new SigningJobError(
-                'PREPARE_FAILED',
-                `Plik „${file.displayName}” ma format, którego nie podpisujemy.`,
-                422
-            );
+            return fail('PREPARE_FAILED', 'Plik „' + name + '” ma format, którego nie podpisujemy.', 422);
         }
-        if (bytes.length > MAX_PDF_BYTES) throw tooBig();
+        if (bytes.length > MAX_PDF_BYTES) return tooLarge();
         return bytes;
     }
 
@@ -1279,28 +1321,47 @@ export default class SigningJobsController {
             throw error;
         }
 
-        // --- Faza 2: zapis na Dysk (jedyne miejsce zapisow w zleceniu). ---
+        // --- Faza 2: zapis podpisanych kopii na Dysku. ---
         const uploaded: Array<{ file: JobFileRecord; id: string; name: string }> = [];
         try {
             const source = await this.resolveSourceForJob(job);
-            const folderId = source.gdFolderId;
-            if (source.folderFoundByName || source.recheckSourcesBeforeUpload) {
-                for (const file of files) {
-                    const origin = await this.deps.drive.getFile(file.sourceGdFileId);
-                    if (!origin || origin.trashed || !(origin.parents ?? []).includes(folderId))
-                        throw new SigningJobError(
-                            'DRIVE_FAILED',
-                            `Pliku „${file.displayName}” nie ma już w folderze ${source.genitive}: folder zmienił się w trakcie podpisywania. Nic nie zostało zapisane - zacznij od nowa.`,
-                            409
-                        );
+            const destinations: Array<{ folderId: string; name: string }> = [];
+            for (const file of files) {
+                if (file.sourceKind === 'LETTER_DOC') {
+                    const main = source.mainDoc?.gdFileId === file.sourceGdFileId
+                        ? await this.deps.drive.getFile(file.sourceGdFileId)
+                        : undefined;
+                    if (!main || main.trashed)
+                        return fail('DRIVE_FAILED', 'Dokument ' + source.genitive + ' zmienił się w trakcie podpisywania.', 409);
+                    destinations.push({
+                        folderId: source.gdFolderId,
+                        name: main.mimeType === MIME_DOCX ? file.displayName.replace(/\.docx$/i, '') : file.displayName,
+                    });
+                    continue;
                 }
+                const origin = await this.getSourceFile(source, file.sourceGdFileId);
+                if (!origin)
+                    return fail(
+                        'DRIVE_FAILED',
+                        'Pliku „' + file.displayName + '” nie ma już w folderze ' + source.genitive +
+                            '. Nic nie zostało zapisane. Zacznij od nowa.',
+                        409
+                    );
+                destinations.push({
+                    folderId: origin.folderId,
+                    name: origin.meta.mimeType === MIME_DOCX ? file.displayName.replace(/\.docx$/i, '') : file.displayName,
+                });
             }
-            const taken = new Set(
-                (await this.deps.drive.listFolder(folderId)).map((f) => f.name)
-            );
+            const takenByFolder = new Map<string, Set<string>>();
             const now = this.deps.now();
             for (let i = 0; i < files.length; i++) {
-                const name = signedFileName(files[i].displayName, taken, now);
+                const { folderId, name: originName } = destinations[i];
+                let taken = takenByFolder.get(folderId);
+                if (!taken) {
+                    taken = new Set((await this.deps.drive.listFolder(folderId)).map((file) => file.name));
+                    takenByFolder.set(folderId, taken);
+                }
+                const name = signedFileName(originName, taken, now);
                 taken.add(name);
                 const created = await this.deps.drive.uploadPdf({
                     name,

@@ -40,6 +40,7 @@ export const FILE_NAME_TIME_ZONE = 'Europe/Warsaw';
 
 /** Kod MIME plikow, ktore mozna podpisac (po eksporcie do PDF). */
 export const MIME_PDF = 'application/pdf';
+export const MIME_DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 export const MIME_GOOGLE_DOC = 'application/vnd.google-apps.document';
 export const MIME_GOOGLE_SHEET = 'application/vnd.google-apps.spreadsheet';
 export const MIME_GOOGLE_FOLDER = 'application/vnd.google-apps.folder';

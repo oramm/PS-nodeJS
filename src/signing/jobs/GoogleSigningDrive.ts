@@ -2,6 +2,7 @@ import { drive_v3, google } from 'googleapis';
 import { Readable } from 'stream';
 import ToolsGapi from '../../setup/Sessions/ToolsGapi';
 import { DriveFileInfo, SigningDrive } from './SigningDrive';
+import { MAX_PDF_BYTES, MIME_DOCX, MIME_GOOGLE_DOC } from './SigningJobsConfig';
 
 const FILE_FIELDS = 'id, name, mimeType, size, parents, trashed';
 
@@ -81,6 +82,35 @@ export default class GoogleSigningDrive implements SigningDrive {
         return Buffer.from(res.data as ArrayBuffer);
     }
 
+    async convertDocxToPdf(fileId: string): Promise<Buffer> {
+        const bytes = await this.downloadFile(fileId);
+        if (bytes.length > MAX_PDF_BYTES) throw new Error('Plik DOCX przekracza limit rozmiaru.');
+
+        const drive = await this.drive();
+        // Tworzymy kopię na prywatnym Dysku konta PS, poza folderami współdzielonymi.
+        const created = await drive.files.create({
+            requestBody: {
+                name: 'Tymczasowa konwersja ENVI Podpis',
+                mimeType: MIME_GOOGLE_DOC,
+            },
+            media: { mimeType: MIME_DOCX, body: Readable.from(bytes) },
+            ignoreDefaultVisibility: true,
+            fields: 'id',
+        });
+        const temporaryId = created.data.id;
+        if (!temporaryId) throw new Error('Dysk Google nie zwrócił identyfikatora kopii do konwersji.');
+        try {
+            return await this.exportToPdf(temporaryId);
+        } finally {
+            try {
+                await this.trashFile(temporaryId);
+            } catch (error) {
+                console.error('[Signing] Nie udało się przenieść kopii do kosza:', temporaryId);
+                throw error;
+            }
+        }
+    }
+
     async uploadPdf(params: {
         name: string;
         parentFolderId: string;
@@ -107,10 +137,12 @@ export default class GoogleSigningDrive implements SigningDrive {
 
     async trashFile(fileId: string): Promise<void> {
         const drive = await this.drive();
-        await drive.files.update({
+        const result = await drive.files.update({
             fileId,
             requestBody: { trashed: true },
             supportsAllDrives: true,
+            fields: 'trashed',
         });
+        if (result.data.trashed !== true) throw new Error('Dysk Google nie potwierdził przeniesienia do kosza.');
     }
 }

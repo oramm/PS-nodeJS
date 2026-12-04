@@ -478,14 +478,14 @@ describe('regresja: pismo i oferta bez zmian po dodaniu umowy', () => {
     it('lista pisma nadal pokazuje dokument pisma, zalaczniki i pomija eksport oraz podpisana kopie', async () => {
         const result = await kit.controller.listSignableFiles(LETTER_ID);
 
-        expect(result.files.map((f) => f.name)).toEqual(['Pismo testowe', 'Zalacznik 1.pdf', 'Notatka']);
+        expect(result.files.map((f) => f.name)).toEqual(['Pismo testowe', 'Zalacznik 1.pdf', 'Notatka', 'Umowa.docx']);
         noWrites();
     });
 
     it('lista oferty nadal pokazuje tylko pliki z folderu Oferta', async () => {
         const result = await kit.controller.listOfferSignableFiles(OFFER_ID);
 
-        expect(result.files.map((f) => f.name)).toEqual(['Formularz oferty.pdf', 'Zalacznik 2.pdf', 'Formularz oferty-sig.pdf']);
+        expect(result.files.map((f) => f.name)).toEqual(['Formularz oferty.pdf', 'Zalacznik 2.pdf', 'Wykaz.docx', 'Formularz oferty-sig.pdf']);
         noWrites();
     });
 });
@@ -530,7 +530,7 @@ describe('po przegladzie Sola (SIG-6)', () => {
         const letter = await kit.controller.listSignableFiles(LETTER_ID);
 
         expect(contract.files.map((f) => f.name)).toEqual(['Umowa ENVI.pdf', 'Aneks 1.pdf']);
-        expect(letter.files.map((f) => f.name)).toEqual(['Pismo testowe', 'Zalacznik 1.pdf', 'Notatka']);
+        expect(letter.files.map((f) => f.name)).toEqual(['Pismo testowe', 'Zalacznik 1.pdf', 'Notatka', 'Umowa.docx']);
     });
 
     it('nazwa, w ktorej "pdp" jest poczatkiem dluzszego slowa, zostaje na liscie', async () => {

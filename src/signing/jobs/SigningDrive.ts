@@ -23,6 +23,8 @@ export interface SigningDrive {
     downloadFile(fileId: string): Promise<Buffer>;
     /** Eksport Dokumentu/Arkusza Google do PDF. Tylko odczyt. */
     exportToPdf(fileId: string): Promise<Buffer>;
+    /** Konwersja pliku Word do PDF z użyciem tymczasowego Dokumentu Google. */
+    convertDocxToPdf(fileId: string): Promise<Buffer>;
 
     // --- Zapisy. Wolane WYLACZNIE po przejsciu wszystkich sprawdzen zlecenia. ---
 

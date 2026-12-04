@@ -1,3 +1,10 @@
+## 2026-12-04 - ENVI Podpis, podfoldery i Word w pismach i ofertach
+
+- Interfejs publikuje GitHub Pages z gałęzi master, a serwer publikuje Heroku z gałęzi main. Wdróż interfejs przed serwerem, ponieważ obsługuje odpowiedzi obu wersji API.
+- Wydanie używa istniejącej konfiguracji Heroku i konta Google PS. Obowiązuje wersja protokołu obsługiwana przez wydanie Windows 1.4.6. Przed wysyłką zweryfikowano 112 migracji na bazie produkcyjnej, z zerem oczekujących migracji i rozbieżności.
+- Po wydaniu sprawdź status publikacji dokładnie tych rewizji. Odbiór z kartą obejmuje paczkę z podfolderu oferty lub pisma, w tym DOCX, oraz odczyt podpisanej kopii w folderze źródła. W razie cofnięcia przywróć kod serwera, a następnie interfejsu.
+
+
 ## 2026-11-22 – BNK B8, korekty dat operacji bankowych
 
 - Przed wdrożeniem zachować kopię bazy. Import może zmienić daty, odcisk i opis istniejącej operacji oraz przeliczyć datę wpłaty na fakturze. Rekord operacji i przypisania wpłaty zachowują identyfikatory.

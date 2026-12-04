@@ -300,6 +300,13 @@ export class FakeDrive implements SigningDrive {
         return f.bytes;
     }
 
+    async convertDocxToPdf(fileId: string) {
+        this.reads.push('convert:' + fileId);
+        const file = this.files.get(fileId);
+        if (!file?.bytes) throw new Error('brak wyniku konwersji');
+        return file.bytes;
+    }
+
     async uploadPdf(params: { name: string; parentFolderId: string; bytes: Buffer }) {
         this.uploadCount++;
         if (this.failUploadAt === this.uploadCount) throw new Error('Dysk niedostępny');
@@ -550,7 +557,7 @@ export const OFFER_FILE_IDS = {
     formularz: 'OFFER_FORM_ID_0001',
     /** "Zalacznik 2.pdf" - zwykly PDF do podpisu. */
     zalacznik2: 'OFFER_ATT2_ID_0001',
-    /** "Wykaz.docx" - format niepodpisywalny. */
+    /** "Wykaz.docx" - plik Word. */
     wykaz: 'OFFER_DOCX_ID_0001',
     /** "Formularz oferty-sig.pdf" - podpisana kopia (ukryta). */
     formularzSig: 'OFFER_SIG_ID_0001',
