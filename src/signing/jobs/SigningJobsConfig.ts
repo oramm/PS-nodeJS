@@ -12,9 +12,6 @@ export const JOB_TTL_MS = 10 * 60 * 1000;
  */
 export const MIN_PROGRAM_VERSION = '1.0.0';
 
-/** Maksymalna liczba plikow w jednym zleceniu (pismo + zalaczniki). */
-export const MAX_FILES_PER_JOB = 20;
-
 /**
  * Maksymalny rozmiar pojedynczego pliku zrodlowego/przygotowanego PDF (bajty). PDF jest trzymany
  * w bazie (LONGBLOB) miedzy krokiem certyfikatu a podpisem, a polaczenie ma max_allowed_packet

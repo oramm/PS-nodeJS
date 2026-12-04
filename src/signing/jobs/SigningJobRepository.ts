@@ -97,6 +97,7 @@ export interface NewJobFile {
 
 /** Pola zlecenia, ktore wolno ustawic razem z przejsciem stanu. */
 export interface JobUpdate {
+    expiresAt?: Date;
     preparedAt?: Date;
     finishedAt?: Date;
     cancelReason?: string | null;
@@ -174,6 +175,7 @@ export interface PersonCertificateRecord {
 }
 
 const JOB_UPDATE_COLUMNS: Record<keyof JobUpdate, string> = {
+    expiresAt: 'ExpiresAt',
     preparedAt: 'PreparedAt',
     finishedAt: 'FinishedAt',
     cancelReason: 'CancelReason',

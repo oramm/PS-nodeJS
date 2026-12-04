@@ -1,5 +1,4 @@
 import {
-    MAX_FILES_PER_JOB,
     MAX_LETTERS_PER_SUMMARY,
     MAX_PDF_BYTES,
     TOKEN_PATTERN,
@@ -106,8 +105,6 @@ export default class SigningJobValidator {
         const files = body?.files;
         if (!Array.isArray(files) || files.length === 0)
             return bad('Wybierz co najmniej jeden plik do podpisania.');
-        if (files.length > MAX_FILES_PER_JOB)
-            return bad(`W jednym zleceniu można podpisać najwyżej ${MAX_FILES_PER_JOB} plików.`);
 
         const seen = new Set<string>();
         let letterDocs = 0;
@@ -196,7 +193,7 @@ export default class SigningJobValidator {
 
     static parseFileIndex(raw: unknown): number {
         const index = Number(raw);
-        if (!Number.isInteger(index) || index < 0 || index >= MAX_FILES_PER_JOB)
+        if (!Number.isSafeInteger(index) || index < 0)
             return bad('Nieprawidłowy numer pliku.');
         return index;
     }

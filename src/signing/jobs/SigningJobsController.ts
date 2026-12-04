@@ -1,4 +1,7 @@
 import { createHash, randomBytes } from 'crypto';
+import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import mysql from 'mysql2/promise';
 import ToolsDb from '../../tools/ToolsDb';
 import ProjectScopeGuard from '../../persons/projectAssignments/ProjectScopeGuard';
@@ -31,7 +34,6 @@ import SigningJobValidator, { CreateJobDto } from './SigningJobValidator';
 import {
     FILE_NAME_TIME_ZONE,
     JOB_TTL_MS,
-    MAX_FILES_PER_JOB,
     MAX_PDF_BYTES,
     MIME_DOCX,
     MIME_GOOGLE_DOC,
@@ -115,7 +117,6 @@ export interface SignableFilesResult {
     letterNumber: string | null;
     files: SignableFile[];
     notSignable: NotSignableFile[];
-    maxFiles: number;
 }
 
 /** Gdzie leza pliki oferty: w podfolderze "Oferta" albo wprost w folderze sprawy "Przygotowanie oferty". */
@@ -128,7 +129,6 @@ export interface OfferSignableFilesResult {
     folder: OfferFolderKind;
     files: SignableFile[];
     notSignable: NotSignableFile[];
-    maxFiles: number;
 }
 
 /**
@@ -215,7 +215,6 @@ export interface ContractSignableFilesResult {
     contractLabel: string;
     files: SignableFile[];
     notSignable: NotSignableFile[];
-    maxFiles: number;
 }
 
 export interface ContractSignaturesResult {
@@ -609,7 +608,7 @@ export default class SigningJobsController {
     ): Promise<SignableFilesResult> {
         const source = await this.resolveSource({ type: 'LETTER', id: letterId }, scope);
         const { files, notSignable } = await this.buildSignable(source);
-        return { letterId, letterNumber: source.number, files, notSignable, maxFiles: MAX_FILES_PER_JOB };
+        return { letterId, letterNumber: source.number, files, notSignable };
     }
 
     // ------------------------------------------------------------------ oferta i jej pliki
@@ -626,7 +625,6 @@ export default class SigningJobsController {
             folder: source.offerFolder ?? 'OFERTA',
             files,
             notSignable,
-            maxFiles: MAX_FILES_PER_JOB,
         };
     }
 
@@ -724,7 +722,7 @@ export default class SigningJobsController {
     ): Promise<ContractSignableFilesResult> {
         const source = await this.resolveSource({ type: 'CONTRACT', id: contractId }, scope);
         const { files, notSignable } = await this.buildSignable(source);
-        return { contractId, contractLabel: source.number ?? '', files, notSignable, maxFiles: MAX_FILES_PER_JOB };
+        return { contractId, contractLabel: source.number ?? '', files, notSignable };
     }
 
     async locateContractGraphicPlace(
@@ -822,13 +820,12 @@ export default class SigningJobsController {
         const source = await this.resolveSource(dto.source, scope);
         const { files: signable } = await this.buildSignable(source);
 
+        const main = signable.find((file) => file.kind === 'LETTER_DOC');
+        const attachments = new Map(signable.filter((file) => file.kind === 'DRIVE_FILE')
+            .map((file) => [file.gdFileId, file]));
+
         const chosen: NewJobFile[] = dto.files.map((requested, fileIndex) => {
-            const match =
-                requested.kind === 'LETTER_DOC'
-                    ? signable.find((f) => f.kind === 'LETTER_DOC')
-                    : signable.find(
-                          (f) => f.kind === 'DRIVE_FILE' && f.gdFileId === requested.gdFileId
-                      );
+            const match = requested.kind === 'LETTER_DOC' ? main : attachments.get(requested.gdFileId ?? '');
             if (!match)
                 return fail(
                     'BAD_REQUEST',
@@ -1099,6 +1096,7 @@ export default class SigningJobsController {
             (known.certSerial !== verified.serial ||
                 known.certIssuerSha256 !== verified.issuerSha256);
 
+        let expiresAt = new Date(now.getTime() + JOB_TTL_MS);
         const claimed = await this.deps.repository.transition(
             job.id,
             ['created'],
@@ -1109,6 +1107,7 @@ export default class SigningJobsController {
                 certIssuer: verified.issuerCn,
                 certChain: chain,
                 certChangedWarning: changed,
+                expiresAt,
             }
         );
         if (!claimed)
@@ -1132,6 +1131,15 @@ export default class SigningJobsController {
         try {
             const source = await this.resolveSourceForJob(job);
             for (const file of files) {
+                const currentTime = this.deps.now().getTime();
+                if (expiresAt.getTime() - currentTime < JOB_TTL_MS / 2) {
+                    expiresAt = new Date(currentTime + JOB_TTL_MS);
+                    const renewed = await this.deps.repository.transition(job.id, ['preparing'], 'preparing', { expiresAt });
+                    if (!renewed) {
+                        await this.deps.repository.clearSensitive(job.id);
+                        return fail('WRONG_STATE', 'Zlecenie zmieniło stan w trakcie przygotowania.', 409);
+                    }
+                }
                 const bytes = await this.fetchSourcePdf(file, source);
                 let result;
                 try {
@@ -1167,8 +1175,10 @@ export default class SigningJobsController {
                 : new SigningJobError('DRIVE_FAILED', message, 502);
         }
 
+        const preparedAt = this.deps.now();
         const ready = await this.deps.repository.transition(job.id, ['preparing'], 'prepared', {
-            preparedAt: this.deps.now(),
+            preparedAt,
+            expiresAt: new Date(preparedAt.getTime() + JOB_TTL_MS),
         });
         if (!ready) {
             // Anulowane albo wygasle w trakcie: zapisane wyzej PDF-y nie moga zostac w zleceniu.
@@ -1252,7 +1262,7 @@ export default class SigningJobsController {
 
     /**
      * Krok 3 kontraktu: program odsyla podpisy (wszystkie pliki naraz). Wszystko albo nic:
-     * najpierw skladamy i sprawdzamy KAZDY podpisany plik w pamieci, dopiero potem zapisujemy
+     * najpierw skladamy i sprawdzamy KAZDY podpisany plik osobno, dopiero potem zapisujemy
      * pliki na Dysk, czytamy z powrotem folder nadrzedny, zapisujemy rejestr i konczymy zlecenie.
      */
     async submitSignatures(
@@ -1261,7 +1271,7 @@ export default class SigningJobsController {
     ): Promise<{ status: JobStatus }> {
         const job = await this.loadJobByToken(token);
         this.assertState(job, 'prepared');
-        const files = await this.deps.repository.listFiles(job.id, true);
+        const files = await this.deps.repository.listFiles(job.id, false);
         const signatures = SigningJobValidator.parseSignatures(body, files.length);
 
         const claimed = await this.deps.repository.transition(
@@ -1276,15 +1286,26 @@ export default class SigningJobsController {
                 409
             );
 
-        // --- Faza 1: skladanie i sprawdzanie w pamieci. Zero zapisow na Dysku. ---
+        // Sprawdzamy wszystkie podpisy przed wysyłką, trzymając w pamięci tylko jeden PDF.
         const chain = job.certChain;
-        const signed: Buffer[] = [];
+        const signedPaths: string[] = [];
+        let stagingDir: string | undefined;
+        const cleanStaging = async () => {
+            if (stagingDir) {
+                await rm(stagingDir, { recursive: true, force: true }).catch((error) =>
+                    console.error('[Signing] Nie udało się posprzątać plików tymczasowych zlecenia ' + job.id, error)
+                );
+            }
+        };
         try {
             if (!chain || chain.length === 0)
                 throw new SigningJobError('SIGNATURE_REJECTED', 'Brak certyfikatu w zleceniu.', 422);
+            const directory = await mkdtemp(join(tmpdir(), 'envi-signed-'));
+            stagingDir = directory;
             for (let i = 0; i < files.length; i++) {
                 const file = files[i];
-                if (!file.preparedPdf || !file.signedAttrsDer)
+                const prepared = await this.deps.repository.findFile(job.id, file.fileIndex);
+                if (!prepared?.preparedPdf || !prepared.signedAttrsDer)
                     throw new SigningJobError(
                         'SIGNATURE_REJECTED',
                         `Plik „${file.displayName}” nie ma przygotowanej zawartości.`,
@@ -1292,7 +1313,7 @@ export default class SigningJobsController {
                     );
                 let output: Buffer;
                 try {
-                    output = finalize(file.preparedPdf, file.signedAttrsDer, signatures[i], chain);
+                    output = finalize(prepared.preparedPdf, prepared.signedAttrsDer, signatures[i], chain);
                 } catch (error) {
                     throw new SigningJobError(
                         'SIGNATURE_REJECTED',
@@ -1308,9 +1329,12 @@ export default class SigningJobsController {
                         `Po złożeniu podpisu plik „${file.displayName}” nie przeszedł sprawdzenia.`,
                         422
                     );
-                signed.push(output);
+                const stagedPath = join(directory, String(i));
+                await writeFile(stagedPath, output, { mode: 0o600 });
+                signedPaths.push(stagedPath);
             }
         } catch (error) {
+            await cleanStaging();
             await this.failJob(
                 job,
                 ['finalizing'],
@@ -1366,7 +1390,7 @@ export default class SigningJobsController {
                 const created = await this.deps.drive.uploadPdf({
                     name,
                     parentFolderId: folderId,
-                    bytes: signed[i],
+                    bytes: await readFile(signedPaths[i]),
                 });
                 uploaded.push({ file: files[i], id: created.id, name });
                 const back = await this.deps.drive.getFile(created.id);
@@ -1439,6 +1463,8 @@ export default class SigningJobsController {
             await this.failJob(job, ['finalizing'], message);
             console.error(`[Signing] Zapis zlecenia ${job.id} nieudany:`, error);
             throw new SigningJobError('DRIVE_FAILED', message, refused?.status ?? 502);
+        } finally {
+            await cleanStaging();
         }
         // Po zatwierdzeniu: blad sprzatania nie moze cofac zapisanych plikow (dokonczy go sprzatanie zbiorcze).
         try {

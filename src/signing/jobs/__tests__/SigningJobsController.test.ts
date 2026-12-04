@@ -130,6 +130,35 @@ describe('lista plikow do podpisu', () => {
     });
 });
 
+describe('większa partia dokumentów', () => {
+    it('przygotowuje, potwierdza podgląd i podpisuje 24 pliki w jednym zleceniu', async () => {
+        const bytes = await makePlainPdf('Załącznik testowy');
+        const files = Array.from({ length: 24 }, (_, i) => {
+            const id = 'LARGE_BATCH_PDF_' + String(i).padStart(3, '0');
+            kit.drive.add({ id, name: 'Załącznik ' + i + '.pdf', mimeType: MIME.pdf, parents: [LETTER_FOLDER_ID] }, bytes);
+            return { kind: 'DRIVE_FILE', gdFileId: id, withGraphic: false };
+        });
+        const download = kit.drive.downloadFile.bind(kit.drive);
+        jest.spyOn(kit.drive, 'downloadFile').mockImplementation(async (id) => {
+            kit.clock.now = new Date(kit.clock.now.getTime() + 30_000);
+            return download(id);
+        });
+        const listFiles = jest.spyOn(kit.repo, 'listFiles');
+
+        const job = await prepareJob(files);
+        expect(job.prepared.files).toHaveLength(24);
+        const status = await kit.controller.getJobStatus(job.jobId, PERSON_ID);
+        expect(status.status).toBe('prepared');
+        expect(new Date(status.expiresAt).getTime() - kit.clock.now.getTime()).toBe(JOB_TTL_MS);
+        expect((await kit.controller.getPreview(job.jobId, PERSON_ID, 23)).bytes.length).toBeGreaterThan(0);
+
+        await expect(kit.controller.submitSignatures(job.token, cardSignatures(job.prepared))).resolves.toEqual({ status: 'done' });
+        expect(kit.drive.writes.filter((write) => write.op === 'upload')).toHaveLength(24);
+        expect(kit.repo.signatures).toHaveLength(24);
+        expect(listFiles).not.toHaveBeenCalledWith(job.jobId, true);
+    }, 60_000);
+});
+
 describe('zakladanie zlecenia', () => {
     it('zwraca link z tokenem, w bazie jest tylko skrot SHA-256, wygasa po 10 minutach', async () => {
         const created = await startJob(LETTER_AND_ATTACHMENTS);

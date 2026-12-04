@@ -1,3 +1,10 @@
+## 2026-12-04 - ENVI Podpis, podpis całej paczki w jednym zleceniu
+
+- Serwer przyjmuje wybrane pliki bez limitu liczby pozycji i potwierdza każdy podpis przed wysłaniem kopii na Dysk Google. Sprawdzone PDF-y przechowuje tymczasowo na dysku procesu i sprząta po zakończeniu.
+- Przygotowanie może odnowić ważność trwającego zlecenia. Po przygotowaniu użytkownik ma 10 minut na dokończenie podpisu. Wydanie Windows 1.4.6 współpracuje z tym samym protokołem.
+- Sprawdzono programowy podpis 24 PDF-ów w jednym zleceniu, podgląd 24. pozycji i zgodność 112 migracji. Po wydaniu potwierdź wersje interfejsu i serwera oraz odbierz próbę kartą na rzeczywistych dokumentach. Cofnięcie serwera przywraca poprzedni komunikat i limit w interfejsie.
+
+
 ## 2026-12-04 - ENVI Podpis, błąd czasu odpowiedzi przy dużej paczce
 
 - Zmiana dotyczy serwera Heroku. Wydanie Windows 1.4.6 obsługuje podtrzymywaną odpowiedź JSON. Przetestowano długie przygotowanie oraz zapis, szybkie i późne błędy oraz cztery scenariusze programu Windows z kluczem testowym.
