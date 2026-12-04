@@ -130,6 +130,55 @@ describe('lista plikow do podpisu', () => {
     });
 });
 
+describe('podpis z pominięciem niedostępnego PDF-u', () => {
+    const badId = 'MALFORMED_PDF_0001';
+    const files = [
+        { kind: 'DRIVE_FILE', gdFileId: 'ATTACHMENT_PDF_001', withGraphic: false },
+        { kind: 'DRIVE_FILE', gdFileId: badId, withGraphic: false },
+        { kind: 'DRIVE_FILE', gdFileId: 'ATTACHMENT_DOC_001', withGraphic: false },
+    ];
+
+    beforeEach(() => {
+        kit.drive.add({ id: badId, name: 'Uszkodzony.pdf', mimeType: MIME.pdf, parents: [LETTER_FOLDER_ID] },
+            Buffer.from('not a PDF'));
+    });
+
+    it('pomija wadliwy środkowy plik i podpisuje obie poprawne pozycje w tej samej kolejności', async () => {
+        const job = await startJob(files);
+        const prepared = await kit.controller.submitCertificate(job.token, { ...certBody(), allowPartial: true });
+        expect(prepared.files.map((file) => file.index)).toEqual([0, 2]);
+        expect(prepared.skippedFiles).toEqual([
+            { index: 1, name: 'Uszkodzony.pdf', reason: 'nie jest poprawnym plikiem PDF.' },
+        ]);
+        const ready = await kit.controller.getJobStatus(job.jobId, PERSON_ID);
+        expect(ready.files.map((file) => [file.skipped, file.previewAvailable])).toEqual([
+            [false, true], [true, false], [false, true],
+        ]);
+
+        await expect(kit.controller.submitSignatures(job.token, cardSignatures(prepared))).resolves.toEqual({ status: 'done' });
+        const done = await kit.controller.getJobStatus(job.jobId, PERSON_ID);
+        expect(done.files.map((file) => [file.skipped, Boolean(file.signedGdFileId)])).toEqual([
+            [false, true], [true, false], [false, true],
+        ]);
+        expect(kit.repo.signatures).toHaveLength(2);
+    }, 20_000);
+
+    it('zachowuje pełną odmowę w kliencie bez obsługi częściowego podpisu', async () => {
+        const job = await startJob(files);
+        await expect(kit.controller.submitCertificate(job.token, certBody()))
+            .rejects.toThrow('Uszkodzony.pdf');
+        expect(kit.drive.writes).toEqual([]);
+    });
+
+    it('odrzuca zlecenie bez żadnego poprawnego pliku', async () => {
+        const job = await startJob([files[1]]);
+        await expect(kit.controller.submitCertificate(job.token, { ...certBody(), allowPartial: true }))
+            .rejects.toThrow('Żadnego wybranego pliku');
+        expect(kit.repo.jobs[0].status).toBe('failed');
+        expect(kit.drive.writes).toEqual([]);
+    });
+});
+
 describe('większa partia dokumentów', () => {
     it('przygotowuje, potwierdza podgląd i podpisuje 24 pliki w jednym zleceniu', async () => {
         const bytes = await makePlainPdf('Załącznik testowy');

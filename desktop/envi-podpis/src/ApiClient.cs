@@ -34,11 +34,55 @@ namespace EnviPodpis
 
     internal sealed class PreparedFile
     {
+        public int Index;
         public string Name;
         public int Pages;
         public string ServerCheckCode;
         public byte[] Hash;
         public string CheckCode;      // liczony lokalnie z hasha, ktory naprawde podpisujemy
+    }
+
+    internal sealed class SkippedFile
+    {
+        public int Index;
+        public string Name;
+        public string Reason;
+    }
+
+    internal sealed class SigningProgress
+    {
+        public string Stage;
+        public int Index;
+        public int Total;
+        public string Name;
+    }
+
+    internal sealed class PreparationResult
+    {
+        public readonly List<PreparedFile> Files = new List<PreparedFile>();
+        public readonly List<SkippedFile> SkippedFiles = new List<SkippedFile>();
+
+        public bool Matches(JobInfo job)
+        {
+            if (Files.Count == 0 || Files.Count + SkippedFiles.Count != job.FileNames.Count) return false;
+            if (SkippedFiles.Count == 0) return true;
+            HashSet<int> indices = new HashSet<int>();
+            int previousIndex = -1;
+            foreach (PreparedFile file in Files)
+            {
+                if (file.Index <= previousIndex || !MatchIndex(job, file.Index, file.Name, indices)) return false;
+                previousIndex = file.Index;
+            }
+            foreach (SkippedFile file in SkippedFiles)
+                if (!MatchIndex(job, file.Index, file.Name, indices)) return false;
+            return true;
+        }
+
+        private static bool MatchIndex(JobInfo job, int index, string name, HashSet<int> indices)
+        {
+            return index >= 0 && index < job.FileNames.Count &&
+                String.Equals(name, job.FileNames[index], StringComparison.Ordinal) && indices.Add(index);
+        }
     }
 
     internal sealed class ApiClient
@@ -107,16 +151,21 @@ namespace EnviPodpis
             return job;
         }
 
-        public List<PreparedFile> SubmitCertificate(string token, List<string> chainBase64)
+        public PreparationResult SubmitCertificate(string token, List<string> chainBase64, Action<SigningProgress> progress = null)
         {
             Dictionary<string, object> body = new Dictionary<string, object>();
             body["chain"] = chainBase64;
+            body["allowPartial"] = true;
             // Serwer przygotowuje tu PDF-y (eksport, grafika), wiec dajemy mu sporo czasu.
-            object r = Send("POST", "/signing/jobs/" + token + "/certificate", body, 120000);
-            List<PreparedFile> files = new List<PreparedFile>();
+            object r = Send("POST", "/signing/jobs/" + token + "/certificate", body, 120000, progress);
+            string error = Json.GetString(r, "errorMessage");
+            if (!String.IsNullOrEmpty(error))
+                throw new ApiException(error) { Status = 422, ServerMessage = error };
+            PreparationResult result = new PreparationResult();
             foreach (object f in Json.GetList(r, "files"))
             {
                 PreparedFile p = new PreparedFile();
+                p.Index = Json.GetInt(f, "index", -1);
                 p.Name = Json.GetString(f, "name") ?? "(bez nazwy)";
                 p.Pages = Json.GetInt(f, "pages", 0);
                 p.ServerCheckCode = Json.GetString(f, "checkCode");
@@ -126,12 +175,21 @@ namespace EnviPodpis
                     throw new ApiException("PS zwrocil nieczytelny skrot pliku.");
                 }
                 p.CheckCode = FormatCheckCode(p.Hash);
-                files.Add(p);
+                result.Files.Add(p);
             }
-            return files;
+            foreach (object f in Json.GetList(r, "skippedFiles"))
+            {
+                result.SkippedFiles.Add(new SkippedFile
+                {
+                    Index = Json.GetInt(f, "index", -1),
+                    Name = Json.GetString(f, "name"),
+                    Reason = Json.GetString(f, "reason"),
+                });
+            }
+            return result;
         }
 
-        public string SubmitSignatures(string token, List<byte[]> signatures)
+        public string SubmitSignatures(string token, List<byte[]> signatures, Action<SigningProgress> progress = null)
         {
             List<object> items = new List<object>();
             for (int i = 0; i < signatures.Count; i++)
@@ -147,7 +205,7 @@ namespace EnviPodpis
             int submissionStatus = 0;
             try
             {
-                object r = Send("POST", jobPath + "/signatures", body, 180000);
+                object r = Send("POST", jobPath + "/signatures", body, 180000, progress);
                 string status = Json.GetString(r, "status");
                 if (IsFinalSignatureStatus(status)) return status;
             }
@@ -236,7 +294,7 @@ namespace EnviPodpis
             return code == null ? "" : code.Replace("-", "").Replace(" ", "").ToUpperInvariant();
         }
 
-        private object Send(string method, string path, object body, int timeoutMs)
+        private object Send(string method, string path, object body, int timeoutMs, Action<SigningProgress> progress = null)
         {
             string url = baseUrl + path;
             Uri uri = new Uri(url);
@@ -251,7 +309,7 @@ namespace EnviPodpis
             req.ReadWriteTimeout = timeoutMs;
             req.AllowAutoRedirect = false;
             req.UserAgent = "ENVI-Podpis/" + Config.FormatVersion(Config.CurrentVersion);
-            req.Accept = "application/json";
+            req.Accept = progress == null ? "application/json" : "application/x-ndjson, application/json";
 
             if (body != null)
             {
@@ -280,6 +338,8 @@ namespace EnviPodpis
             using (resp)
             {
                 status = (int)resp.StatusCode;
+                if (progress != null && (resp.ContentType ?? "").StartsWith("application/x-ndjson", StringComparison.OrdinalIgnoreCase))
+                    return ReadProgress(resp, progress);
                 text = ReadAll(resp);
             }
             if (status >= 300)
@@ -296,6 +356,42 @@ namespace EnviPodpis
                 e.Status = status;
                 throw e;
             }
+        }
+
+        private static object ReadProgress(HttpWebResponse response, Action<SigningProgress> progress)
+        {
+            try
+            {
+                using (Stream stream = response.GetResponseStream())
+                using (StreamReader reader = new StreamReader(stream, Encoding.UTF8))
+                {
+                    string line;
+                    while ((line = reader.ReadLine()) != null)
+                    {
+                        if (String.IsNullOrWhiteSpace(line)) continue;
+                        object item = Json.Parse(line);
+                        string type = Json.GetString(item, "type");
+                        if (type == "result")
+                        {
+                            object value;
+                            IDictionary<string, object> fields = Json.AsObject(item);
+                            if (fields != null && fields.TryGetValue("value", out value)) return value;
+                            break;
+                        }
+                        if (type != "progress") continue;
+                        int index = Json.GetInt(item, "index", 0);
+                        int total = Json.GetInt(item, "total", 0);
+                        if (index > 0 && index <= total)
+                            progress(new SigningProgress { Stage = Json.GetString(item, "stage"),
+                                Index = index, Total = total, Name = Json.GetString(item, "name") });
+                    }
+                }
+            }
+            catch (IOException) { }
+            catch (WebException) { }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+            throw new ApiException("Odpowiedź PS zakończyła się przed potwierdzeniem wyniku.") { Status = 200 };
         }
 
         private static ApiException Translate(WebException ex)

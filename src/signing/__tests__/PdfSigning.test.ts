@@ -1,5 +1,5 @@
 import { createHash, generateKeyPairSync, sign as cryptoSign, webcrypto } from 'crypto';
-import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRawStream, PDFRef, PDFString, decodePDFRawStream } from 'pdf-lib';
+import { EncryptedPDFError, PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRawStream, PDFRef, PDFString, decodePDFRawStream } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 import * as asn1js from 'asn1js';
 import * as pkijs from 'pkijs';
@@ -398,6 +398,17 @@ describe('PDF signing - prepare / finalize / validate (software key, no card)', 
             await expect(
                 prepare(Buffer.from('not a pdf'), identity.chainDer, 'none'),
             ).rejects.toMatchObject({ code: 'INVALID_PDF' });
+        });
+
+        it('distinguishes encrypted documents when pdf-lib returns a plain Error', async () => {
+            const load = jest.spyOn(PDFDocument, 'load')
+                .mockRejectedValueOnce(new Error(new EncryptedPDFError().message));
+            try {
+                await expect(prepare(letter, identity.chainDer, 'none'))
+                    .rejects.toMatchObject({ code: 'ENCRYPTED_PDF' });
+            } finally {
+                load.mockRestore();
+            }
         });
 
         it('refuses an empty chain and a broken certificate', async () => {

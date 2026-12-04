@@ -160,6 +160,11 @@ namespace EnviPodpis
             return req.CreateSelfSigned(DateTimeOffset.Now.AddDays(-1), DateTimeOffset.Now.AddYears(1));
         }
 
+        private static void LogProgress(SigningProgress progress)
+        {
+            Info("PS progress: " + progress.Stage + " " + progress.Index + "/" + progress.Total + " " + progress.Name);
+        }
+
         private static void Flow(string token, X509Certificate2 cert, List<string> chain, bool sign)
         {
             Check(ApiClient.IsValidToken(token), "token ma poprawny format");
@@ -170,8 +175,11 @@ namespace EnviPodpis
             foreach (string n in job.FileNames) Info("  plik: " + n);
             Check(job.FileNames.Count > 0, "zlecenie ma pliki");
 
-            List<PreparedFile> files = api.SubmitCertificate(token, chain);
-            Check(files.Count == job.FileNames.Count, "POST certificate: tyle samo plikow (" + files.Count + ")");
+            PreparationResult preparation = api.SubmitCertificate(token, chain, LogProgress);
+            List<PreparedFile> files = preparation.Files;
+            Check(preparation.Matches(job), "POST certificate: zgodna lista, gotowe " + files.Count +
+                ", pominięte " + preparation.SkippedFiles.Count);
+            if (!preparation.Matches(job)) return;
             bool codesOk = true;
             foreach (PreparedFile f in files)
             {
@@ -193,7 +201,7 @@ namespace EnviPodpis
             List<byte[]> sigs = SignatureBatch.Run(cert, null, hashes, delegate (int i, int n) { progress.Add(i); });
             Check(sigs.Count == files.Count, "podpisano " + sigs.Count + " z " + files.Count + " (klucz programowy)");
             Check(progress.Count == files.Count, "postep zgloszony dla kazdego pliku");
-            string status = api.SubmitSignatures(token, sigs);
+            string status = api.SubmitSignatures(token, sigs, LogProgress);
             Info("POST signatures: status=" + status);
             Check(status == "done", "serwer przyjal podpisy (status done)");
         }

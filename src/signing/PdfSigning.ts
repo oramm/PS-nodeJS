@@ -51,6 +51,7 @@ const DEFAULT_TIME_ZONE = 'Europe/Warsaw';
 /** Bytes reserved on top of the certificate chain: CMS framing, attributes, RSA-4096 signature. */
 const CMS_OVERHEAD_BYTES = 2048;
 const SIGNATURE_FIELD_NAME = 'ENVI_Podpis_1';
+const ENCRYPTED_PDF_MESSAGE = new EncryptedPDFError().message;
 
 function pdfDate(date: Date): string {
     const p = (n: number, width = 2) => String(n).padStart(width, '0');
@@ -449,7 +450,8 @@ export async function prepare(
     try {
         pdfDoc = await PDFDocument.load(pdfBytes, { updateMetadata: false, ...(incremental ? { throwOnInvalidObject: true } : {}) });
     } catch (e: any) {
-        if (e instanceof EncryptedPDFError) {
+        // pdf-lib's CommonJS build can lose the subclass prototype on native Error.
+        if (e instanceof EncryptedPDFError || (e instanceof Error && e.message === ENCRYPTED_PDF_MESSAGE)) {
             throw new SigningError('ENCRYPTED_PDF', 'The PDF is encrypted.');
         }
         throw new SigningError(

@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import multer from 'multer';
 import { signingAssetsDir } from '../SigningAssets';
-import SigningJobsController from './SigningJobsController';
+import SigningJobsController, { SigningProgress } from './SigningJobsController';
 import SigningJobValidator from './SigningJobValidator';
 import { SigningJobError } from './SigningJobError';
 import { MAX_UPLOAD_BYTES } from './SigningJobsConfig';
@@ -84,19 +84,28 @@ function wrap(handler: Handler): Handler {
     };
 }
 
-async function sendSigningResult(res: Response, result: Promise<unknown>): Promise<void> {
+async function sendSigningResult(
+    req: Request,
+    res: Response,
+    run: (onProgress?: (progress: SigningProgress) => void) => Promise<unknown>
+): Promise<void> {
     res.setHeader('Cache-Control', 'no-store, no-transform');
+    const stream = (req.headers?.accept ?? '').includes('application/x-ndjson');
+    const write = (chunk: string) => {
+        if (res.destroyed || res.writableEnded) return;
+        if (!res.headersSent)
+            res.setHeader('Content-Type', stream ? 'application/x-ndjson; charset=utf-8' : 'application/json; charset=utf-8');
+        res.write(chunk);
+    };
+    const report = stream ? (progress: SigningProgress) =>
+        write(JSON.stringify({ type: 'progress', ...progress }) + '\n') : undefined;
     let response: unknown;
-    // Heroku needs response bytes within 30 seconds. JSON whitespace keeps the connection open
-    // without changing the existing Windows client's response format.
-    const heartbeat = setInterval(() => {
-        if (!res.headersSent) res.setHeader('Content-Type', 'application/json; charset=utf-8');
-        res.write(' \n');
-    }, 8_000);
+    // Heroku times out before a long operation returns its first bytes.
+    const heartbeat = setInterval(() => write(' \n'), 8_000);
     const stop = () => clearInterval(heartbeat);
     res.once('close', stop);
     try {
-        response = await result;
+        response = await run(report);
     } catch (error) {
         if (res.destroyed || res.writableEnded) return;
         if (!res.headersSent) throw error;
@@ -112,7 +121,7 @@ async function sendSigningResult(res: Response, result: Promise<unknown>): Promi
         res.off('close', stop);
     }
     if (res.destroyed || res.writableEnded) return;
-    if (res.headersSent) res.end(JSON.stringify(response));
+    if (res.headersSent) res.end(JSON.stringify(stream ? { type: 'result', value: response } : response) + '\n');
     else res.send(response);
 }
 
@@ -451,14 +460,14 @@ export function registerSigningRoutes(
     app.post(
         '/signing/jobs/:token/certificate',
         wrap(async (req, res) => {
-            await sendSigningResult(res, controller.submitCertificate(req.params.token, req.body));
+            await sendSigningResult(req, res, (report) => controller.submitCertificate(req.params.token, req.body, report));
         })
     );
 
     app.post(
         '/signing/jobs/:token/signatures',
         wrap(async (req, res) => {
-            await sendSigningResult(res, controller.submitSignatures(req.params.token, req.body));
+            await sendSigningResult(req, res, (report) => controller.submitSignatures(req.params.token, req.body, report));
         })
     );
 

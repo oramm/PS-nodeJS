@@ -357,8 +357,8 @@ describe('SigningRoutes', () => {
         await call(routes['POST /signing/jobs/:token/cancel'], { params: { token }, body: { reason: 'r' }, session: {} }, makeRes());
 
         expect(controller.getJobForProgram).toHaveBeenCalledWith(token);
-        expect(controller.submitCertificate).toHaveBeenCalledWith(token, { chain: ['x'] });
-        expect(controller.submitSignatures).toHaveBeenCalledWith(token, { signatures: [] });
+        expect(controller.submitCertificate).toHaveBeenCalledWith(token, { chain: ['x'] }, undefined);
+        expect(controller.submitSignatures).toHaveBeenCalledWith(token, { signatures: [] }, undefined);
         expect(controller.cancelByProgram).toHaveBeenCalledWith(token, { reason: 'r' });
         expect(res.headers['Cache-Control']).toBe('no-store');
     });
@@ -393,6 +393,26 @@ describe('SigningRoutes', () => {
         } finally {
             jest.useRealTimers();
         }
+    });
+
+    it('wysyła zdarzenia postępu i końcowy wynik do programu, który poprosił o strumień', async () => {
+        controller.submitSignatures.mockImplementation(async (_token: string, _body: unknown, report: Function) => {
+            report({ stage: 'verifying', index: 1, total: 3, name: 'Załącznik.pdf' });
+            report({ stage: 'saved', index: 1, total: 3, name: 'Załącznik_pdp.pdf' });
+            return { status: 'done' };
+        });
+        const res = makeRes();
+        const ran = await call(routes['POST /signing/jobs/:token/signatures'], {
+            params: { token: 'x' }, headers: { accept: 'application/x-ndjson, application/json' },
+        }, res);
+
+        expect(ran).not.toHaveBeenCalled();
+        expect(res.headers['Content-Type']).toBe('application/x-ndjson; charset=utf-8');
+        expect(res.chunks.flatMap((chunk: string) => chunk.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)))).toEqual([
+            { type: 'progress', stage: 'verifying', index: 1, total: 3, name: 'Załącznik.pdf' },
+            { type: 'progress', stage: 'saved', index: 1, total: 3, name: 'Załącznik_pdp.pdf' },
+            { type: 'result', value: { status: 'done' } },
+        ]);
     });
 
     it('zachowuje status szybkiej odmowy i treść późnej odmowy po otwarciu odpowiedzi', async () => {

@@ -165,6 +165,7 @@ export interface JobStatusResult {
         pages: number | null;
         checkCode: string | null;
         previewAvailable: boolean;
+        skipped: boolean;
         signedGdFileId: string | null;
         signedName: string | null;
         signedUrl: string | null;
@@ -178,7 +179,15 @@ export interface ProgramJobView {
     expiresAt: string;
 }
 
+export interface SigningProgress {
+    stage: 'preparing' | 'verifying' | 'checkingFolders' | 'saved';
+    index: number;
+    total: number;
+    name: string;
+}
+
 export interface ProgramPreparedFile {
+    index: number;
     name: string;
     pages: number;
     checkCode: string;
@@ -240,7 +249,7 @@ const SIGNED_SUFFIX = '_pdp';
 
 const SIGNING_ERROR_TEXT: Record<string, string> = {
     INVALID_PDF: 'nie jest poprawnym plikiem PDF',
-    ENCRYPTED_PDF: 'jest zaszyfrowany, więc nie da się go podpisać',
+    ENCRYPTED_PDF: 'jest zabezpieczony szyfrowaniem. Do podpisu w PS wybierz wersję bez szyfrowania',
     PDF_LOCKED: 'jest zabezpieczony przed zmianami przez wcześniejszy podpis - podpisz go w Szafirze i użyj „Wgraj podpisany”',
     PDF_INCREMENTAL_UNSUPPORTED: 'ma budowę, przy której PS nie umie dodać kolejnego podpisu - podpisz go w Szafirze i użyj „Wgraj podpisany”',
     SIGNATURE_WIDGET_OVERLAP: 'ma już podpis w tym miejscu - wskaż inne miejsce na grafikę',
@@ -944,6 +953,8 @@ export default class SigningJobsController {
                 previewAvailable:
                     f.checkCode !== null &&
                     (job.status === 'prepared' || job.status === 'finalizing'),
+                skipped: f.checkCode === null &&
+                    (job.status === 'prepared' || job.status === 'finalizing' || job.status === 'done'),
                 signedGdFileId: f.signedGdFileId,
                 signedName: f.signedName,
                 signedUrl: f.signedGdFileId ? driveUrl(f.signedGdFileId) : null,
@@ -1078,8 +1089,11 @@ export default class SigningJobsController {
      */
     async submitCertificate(
         token: unknown,
-        body: unknown
-    ): Promise<{ files: ProgramPreparedFile[] }> {
+        body: unknown,
+        onProgress?: (progress: SigningProgress) => void
+    ): Promise<{ files: ProgramPreparedFile[]; skippedFiles?: Array<{ index: number; name: string; reason: string }> }> {
+        const allowPartial = typeof body === 'object' && body !== null &&
+            'allowPartial' in body && body.allowPartial === true;
         const job = await this.loadJobByToken(token);
         this.assertState(job, 'created');
         const chain = SigningJobValidator.parseCertificateChain(body);
@@ -1128,6 +1142,7 @@ export default class SigningJobsController {
 
         const files = await this.deps.repository.listFiles(job.id, false);
         const prepared: ProgramPreparedFile[] = [];
+        const skippedFiles: Array<{ index: number; name: string; reason: string }> = [];
         try {
             const source = await this.resolveSourceForJob(job);
             for (const file of files) {
@@ -1140,14 +1155,28 @@ export default class SigningJobsController {
                         return fail('WRONG_STATE', 'Zlecenie zmieniło stan w trakcie przygotowania.', 409);
                     }
                 }
-                const bytes = await this.fetchSourcePdf(file, source);
+                onProgress?.({ stage: 'preparing', index: file.fileIndex + 1, total: files.length, name: file.displayName });
                 let result;
                 try {
+                    const bytes = await this.fetchSourcePdf(file, source);
                     result = await prepare(bytes, chain, this.placementFor(file, source), { now });
                 } catch (error) {
+                    const skippablePdfError = error instanceof SigningError && [
+                        'INVALID_PDF', 'ENCRYPTED_PDF', 'PDF_LOCKED', 'ALREADY_SIGNED',
+                        'PDF_INCREMENTAL_UNSUPPORTED', 'SIGNATURE_WIDGET_OVERLAP', 'INVALID_PLACEMENT',
+                        'PLACEMENT_BLOCKED',
+                    ].includes(error.code);
+                    const documentError = error instanceof SigningJobError
+                        && error.code === 'PREPARE_FAILED' && error.status === 422;
+                    if (allowPartial && (skippablePdfError || documentError)) {
+                        const reason = documentError ? error.message : describeSigningError(error) + '.';
+                        skippedFiles.push({ index: file.fileIndex, name: file.displayName, reason });
+                        continue;
+                    }
+                    if (!(error instanceof SigningError)) throw error;
                     throw new SigningJobError(
                         'PREPARE_FAILED',
-                        `Plik „${file.displayName}” ${describeSigningError(error)}.`,
+                        'Plik „' + file.displayName + '” ' + describeSigningError(error) + '.',
                         422
                     );
                 }
@@ -1158,12 +1187,20 @@ export default class SigningJobsController {
                     pages: result.pages,
                 });
                 prepared.push({
+                    index: file.fileIndex,
                     name: file.displayName,
                     pages: result.pages,
                     checkCode: result.checkCode,
                     hashToSign: result.hashToSign.toString('hex'),
                 });
             }
+            if (prepared.length === 0)
+                return fail(
+                    'PREPARE_FAILED',
+                    'Żadnego wybranego pliku nie da się przygotować do podpisu. ' +
+                        (skippedFiles[0] ? skippedFiles[0].name + ': ' + skippedFiles[0].reason : ''),
+                    422
+                );
         } catch (error) {
             const message =
                 error instanceof SigningJobError
@@ -1185,7 +1222,7 @@ export default class SigningJobsController {
             await this.deps.repository.clearSensitive(job.id);
             return fail('WRONG_STATE', 'Zlecenie zmieniło stan w trakcie przygotowania.', 409);
         }
-        return { files: prepared };
+        return skippedFiles.length ? { files: prepared, skippedFiles } : { files: prepared };
     }
 
     private placementFor(file: JobFileRecord, source: SigningSource): SignaturePlacement {
@@ -1261,17 +1298,18 @@ export default class SigningJobsController {
     }
 
     /**
-     * Krok 3 kontraktu: program odsyla podpisy (wszystkie pliki naraz). Wszystko albo nic:
+     * Krok 3 kontraktu: program odsyla podpisy wszystkich przygotowanych plikow naraz.
      * najpierw skladamy i sprawdzamy KAZDY podpisany plik osobno, dopiero potem zapisujemy
      * pliki na Dysk, czytamy z powrotem folder nadrzedny, zapisujemy rejestr i konczymy zlecenie.
      */
     async submitSignatures(
         token: unknown,
-        body: unknown
+        body: unknown,
+        onProgress?: (progress: SigningProgress) => void
     ): Promise<{ status: JobStatus }> {
         const job = await this.loadJobByToken(token);
         this.assertState(job, 'prepared');
-        const files = await this.deps.repository.listFiles(job.id, false);
+        const files = (await this.deps.repository.listFiles(job.id, false)).filter((file) => file.checkCode !== null);
         const signatures = SigningJobValidator.parseSignatures(body, files.length);
 
         const claimed = await this.deps.repository.transition(
@@ -1304,6 +1342,7 @@ export default class SigningJobsController {
             stagingDir = directory;
             for (let i = 0; i < files.length; i++) {
                 const file = files[i];
+                onProgress?.({ stage: 'verifying', index: i + 1, total: files.length, name: file.displayName });
                 const prepared = await this.deps.repository.findFile(job.id, file.fileIndex);
                 if (!prepared?.preparedPdf || !prepared.signedAttrsDer)
                     throw new SigningJobError(
@@ -1350,7 +1389,8 @@ export default class SigningJobsController {
         try {
             const source = await this.resolveSourceForJob(job);
             const destinations: Array<{ folderId: string; name: string }> = [];
-            for (const file of files) {
+            for (const [index, file] of files.entries()) {
+                onProgress?.({ stage: 'checkingFolders', index: index + 1, total: files.length, name: file.displayName });
                 if (file.sourceKind === 'LETTER_DOC') {
                     const main = source.mainDoc?.gdFileId === file.sourceGdFileId
                         ? await this.deps.drive.getFile(file.sourceGdFileId)
@@ -1398,6 +1438,7 @@ export default class SigningJobsController {
                     throw new Error(
                         `Plik „${name}” nie pojawił się w folderze ${source.genitive} po zapisie.`
                     );
+                onProgress?.({ stage: 'saved', index: i + 1, total: files.length, name });
             }
             await this.deps.runInTransaction(async (conn) => {
                 for (const item of uploaded) {

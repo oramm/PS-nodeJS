@@ -1,3 +1,10 @@
+## 2026-12-04 - ENVI Podpis 1.4.7
+
+- Program pokazuje numer i nazwę pliku na etapach przygotowania, weryfikacji podpisów, sprawdzania folderów i zapisu kopii. Przed PIN-em użytkownik potwierdza podpis przygotowanych plików, jeśli część została pominięta. PS pokazuje pominięte pozycje i liczy podpisane kopie.
+- Instalator `assets/signing/EnviPodpis.exe` ma wersję 1.4.7.0 i SHA-256 `F082F5DA0FC0EE3E019C7848537D7CCB578AD1A798D806A706E411ADEAE9922E`. Klient 1.4.6 nadal korzysta z odpowiedzi JSON. Wydanie używa dotychczasowej konfiguracji Heroku, schematu bazy i minimalnej wersji klienta.
+- Odczyt rejestru na kylos potwierdził zgodność nazw i sum 112 migracji. Sprawdź kolejkę podpisów przed publikacją. Opublikuj zgodny wstecz interfejs przez GitHub Pages, potem backend przez Heroku z bramką `migrate verify`. Potwierdź obie rewizje na produkcji. Po publikacji można zaktualizować Windows przy zamkniętym programie. Do cofnięcia aktualizacji lokalnej służy opcja `/rollback` instalatora.
+
+
 ## 2026-12-04 - ENVI Podpis, podpis całej paczki w jednym zleceniu
 
 - Serwer przyjmuje wybrane pliki bez limitu liczby pozycji i potwierdza każdy podpis przed wysłaniem kopii na Dysk Google. Sprawdzone PDF-y przechowuje tymczasowo na dysku procesu i sprząta po zakończeniu.
