@@ -162,6 +162,22 @@ describe('editLetter — błąd kroku Dysku', () => {
         ).rejects.toBe(BLAD_DYSKU);
     });
 
+    it('zmiana statusu i odpowiedzi IK nie rusza Dysku ani licznika plików', async () => {
+        const gdElements = jest.fn().mockResolvedValue(undefined);
+
+        await LettersController.editLetter(
+            makeLetter(gdElements),
+            [],
+            userData,
+            ['status', 'responseIKNumber'],
+            auth
+        );
+
+        expect(gdElements).not.toHaveBeenCalled();
+        const zapisanePola = editInDb.mock.calls.map((call) => call[3]);
+        expect(zapisanePola).toEqual([['status', 'responseIKNumber']]);
+    });
+
     it('przy udanym kroku Dysku uzgadnia skróty i nie rzuca', async () => {
         const gdElements = jest.fn().mockResolvedValue(undefined);
 

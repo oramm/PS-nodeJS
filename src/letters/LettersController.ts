@@ -1051,6 +1051,12 @@ export default class LettersController extends BaseController<
             'name',
             'editorId',
             '_cases',
+            // Pola obsługi odpowiedzi: nie trafiają do dokumentu ani nazwy folderu.
+            // Poza tą listą edycja szła ścieżką Dysku i utrwalała letterFilesCount
+            // z payloadu (brak pola = 0) — pismo 6795, 2026-12-04.
+            'responseIKNumber',
+            'relatedLetterNumber',
+            'responseDueDate',
         ];
         const isOnlyDbFields =
             fieldsToUpdate &&
