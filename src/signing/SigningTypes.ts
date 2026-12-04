@@ -24,6 +24,7 @@ export type SignaturePlacement =
     | { page: number; rect: PdfRect };
 
 export interface PrepareOptions {
+    requireValidPriorSignatures?: boolean;
     /** Signing date shown in the appearance and written as /M. Injectable for determinism. */
     now?: Date;
     /** IANA zone used to print the date in the appearance. */

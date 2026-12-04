@@ -11,7 +11,8 @@ import {
     SignaturePlaceSearch,
 } from '../ContractorSignaturePlace';
 import { renderPdfPage } from '../PdfPageRenderer';
-import { finalize, prepare, validate } from '../PdfSigning';
+import { createVerifiedPdfCopy, inspectProtectedPdf, validatePdfStructure } from '../ProtectedPdf';
+import { finalize, isEncryptedPdf, prepare, validate } from '../PdfSigning';
 import { SigningError } from '../SigningError';
 import { SignaturePlacement } from '../SigningTypes';
 import { verifySigningCertificate } from './CertificateVerifier';
@@ -178,6 +179,7 @@ export interface JobStatusResult {
         checkCode: string | null;
         previewAvailable: boolean;
         skipped: boolean;
+        skipReason?: string;
         signedGdFileId: string | null;
         signedName: string | null;
         signedUrl: string | null;
@@ -196,6 +198,18 @@ export interface SigningProgress {
     index: number;
     total: number;
     name: string;
+}
+
+interface ProtectedPdfCandidate {
+    index: number;
+    name: string;
+    sha256: string;
+}
+
+interface ProgramPreparation {
+    files: ProgramPreparedFile[];
+    skippedFiles?: Array<{ index: number; name: string; reason: string }>;
+    copyCandidates?: ProtectedPdfCandidate[];
 }
 
 export interface ProgramPreparedFile {
@@ -982,8 +996,9 @@ export default class SigningJobsController {
                 previewAvailable:
                     f.checkCode !== null &&
                     (job.status === 'prepared' || job.status === 'finalizing'),
-                skipped: f.checkCode === null &&
-                    (job.status === 'prepared' || job.status === 'finalizing' || job.status === 'done'),
+                skipped: !!f.skipReason || (f.checkCode === null &&
+                    (job.status === 'prepared' || job.status === 'finalizing' || job.status === 'done')),
+                ...(f.skipReason ? { skipReason: f.skipReason } : {}),
                 signedGdFileId: f.signedGdFileId,
                 signedName: f.signedName,
                 signedUrl: f.signedGdFileId ? driveUrl(f.signedGdFileId) : null,
@@ -1109,6 +1124,34 @@ export default class SigningJobsController {
         if (won) await this.deps.repository.clearSensitive(job.id);
     }
 
+    private async findProtectedPdfCandidates(
+        job: JobRecord,
+        onProgress?: (progress: SigningProgress) => void
+    ): Promise<ProgramPreparation> {
+        const source = await this.resolveSourceForJob(job);
+        const files = await this.deps.repository.listFiles(job.id, false);
+        const copyCandidates: ProtectedPdfCandidate[] = [];
+        for (const file of files) {
+            onProgress?.({ stage: 'preparing', index: file.fileIndex + 1, total: files.length, name: file.displayName });
+            try {
+                const meta = await this.sourcePdfFile(file, source);
+                if (meta.mimeType !== MIME_PDF) continue;
+                const bytes = await this.readPdf(meta, source, file.displayName);
+                if (await isEncryptedPdf(bytes) && await inspectProtectedPdf(bytes)) {
+                    copyCandidates.push({
+                        index: file.fileIndex,
+                        name: file.displayName,
+                        sha256: createHash('sha256').update(bytes).digest('hex'),
+                    });
+                }
+            } catch (error) {
+                if (!(error instanceof SigningError || error instanceof SigningJobError)) throw error;
+                // Właściwe przygotowanie poda przyczynę pominięcia dla aktualnych bajtów.
+            }
+        }
+        return { files: [], copyCandidates };
+    }
+
     /**
      * Krok 2 kontraktu: program przysyla certyfikat. Serwer (1) sprawdza go kryptograficznie,
      * (2) zajmuje zlecenie (created -> preparing, tylko jeden zwyciezca), (3) zamraza tresc:
@@ -1120,9 +1163,22 @@ export default class SigningJobsController {
         token: unknown,
         body: unknown,
         onProgress?: (progress: SigningProgress) => void
-    ): Promise<{ files: ProgramPreparedFile[]; skippedFiles?: Array<{ index: number; name: string; reason: string }> }> {
-        const allowPartial = typeof body === 'object' && body !== null &&
-            'allowPartial' in body && body.allowPartial === true;
+    ): Promise<ProgramPreparation> {
+        const request = body as { allowPartial?: unknown; protectedPdf?: unknown; copyDecisions?: unknown } | null;
+        const extended = request?.protectedPdf === true;
+        const allowPartial = extended || request?.allowPartial === true;
+        const decisions = new Map<number, { sha256: string; accept: boolean }>();
+        if (extended && request.copyDecisions !== undefined) {
+            if (!Array.isArray(request.copyDecisions)) return fail('BAD_REQUEST', 'Nieczytelna zgoda na kopię PDF.', 400);
+            for (const item of request.copyDecisions) {
+                if (!item || !Number.isSafeInteger(item.index) || item.index < 0 ||
+                    typeof item.sha256 !== 'string' || item.sha256.length !== 64 || !/^[a-f0-9]{64}$/.test(item.sha256) ||
+                    typeof item.accept !== 'boolean' || decisions.has(item.index)) {
+                    return fail('BAD_REQUEST', 'Nieczytelna zgoda na kopię PDF.', 400);
+                }
+                decisions.set(item.index, { accept: item.accept, sha256: item.sha256 });
+            }
+        }
         const job = await this.loadJobByToken(token);
         this.assertState(job, 'created');
         const chain = SigningJobValidator.parseCertificateChain(body);
@@ -1131,6 +1187,10 @@ export default class SigningJobsController {
             now,
             allowlist: this.deps.allowlist,
         });
+
+        if (extended && request.copyDecisions === undefined) {
+            return this.findProtectedPdfCandidates(job, onProgress);
+        }
 
         // Czy to ten sam certyfikat co zapamietany dla osoby? Roznica = ostrzezenie, nie blokada.
         const known = await this.deps.repository.findPersonCertificate(job.createdByPersonId);
@@ -1186,19 +1246,69 @@ export default class SigningJobsController {
                 }
                 onProgress?.({ stage: 'preparing', index: file.fileIndex + 1, total: files.length, name: file.displayName });
                 let result;
+                let sourceSha256: string | null = null;
                 try {
                     const bytes = await this.fetchSourcePdf(file, source);
-                    result = await prepare(bytes, chain, this.placementFor(file, source), { now });
+                    const decision = decisions.get(file.fileIndex);
+                    if (decision && !decision.accept) {
+                        throw new SigningError('PDF_COPY_NOT_APPROVED', 'Brak zgody na przygotowanie osobnej kopii bez szyfrowania.');
+                    }
+                    if (decision && decision.sha256 !== createHash('sha256').update(bytes).digest('hex')) {
+                        throw new SigningError('PDF_COPY_NOT_APPROVED', 'Plik zmienił się po udzieleniu zgody na kopię bez szyfrowania.');
+                    }
+                    const placement = this.placementFor(file, source);
+                    const options = { now, requireValidPriorSignatures: extended };
+                    if (extended && await isEncryptedPdf(bytes)) {
+                        if (!await inspectProtectedPdf(bytes)) {
+                            throw new SigningError('PDF_PROTECTION_UNCERTAIN', 'Nie udało się potwierdzić zabezpieczeń PDF.');
+                        }
+                        if (!decision) {
+                            throw new SigningError('PDF_COPY_NOT_APPROVED', 'Brak zgody na przygotowanie osobnej kopii bez szyfrowania.');
+                        }
+                        sourceSha256 = decision.sha256;
+                        const copy = await createVerifiedPdfCopy(bytes);
+                        result = await prepare(copy, chain, placement, options);
+                    } else {
+                        if (extended) await validatePdfStructure(bytes);
+                        result = await prepare(bytes, chain, placement, options);
+                    }
                 } catch (error) {
                     const skippablePdfError = error instanceof SigningError && [
                         'INVALID_PDF', 'ENCRYPTED_PDF', 'PDF_LOCKED', 'ALREADY_SIGNED',
                         'PDF_INCREMENTAL_UNSUPPORTED', 'SIGNATURE_WIDGET_OVERLAP', 'INVALID_PLACEMENT',
-                        'PLACEMENT_BLOCKED',
+                        'PLACEMENT_BLOCKED', 'PDF_PASSWORD_REQUIRED', 'PDF_PROTECTION_UNCERTAIN',
+                        'PDF_COPY_MISMATCH', 'PDF_COPY_NOT_APPROVED',
                     ].includes(error.code);
                     const documentError = error instanceof SigningJobError
                         && error.code === 'PREPARE_FAILED' && error.status === 422;
                     if (allowPartial && (skippablePdfError || documentError)) {
-                        const reason = documentError ? error.message : describeSigningError(error) + '.';
+                        let reason = documentError ? error.message : describeSigningError(error) + '.';
+                        if (extended && error instanceof SigningError) {
+                            switch (error.code) {
+                                case 'ENCRYPTED_PDF':
+                                    reason = 'Nie udało się potwierdzić zabezpieczeń PDF.';
+                                    break;
+                                case 'PDF_PASSWORD_REQUIRED':
+                                case 'PDF_PROTECTION_UNCERTAIN':
+                                case 'PDF_COPY_MISMATCH':
+                                case 'PDF_COPY_NOT_APPROVED':
+                                case 'ALREADY_SIGNED':
+                                    reason = error.message;
+                                    break;
+                                case 'PDF_LOCKED':
+                                    reason = ['DocMDP', 'FieldMDP', 'Lock'].includes(error.message)
+                                        ? 'Wcześniejszy podpis blokuje zmiany (' + error.message + ').'
+                                        : error.message;
+                                    break;
+                                case 'PDF_INCREMENTAL_UNSUPPORTED':
+                                    reason = 'Nie udało się potwierdzić, że PDF dopuszcza kolejny podpis bez naruszenia wcześniejszych podpisów.';
+                                    break;
+                                case 'INVALID_PDF':
+                                    reason = 'Plik PDF jest uszkodzony lub nie można go poprawnie odczytać.';
+                                    break;
+                            }
+                        }
+                        if (extended) await this.deps.repository.saveFileSkipped(file.id, reason);
                         skippedFiles.push({ index: file.fileIndex, name: file.displayName, reason });
                         continue;
                     }
@@ -1214,6 +1324,7 @@ export default class SigningJobsController {
                     signedAttrsDer: result.signedAttrsDer,
                     checkCode: result.checkCode,
                     pages: result.pages,
+                    sourceSha256,
                 });
                 prepared.push({
                     index: file.fileIndex,
@@ -1222,6 +1333,10 @@ export default class SigningJobsController {
                     checkCode: result.checkCode,
                     hashToSign: result.hashToSign.toString('hex'),
                 });
+            }
+            if (extended && prepared.length === 0) {
+                await this.failJob(job, ['preparing'], 'Wszystkie wybrane pliki zostały pominięte.');
+                return { files: prepared, skippedFiles };
             }
             if (prepared.length === 0)
                 return fail(
@@ -1285,6 +1400,13 @@ export default class SigningJobsController {
         file: Pick<JobFileRecord, 'sourceKind' | 'sourceGdFileId' | 'displayName'>,
         source: SigningSource
     ): Promise<Buffer> {
+        return this.readPdf(await this.sourcePdfFile(file, source), source, file.displayName);
+    }
+
+    private async sourcePdfFile(
+        file: Pick<JobFileRecord, 'sourceKind' | 'sourceGdFileId' | 'displayName'>,
+        source: SigningSource
+    ): Promise<DriveFileInfo> {
         if (file.sourceKind === 'LETTER_DOC') {
             if (file.sourceGdFileId !== source.mainDoc?.gdFileId)
                 return fail(
@@ -1295,12 +1417,12 @@ export default class SigningJobsController {
             const meta = await this.deps.drive.getFile(file.sourceGdFileId);
             if (!meta || meta.trashed)
                 return fail('PREPARE_FAILED', 'Dokument ' + source.genitive + ' nie istnieje już na Dysku Google.', 409);
-            return this.readPdf(meta, source, file.displayName);
+            return meta;
         }
         const origin = await this.getSourceFile(source, file.sourceGdFileId);
         if (!origin)
             return fail('PREPARE_FAILED', 'Pliku „' + file.displayName + '” nie ma już w folderze ' + source.genitive + '.', 409);
-        return this.readPdf(origin.meta, source, file.displayName);
+        return origin.meta;
     }
 
     private async readPdf(meta: DriveFileInfo, source: SigningSource, name: string): Promise<Buffer> {
@@ -1486,6 +1608,7 @@ export default class SigningJobsController {
                                     ? source.signatureTypes.mainDoc
                                     : source.signatureTypes.file,
                             sourceGdFileId: item.file.sourceGdFileId,
+                            ...(item.file.sourceSha256 ? { sourceSha256: item.file.sourceSha256 } : {}),
                             signedGdFileId: item.id,
                             signedName: item.name,
                             letterId: job.letterId,
@@ -1588,7 +1711,8 @@ export default class SigningJobsController {
                 }
                 const toMove = candidates.filter((file) => sourceIds.has(file.id) ||
                     twins.has(file.mimeType + ':' + documentBaseName(file.name)));
-                if (toMove.length > 0) names = toMove.map((file) => file.name);
+                if (toMove.length === 0) continue;
+                names = toMove.map((file) => file.name);
                 const archiveId = folders[0]?.id ?? await drive.createFolder(folderId, BEFORE_SIGNING_FOLDER_NAME);
                 const failed: string[] = [];
                 for (const file of toMove) {

@@ -67,6 +67,8 @@ export interface JobFileRecord {
     withGraphic: boolean;
     /** Miejsce grafiki wskazane przy zakladaniu zlecenia; null = wyznacza je serwer. */
     graphicPlacement: GraphicPlacement | null;
+    sourceSha256: string | null;
+    skipReason: string | null;
     preparedPdf: Buffer | null;
     signedAttrsDer: Buffer | null;
     checkCode: string | null;
@@ -110,6 +112,7 @@ export interface JobUpdate {
 }
 
 export interface NewSignature {
+    sourceSha256?: string | null;
     sourceType: SignatureSourceType;
     sourceGdFileId: string | null;
     signedGdFileId: string;
@@ -246,6 +249,8 @@ export default class SigningJobRepository {
                               height: Number(row.GraphicHeight),
                           },
                       },
+            sourceSha256: row.SourceSha256 ?? null,
+            skipReason: row.SkipReason ?? null,
             preparedPdf: row.PreparedPdf ?? null,
             signedAttrsDer: row.SignedAttrsDer ?? null,
             checkCode: row.CheckCode ?? null,
@@ -410,7 +415,7 @@ export default class SigningJobRepository {
             ? '*'
             : `Id, JobId, FileIndex, SourceKind, SourceGdFileId, DisplayName, WithGraphic,
                GraphicPage, GraphicX, GraphicY, GraphicWidth, GraphicHeight,
-               CheckCode, Pages, SignedGdFileId, SignedName`;
+               CheckCode, Pages, SignedGdFileId, SignedName, SourceSha256, SkipReason`;
         const rows = (await ToolsDb.getQueryCallbackAsync(
             `SELECT ${columns} FROM SigningJobFiles WHERE JobId = ? ORDER BY FileIndex`,
             conn,
@@ -471,16 +476,21 @@ export default class SigningJobRepository {
             signedAttrsDer: Buffer;
             checkCode: string;
             pages: number;
+            sourceSha256?: string | null;
         },
         conn?: mysql.PoolConnection
     ): Promise<void> {
         await ToolsDb.executeSQL(
             `UPDATE SigningJobFiles
-             SET PreparedPdf = ?, SignedAttrsDer = ?, CheckCode = ?, Pages = ?
+             SET PreparedPdf = ?, SignedAttrsDer = ?, CheckCode = ?, Pages = ?, SourceSha256 = ?
              WHERE Id = ?`,
-            [data.preparedPdf, data.signedAttrsDer, data.checkCode, data.pages, fileId],
+            [data.preparedPdf, data.signedAttrsDer, data.checkCode, data.pages, data.sourceSha256 ?? null, fileId],
             conn
         );
+    }
+
+    async saveFileSkipped(fileId: number, reason: string): Promise<void> {
+        await ToolsDb.executeSQL('UPDATE SigningJobFiles SET SkipReason = ? WHERE Id = ?', [reason, fileId]);
     }
 
     async saveFileSigned(
@@ -550,8 +560,8 @@ export default class SigningJobRepository {
         const result = await ToolsDb.executeSQL(
             `INSERT INTO DocumentSignatures
                 (SourceType, SourceGdFileId, SignedGdFileId, SignedName, LetterId, OfferId, ContractId, Method,
-                 CertSubjectCn, CertSerial, CertIssuer, SignerPersonId, JobId, SignedAt)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                 CertSubjectCn, CertSerial, CertIssuer, SignerPersonId, JobId, SignedAt, SourceSha256)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
                 signature.sourceType,
                 signature.sourceGdFileId,
@@ -567,6 +577,7 @@ export default class SigningJobRepository {
                 signature.signerPersonId,
                 signature.jobId,
                 signature.signedAt,
+                signature.sourceSha256 ?? null,
             ],
             conn
         );

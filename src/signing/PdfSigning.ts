@@ -226,31 +226,35 @@ function incrementalUnsupported(error: any): SigningError {
 }
 
 /** Object streams can hide signature hints from the raw-byte scan. */
-function hasSignatureHint(doc: PDFDocument): boolean {
+function signatureObjects(doc: PDFDocument): { hinted: boolean; count: number } {
     const name = PDFName.of;
     const form = doc.catalog.lookupMaybe(name('AcroForm'), PDFDict);
-    if ((form?.lookupMaybe(name('SigFlags'), PDFNumber)?.asNumber() || 0) & 1) return true;
+    const flags = form?.lookupMaybe(name('SigFlags'), PDFNumber)?.asNumber() || 0;
     const seen = new Set<PDFObject>();
-    const inspect = (object: PDFObject): boolean => {
-        if (seen.has(object)) return false;
+    let count = 0;
+    let hinted = (flags & 1) !== 0;
+    const inspect = (object: PDFObject): void => {
+        if (seen.has(object)) return;
         seen.add(object);
         if (object instanceof PDFDict) {
+            const type = object.lookup(name('Type'));
+            if (type === name('Sig') || type === name('DocTimeStamp') || object.has(name('ByteRange'))) count++;
             const value = object.lookup(name('V'));
             if (value instanceof PDFDict &&
-                (value.lookup(name('Type')) === name('Sig') || value.has(name('ByteRange')))) return true;
-            return object.values().some(inspect);
-        }
-        return object instanceof PDFArray && object.asArray().some(inspect);
+                (value.lookup(name('Type')) === name('Sig') || value.has(name('ByteRange')))) hinted = true;
+            object.values().forEach(inspect);
+        } else if (object instanceof PDFArray) object.asArray().forEach(inspect);
     };
-    return doc.context.enumerateIndirectObjects().some(([, object]) => inspect(object));
+    doc.context.enumerateIndirectObjects().forEach(([, object]) => inspect(object));
+    return { hinted, count };
 }
 
 /** Inspect permissions and names without getForm(), which can remove XFA. */
 function inspectSignedForm(doc: PDFDocument): string {
     const name = PDFName.of;
-    const locked = () => { throw new SigningError('PDF_LOCKED', 'The PDF locks changes through DocMDP, FieldMDP or a signed field Lock.'); };
+    const locked = (restriction: string) => { throw new SigningError('PDF_LOCKED', restriction); };
     const perms = doc.catalog.lookupMaybe(name('Perms'), PDFDict);
-    if (perms?.has(name('DocMDP'))) locked();
+    if (perms?.has(name('DocMDP'))) locked('DocMDP');
     // Direct dictionaries (including transform dictionaries) can be nested in indirect ones.
     const seen = new Set<PDFObject>();
     const inspect = (object: PDFObject | undefined): void => {
@@ -258,8 +262,9 @@ function inspectSignedForm(doc: PDFDocument): string {
         seen.add(object);
         if (object instanceof PDFDict) {
             const method = object.lookup(name('TransformMethod'));
-            if (method === name('DocMDP') || method === name('FieldMDP')) locked();
-            if (object.has(name('Lock')) && object.lookup(name('V')) instanceof PDFDict) locked();
+            if (method === name('DocMDP')) locked('DocMDP');
+            if (method === name('FieldMDP')) locked('FieldMDP');
+            if (object.has(name('Lock')) && object.lookup(name('V')) instanceof PDFDict) locked('Lock');
             object.values().forEach(inspect);
         } else if (object instanceof PDFArray) object.asArray().forEach(inspect);
     };
@@ -281,7 +286,7 @@ function inspectSignedForm(doc: PDFDocument): string {
             const kids = field.lookupMaybe(name('Kids'), PDFArray);
             const hasSignature = field.has(name('V')) ? field.lookup(name('V')) instanceof PDFDict : inheritedSigned;
             const signedKids = kids ? fields(kids, full, hasSignature) : false;
-            if (field.has(name('Lock')) && (hasSignature || signedKids)) locked();
+            if (field.has(name('Lock')) && (hasSignature || signedKids)) locked('Lock');
             signed = signed || hasSignature || signedKids;
         }
         return signed;
@@ -424,6 +429,15 @@ async function checkIncrement(pdf: Buffer, pages: number, fieldName: string, wid
     }
 }
 
+export async function isEncryptedPdf(bytes: Buffer): Promise<boolean> {
+    try {
+        await PDFDocument.load(bytes, { updateMetadata: false, throwOnInvalidObject: true });
+        return false;
+    } catch (error) {
+        return error instanceof EncryptedPDFError || (error instanceof Error && error.message === ENCRYPTED_PDF_MESSAGE);
+    }
+}
+
 /**
  * Stateless step 1 of 2: turns a PDF into a PDF with a reserved signature, plus the hash that
  * the smart card must sign.
@@ -444,11 +458,11 @@ export async function prepare(
     const timeZone = options.timeZone || DEFAULT_TIME_ZONE;
 
     let incremental = pdfBytes.includes('/ByteRange');
-    let trailer = incremental ? readLastTrailer(pdfBytes) : undefined;
+    let trailer = incremental && !options.requireValidPriorSignatures ? readLastTrailer(pdfBytes) : undefined;
 
     let pdfDoc: PDFDocument;
     try {
-        pdfDoc = await PDFDocument.load(pdfBytes, { updateMetadata: false, ...(incremental ? { throwOnInvalidObject: true } : {}) });
+        pdfDoc = await PDFDocument.load(pdfBytes, { updateMetadata: false, ...(incremental || options.requireValidPriorSignatures ? { throwOnInvalidObject: true } : {}) });
     } catch (e: any) {
         // pdf-lib's CommonJS build can lose the subclass prototype on native Error.
         if (e instanceof EncryptedPDFError || (e instanceof Error && e.message === ENCRYPTED_PDF_MESSAGE)) {
@@ -459,12 +473,21 @@ export async function prepare(
             'The PDF could not be read: ' + (e && e.message),
         );
     }
-    try { incremental = incremental || hasSignatureHint(pdfDoc); }
+    let priorCount = 0;
+    try {
+        if (!incremental || options.requireValidPriorSignatures) {
+            const { hinted, count } = signatureObjects(pdfDoc);
+            priorCount = count;
+            incremental = incremental || hinted || (options.requireValidPriorSignatures === true && count > 0);
+        }
+    }
     catch (e) { throw incrementalUnsupported(e); }
     if (incremental && !trailer) {
         trailer = readLastTrailer(pdfBytes);
-        try { pdfDoc = await PDFDocument.load(pdfBytes, { updateMetadata: false, throwOnInvalidObject: true }); }
-        catch (e) { throw incrementalUnsupported(e); }
+        if (!options.requireValidPriorSignatures) {
+            try { pdfDoc = await PDFDocument.load(pdfBytes, { updateMetadata: false, throwOnInvalidObject: true }); }
+            catch (e) { throw incrementalUnsupported(e); }
+        }
     }
     const pages = pdfDoc.getPageCount();
     if (pages === 0) throw new SigningError('INVALID_PDF', 'The PDF has no pages.');
@@ -477,17 +500,30 @@ export async function prepare(
     let fieldName = SIGNATURE_FIELD_NAME;
     let boundary = 0;
     const touched = new Set<PDFRef>();
-    if (trailer) {
+    if (trailer || options.requireValidPriorSignatures) {
         try {
             fieldName = inspectSignedForm(pdfDoc);
-            const root = trailer.dict.get(PDFName.of('Root'));
-            if (context.lookup(root, PDFDict) !== pdfDoc.catalog) throw new Error('Invalid trailer Root.');
-            const info = trailer.dict.get(PDFName.of('Info'));
-            if (info) context.lookup(info, PDFDict);
-            boundary = Math.max(context.largestObjectNumber, trailer.size - 1);
-            context.largestObjectNumber = boundary;
-            checkWidgetOverlap(pdfDoc, resolved);
-        } catch (e) { throw incrementalUnsupported(e); }
+            if (trailer && options.requireValidPriorSignatures) {
+                const earlier = validate(pdfBytes);
+                if (!earlier.valid || earlier.signatures.length !== priorCount) {
+                    throw new SigningError('ALREADY_SIGNED', 'Nie udało się potwierdzić ważności wcześniejszych podpisów PDF.');
+                }
+            }
+            if (trailer) {
+                const root = trailer.dict.get(PDFName.of('Root'));
+                if (context.lookup(root, PDFDict) !== pdfDoc.catalog) throw new Error('Invalid trailer Root.');
+                const info = trailer.dict.get(PDFName.of('Info'));
+                if (info) context.lookup(info, PDFDict);
+                boundary = Math.max(context.largestObjectNumber, trailer.size - 1);
+                context.largestObjectNumber = boundary;
+                checkWidgetOverlap(pdfDoc, resolved);
+            }
+        } catch (e) {
+            if (!trailer && !(e instanceof SigningError)) {
+                throw new SigningError('PDF_PROTECTION_UNCERTAIN', 'Nie udało się potwierdzić uprawnień lub wcześniejszych podpisów PDF.');
+            }
+            throw incrementalUnsupported(e);
+        }
     }
     let appearanceRef: PDFRef | undefined;
     if (rect && page) {

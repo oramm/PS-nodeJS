@@ -408,6 +408,8 @@ export class FakeRepository {
             displayName: file.displayName,
             withGraphic: file.withGraphic,
             graphicPlacement: file.graphicPlacement,
+            sourceSha256: null,
+            skipReason: null,
             preparedPdf: null,
             signedAttrsDer: null,
             checkCode: null,
@@ -462,6 +464,13 @@ export class FakeRepository {
         for (const files of this.filesByJob.values()) {
             const f = files.find((x) => x.id === fileId);
             if (f) Object.assign(f, data);
+        }
+    }
+
+    async saveFileSkipped(fileId: number, reason: string) {
+        for (const files of this.filesByJob.values()) {
+            const f = files.find((x) => x.id === fileId);
+            if (f) f.skipReason = reason;
         }
     }
 

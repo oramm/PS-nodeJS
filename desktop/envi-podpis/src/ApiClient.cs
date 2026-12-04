@@ -49,6 +49,31 @@ namespace EnviPodpis
         public string Reason;
     }
 
+    internal sealed class CopyCandidate
+    {
+        public int Index;
+        public string Name;
+        public string Sha256;
+        public bool Accept;
+    }
+
+    internal sealed class SignatureSubmission
+    {
+        public string Status;
+        public readonly List<string> Warnings = new List<string>();
+
+        public static SignatureSubmission FromResponse(object response)
+        {
+            SignatureSubmission result = new SignatureSubmission { Status = Json.GetString(response, "status") };
+            foreach (object warning in Json.GetList(response, "warnings"))
+            {
+                string message = warning as string;
+                if (!String.IsNullOrWhiteSpace(message)) result.Warnings.Add(message);
+            }
+            return result;
+        }
+    }
+
     internal sealed class SigningProgress
     {
         public string Stage;
@@ -62,10 +87,24 @@ namespace EnviPodpis
         public readonly List<PreparedFile> Files = new List<PreparedFile>();
         public readonly List<SkippedFile> SkippedFiles = new List<SkippedFile>();
 
+        public List<CopyCandidate> CopyCandidates;
+        public bool CanSign { get { return Files.Count > 0; } }
+
+        public bool CandidatesMatch(JobInfo job)
+        {
+            if (CopyCandidates == null || Files.Count != 0 || SkippedFiles.Count != 0) return false;
+            HashSet<int> indices = new HashSet<int>();
+            foreach (CopyCandidate file in CopyCandidates)
+                if (!MatchIndex(job, file.Index, file.Name, indices) || file.Sha256 == null ||
+                    !System.Text.RegularExpressions.Regex.IsMatch(file.Sha256, "^[a-f0-9]{64}\\z")) return false;
+            return true;
+        }
+
         public bool Matches(JobInfo job)
         {
-            if (Files.Count == 0 || Files.Count + SkippedFiles.Count != job.FileNames.Count) return false;
-            if (SkippedFiles.Count == 0) return true;
+            if (CopyCandidates != null || job.FileNames.Count == 0 ||
+                Files.Count + SkippedFiles.Count != job.FileNames.Count) return false;
+            if (SkippedFiles.Count == 0 && Files.TrueForAll(file => file.Index == -1)) return true;
             HashSet<int> indices = new HashSet<int>();
             int previousIndex = -1;
             foreach (PreparedFile file in Files)
@@ -74,7 +113,7 @@ namespace EnviPodpis
                 previousIndex = file.Index;
             }
             foreach (SkippedFile file in SkippedFiles)
-                if (!MatchIndex(job, file.Index, file.Name, indices)) return false;
+                if (!MatchIndex(job, file.Index, file.Name, indices) || String.IsNullOrWhiteSpace(file.Reason)) return false;
             return true;
         }
 
@@ -151,13 +190,27 @@ namespace EnviPodpis
             return job;
         }
 
-        public PreparationResult SubmitCertificate(string token, List<string> chainBase64, Action<SigningProgress> progress = null)
+        public PreparationResult SubmitCertificate(string token, List<string> chainBase64,
+            Action<SigningProgress> progress = null, List<CopyCandidate> copyDecisions = null)
         {
             Dictionary<string, object> body = new Dictionary<string, object>();
             body["chain"] = chainBase64;
             body["allowPartial"] = true;
+            body["protectedPdf"] = true;
+            if (copyDecisions != null)
+            {
+                List<object> approvals = new List<object>();
+                foreach (CopyCandidate file in copyDecisions)
+                    approvals.Add(new Dictionary<string, object> { { "index", file.Index }, { "sha256", file.Sha256 }, { "accept", file.Accept } });
+                body["copyDecisions"] = approvals;
+            }
             // Serwer przygotowuje tu PDF-y (eksport, grafika), wiec dajemy mu sporo czasu.
             object r = Send("POST", "/signing/jobs/" + token + "/certificate", body, 120000, progress);
+            return ParsePreparation(r);
+        }
+
+        internal static PreparationResult ParsePreparation(object r)
+        {
             string error = Json.GetString(r, "errorMessage");
             if (!String.IsNullOrEmpty(error))
                 throw new ApiException(error) { Status = 422, ServerMessage = error };
@@ -186,10 +239,25 @@ namespace EnviPodpis
                     Reason = Json.GetString(f, "reason"),
                 });
             }
+            IDictionary<string, object> response = Json.AsObject(r);
+            if (response != null && response.ContainsKey("copyCandidates"))
+            {
+                if (!(response["copyCandidates"] is object[])) throw new ApiException("PS zwrócił nieczytelną listę kopii PDF.");
+                result.CopyCandidates = new List<CopyCandidate>();
+                foreach (object f in Json.GetList(r, "copyCandidates"))
+                {
+                    result.CopyCandidates.Add(new CopyCandidate
+                    {
+                        Index = Json.GetInt(f, "index", -1),
+                        Name = Json.GetString(f, "name"),
+                        Sha256 = Json.GetString(f, "sha256"),
+                    });
+                }
+            }
             return result;
         }
 
-        public string SubmitSignatures(string token, List<byte[]> signatures, Action<SigningProgress> progress = null)
+        public SignatureSubmission SubmitSignatures(string token, List<byte[]> signatures, Action<SigningProgress> progress = null)
         {
             List<object> items = new List<object>();
             for (int i = 0; i < signatures.Count; i++)
@@ -206,8 +274,8 @@ namespace EnviPodpis
             try
             {
                 object r = Send("POST", jobPath + "/signatures", body, 180000, progress);
-                string status = Json.GetString(r, "status");
-                if (IsFinalSignatureStatus(status)) return status;
+                SignatureSubmission submission = SignatureSubmission.FromResponse(r);
+                if (IsFinalSignatureStatus(submission.Status)) return submission;
             }
             catch (ApiException ex)
             {
@@ -225,9 +293,9 @@ namespace EnviPodpis
                 try
                 {
                     object r = Send("GET", jobPath, null, Math.Min(8000, remaining));
-                    string status = Json.GetString(r, "status");
-                    if (IsFinalSignatureStatus(status)) return status;
-                    if (status != "prepared" && status != "finalizing") break;
+                    SignatureSubmission submission = SignatureSubmission.FromResponse(r);
+                    if (IsFinalSignatureStatus(submission.Status)) return submission;
+                    if (submission.Status != "prepared" && submission.Status != "finalizing") break;
                 }
                 catch (ApiException ex)
                 {

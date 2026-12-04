@@ -466,6 +466,18 @@ describe('porządkowanie folderów po podpisaniu oferty', () => {
         expect(kit.drive.files.get(otherFolderDocx)?.parents).toEqual([OFFER_FILE_IDS.mgFolder]);
     });
 
+    it('nie tworzy podfolderu, gdy podpisano wyłącznie Dokument Google', async () => {
+        const googleDoc = 'GOOGLE_DOC_ONLY_0001';
+        addOfferFile(googleDoc, 'Dokument Google', MIME.doc);
+        kit.drive.files.get(googleDoc)!.bytes = await makePlainPdf('Treść dokumentu');
+        const job = await prepareOfferJob(plain(googleDoc));
+
+        await expect(kit.controller.submitSignatures(job.token, cardSignatures(job.prepared)))
+            .resolves.toEqual({ status: 'done' });
+        expect(kit.drive.writes.map((write) => write.op)).toEqual(['upload']);
+        expect(kit.drive.files.get(googleDoc)?.parents).toEqual([OFFER_FILES_FOLDER_ID_001]);
+    });
+
     it('używa istniejącego podfolderu i porządkuje osobno folder z podpisanym DOCX', async () => {
         addOfferFile(ARCHIVE, '  pRZED pODPISEM ', MIME.folder);
         const docx = kit.drive.files.get(OFFER_FILE_IDS.wykaz)!;

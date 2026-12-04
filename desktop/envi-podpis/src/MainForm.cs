@@ -15,6 +15,7 @@ namespace EnviPodpis
         Loading,
         Files,
         Preparing,
+        Skipped,
         Pin,
         Signing,
         Sending,
@@ -28,6 +29,7 @@ namespace EnviPodpis
         private readonly Label lblTitle = new Label();
         private readonly Label lblBody = new Label();
         private readonly ListView lvFiles = new ListView();
+        private readonly TextBox txtDetails = new TextBox();
         private readonly Label lblCertCaption = new Label();
         private readonly ComboBox cmbCert = new ComboBox();
         private readonly Label lblPinCaption = new Label();
@@ -127,7 +129,14 @@ namespace EnviPodpis
             lblNote.AutoSize = true;
             lblNote.ForeColor = Color.FromArgb(70, 70, 70);
 
-            content.Controls.Add(lvFiles, 0, 0);
+            Panel fileDetails = new Panel { Dock = DockStyle.Fill, Margin = lvFiles.Margin };
+            txtDetails.Dock = DockStyle.Fill;
+            txtDetails.Multiline = true;
+            txtDetails.ReadOnly = true;
+            txtDetails.ScrollBars = ScrollBars.Vertical;
+            fileDetails.Controls.Add(lvFiles);
+            fileDetails.Controls.Add(txtDetails);
+            content.Controls.Add(fileDetails, 0, 0);
             content.Controls.Add(lblCertCaption, 0, 1);
             content.Controls.Add(cmbCert, 0, 2);
             content.Controls.Add(lblPinCaption, 0, 3);
@@ -209,6 +218,7 @@ namespace EnviPodpis
             lblTitle.Text = title;
             lblBody.Text = body;
             lvFiles.Visible = false;
+            txtDetails.Visible = false;
             lblCertCaption.Visible = false;
             cmbCert.Visible = false;
             lblPinCaption.Visible = false;
@@ -389,13 +399,49 @@ namespace EnviPodpis
             catch (InvalidOperationException) { }
         }
 
-        public void ShowDone()
+        internal void ShowSkipped(PreparationResult result)
+        {
+            string body = result.CanSign
+                ? "Gotowe pliki: " + result.Files.Count + ". Pominięte pliki: " + result.SkippedFiles.Count +
+                    ". Czy podpisać przygotowane pliki?"
+                : "Pominięte pliki: " + result.SkippedFiles.Count + ". Żaden plik nie zostanie podpisany ani zapisany.";
+            Reset(Step.Skipped, "Pominięte dokumenty", body);
+            ShowDetails(result.SkippedFiles.Select(file => file.Name + " — " + file.Reason), "Pominięte pliki i przyczyny");
+            if (result.CanSign)
+            {
+                SetButtons("Przejdź do podpisu", delegate { ContinueToPin(result); }, "Anuluj", OnCancelClicked);
+                AcceptButton = btnSecondary;
+                btnSecondary.Select();
+            }
+            else
+            {
+                jobFinished = true;
+                SetButtons("Zamknij", delegate { Close(); }, null, null);
+            }
+        }
+
+        private void ShowDetails(IEnumerable<string> lines, string label)
+        {
+            txtDetails.Text = String.Join("\r\n\r\n", lines);
+            txtDetails.AccessibleName = label;
+            txtDetails.SelectionStart = 0;
+            txtDetails.Visible = true;
+            txtDetails.BringToFront();
+        }
+
+        public void ShowDone(List<string> warnings = null)
         {
             Reset(Step.Done, "Gotowe — wróć do PS", "");
             jobFinished = true;
-            closeCountdown = 6;
             SetButtons("Zamknij", delegate { Close(); }, null, null);
             SetNote("Podpisane kopie są już na Dysku. W PS znajdziesz odnośniki do plików.");
+            if (warnings != null && warnings.Count > 0)
+            {
+                lblBody.Text = "Ostrzeżenia dotyczące porządku folderu";
+                ShowDetails(warnings, "Ostrzeżenia dotyczące porządku folderu");
+                return;
+            }
+            closeCountdown = 6;
             UpdateCloseText();
             closeTimer.Start();
         }
@@ -527,23 +573,46 @@ namespace EnviPodpis
             CertStore.SaveLastThumbprint(sel.Thumbprint);
             ShowPreparing();
 
-            PreparationResult preparation = null;
-            ErrorInfo err = null;
-            ApiClient client = api;
-            string tk = token;
-            await Task.Run(delegate
+            PreparationResult preparation;
+            try
             {
-                try
+                List<string> chain = await Task.Run(delegate { return CertStore.BuildChainBase64(sel.Cert); });
+                if (IsDisposed || cancelSent) return;
+                preparation = await Task.Run(delegate
                 {
-                    List<string> chain = CertStore.BuildChainBase64(sel.Cert);
-                    preparation = client.SubmitCertificate(tk, chain, p => PostPsProgress(p, Step.Preparing));
+                    return api.SubmitCertificate(token, chain, p => PostPsProgress(p, Step.Preparing));
+                });
+                if (IsDisposed || cancelSent) return;
+                if (preparation.CopyCandidates != null)
+                {
+                    if (!preparation.CandidatesMatch(job)) { Fail(Messages.WrongFileCount(), true); return; }
+                    foreach (CopyCandidate file in preparation.CopyCandidates)
+                    {
+                        string prompt = "Plik „" + file.Name + "” jest zaszyfrowany. Czy przygotować i podpisać osobną kopię bez szyfrowania? " +
+                            "Oryginał zachowa swoją zawartość. Wybór „Nie” pominie ten plik.";
+                        file.Accept = MessageBox.Show(this, prompt, "ENVI Podpis — zgoda na kopię PDF", MessageBoxButtons.YesNo,
+                            MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+                    }
+                    if (IsDisposed || cancelSent) return;
+                    List<CopyCandidate> decisions = preparation.CopyCandidates;
+                    preparation = await Task.Run(delegate
+                    {
+                        return api.SubmitCertificate(token, chain, p => PostPsProgress(p, Step.Preparing), decisions);
+                    });
                 }
-                catch (ApiException ex) { err = Messages.FromApi(ex); }
-                catch (Exception ex) { err = Messages.Unexpected(ex); }
-            });
+            }
+            catch (ApiException ex)
+            {
+                if (!IsDisposed && !cancelSent) Fail(Messages.FromApi(ex), true);
+                return;
+            }
+            catch (Exception ex)
+            {
+                if (!IsDisposed && !cancelSent) Fail(Messages.Unexpected(ex), true);
+                return;
+            }
             if (IsDisposed || cancelSent) return;
-            if (err != null) { Fail(err, true); return; }
-            if (preparation == null || !preparation.Matches(job)) { Fail(Messages.WrongFileCount(), true); return; }
+            if (!preparation.Matches(job)) { Fail(Messages.WrongFileCount(), true); return; }
             foreach (PreparedFile f in preparation.Files)
             {
                 if (!string.IsNullOrEmpty(f.ServerCheckCode) && ApiClient.NormalizeCode(f.ServerCheckCode) != ApiClient.NormalizeCode(f.CheckCode))
@@ -554,19 +623,15 @@ namespace EnviPodpis
             }
             if (preparation.SkippedFiles.Count > 0)
             {
-                string list = String.Join("\n", preparation.SkippedFiles.Take(6)
-                    .Select(file => "• " + file.Name + " — " + file.Reason));
-                string more = preparation.SkippedFiles.Count > 6 ? "\nPełna lista pominiętych plików jest w PS." : "";
-                string prompt = "Gotowe pliki: " + preparation.Files.Count +
-                    ". Pominięte pliki: " + preparation.SkippedFiles.Count + ".\n\n" + list + more +
-                    "\n\nCzy chcesz przejść do podpisania przygotowanych plików?";
-                if (MessageBox.Show(this, prompt, "ENVI Podpis — część plików pominięto",
-                    MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
-                {
-                    OnCancelClicked();
-                    return;
-                }
+                ShowSkipped(preparation);
+                return;
             }
+            ContinueToPin(preparation);
+        }
+
+        private void ContinueToPin(PreparationResult preparation)
+        {
+            if (!preparation.CanSign) return;
             prepared = preparation.Files;
             ShowPin(prepared);
         }
@@ -607,19 +672,19 @@ namespace EnviPodpis
             if (other != null) { Fail(Messages.Unexpected(other), true); return; }
 
             ShowSending();
-            string status = null;
+            SignatureSubmission submission = null;
             ApiException sendErr = null;
             ApiClient client = api;
             string tk = token;
             await Task.Run(delegate
             {
-                try { status = client.SubmitSignatures(tk, signatures, p => PostPsProgress(p, Step.Sending)); }
+                try { submission = client.SubmitSignatures(tk, signatures, p => PostPsProgress(p, Step.Sending)); }
                 catch (ApiException ex) { sendErr = ex; }
             });
             if (IsDisposed) return;
             if (sendErr != null) { Fail(Messages.SendFailed(sendErr), false); return; }
 
-            if (status != "done")
+            if (submission.Status != "done")
             {
                 ErrorInfo e = new ErrorInfo();
                 e.Title = "PS nie zakończył zapisu podpisów";
@@ -628,7 +693,7 @@ namespace EnviPodpis
                 Fail(e, false);
                 return;
             }
-            ShowDone();
+            ShowDone(submission.Warnings);
         }
 
         private void OnCancelClicked()

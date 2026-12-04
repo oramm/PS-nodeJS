@@ -1,0 +1,202 @@
+import { PDFDict, PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
+import * as renderer from '../../PdfPageRenderer';
+import { finalize, prepare, validate } from '../../PdfSigning';
+import { runQpdf } from '../../ProtectedPdf';
+import {
+    b64, Kit, KitIdentity, LETTER_FOLDER_ID, LETTER_ID, makeIdentity, makeKit, makePlainPdf, MIME,
+    PERSON_ID, sha256Hex, softwareCardSign, tokenOf,
+} from './jobsTestKit';
+
+let identity: KitIdentity;
+let kit: Kit;
+let plain: Buffer;
+let aes: Buffer;
+let password: Buffer;
+let restricted: Buffer;
+let signed: Buffer;
+
+async function encrypt(bytes: Buffer, openPassword = '', permissions: string[] = []) {
+    const result = await runQpdf(bytes, ['--encrypt', openPassword, 'owner-secret', '256',
+        ...permissions, '--', '/output.pdf']);
+    expect(result.code).toBe(0);
+    return Buffer.from(result.pdf!);
+}
+
+beforeAll(async () => {
+    identity = await makeIdentity();
+    plain = await makePlainPdf('Potwierdzenie wadium');
+    [aes, password, restricted] = await Promise.all([
+        encrypt(plain), encrypt(plain, 'haslo-do-otwarcia'), encrypt(plain, '', ['--modify=none']),
+    ]);
+});
+
+beforeEach(async () => {
+    kit = await makeKit(identity.allowlist);
+});
+
+afterEach(() => jest.restoreAllMocks());
+
+const certBody = () => ({ chain: identity.chainDer.map(b64) });
+const capability = () => ({ ...certBody(), protectedPdf: true });
+
+async function start(...documents: Buffer[]) {
+    const files = documents.map((bytes, index) => {
+        const gdFileId = 'PROTECTED_TEST_FILE_' + index;
+        kit.drive.add({ id: gdFileId, name: 'Dokument ' + index + '.pdf', mimeType: MIME.pdf,
+            parents: [LETTER_FOLDER_ID] }, bytes);
+        return { kind: 'DRIVE_FILE', gdFileId, withGraphic: false };
+    });
+    const job = await kit.controller.createJob(PERSON_ID, { letterId: LETTER_ID, files });
+    return { ...job, token: tokenOf(job.protocolUrl), files };
+}
+
+async function previousSignature() {
+    if (!signed) {
+        const first = await prepare(plain, identity.chainDer, 'none', { now: kit.clock.now });
+        signed = finalize(first.preparedPdf, first.signedAttrsDer,
+            softwareCardSign(first.hashToSign, identity.privateKey), identity.chainDer);
+    }
+    return signed;
+}
+
+function cardSignatures(result: { files: Array<{ hashToSign: string }> }) {
+    return { signatures: result.files.map((file, index) => ({
+        index, signature: b64(softwareCardSign(Buffer.from(file.hashToSign, 'hex'), identity.privateKey)),
+    })) };
+}
+
+it.each([true, false])('wadium AES z pustym hasłem, zgoda = %s', async (approve) => {
+    const job = await start(aes);
+    const originalId = job.files[0].gdFileId;
+    const digest = sha256Hex(aes).toLowerCase();
+    const offer = await kit.controller.submitCertificate(job.token, capability());
+    expect(offer).toEqual({ files: [], copyCandidates: [{ index: 0, name: 'Dokument 0.pdf', sha256: digest }] });
+    expect(kit.drive.writes).toEqual([]);
+    const result = await kit.controller.submitCertificate(job.token, {
+        ...capability(), copyDecisions: offer.copyCandidates?.map((file) => ({ ...file, accept: approve })),
+    });
+    if (approve) {
+        expect(result.files).toHaveLength(1);
+        await expect(kit.controller.submitSignatures(job.token, cardSignatures(result))).resolves.toEqual({ status: 'done' });
+        expect(kit.drive.writes).toHaveLength(1);
+        const upload = kit.drive.files.get(kit.drive.writes[0].id)!.bytes!;
+        expect(validate(upload).valid).toBe(true);
+        expect((await PDFDocument.load(upload)).isEncrypted).toBe(false);
+        expect(kit.repo.signatures).toEqual([expect.objectContaining({ sourceGdFileId: originalId, sourceSha256: digest })]);
+    } else {
+        expect(result).toEqual({ files: [], skippedFiles: [{ index: 0, name: 'Dokument 0.pdf',
+            reason: 'Brak zgody na przygotowanie osobnej kopii bez szyfrowania.' }] });
+        expect(kit.drive.writes).toEqual([]);
+        expect(kit.repo.signatures).toEqual([]);
+    }
+    expect(sha256Hex(kit.drive.files.get(originalId)!.bytes!).toLowerCase()).toBe(digest);
+});
+
+it('odróżnia hasło, blokadę, podpis zaszyfrowanego PDF, uszkodzenie i niezgodną kopię', async () => {
+    const encryptedSigned = await encrypt(await previousSignature());
+    const job = await start(password, restricted, encryptedSigned, Buffer.from('not a PDF'), aes);
+    const offer = await kit.controller.submitCertificate(job.token, capability());
+    expect(offer.copyCandidates?.map((file) => file.index)).toEqual([4]);
+    const compare = jest.spyOn(renderer, 'comparePdfPages').mockResolvedValue(false);
+    const result = await kit.controller.submitCertificate(job.token, {
+        ...capability(), copyDecisions: offer.copyCandidates?.map((file) => ({ ...file, accept: true })),
+    });
+    expect(compare).toHaveBeenCalledTimes(1);
+    expect(result.files).toEqual([]);
+    expect(result.skippedFiles?.map((file) => file.reason)).toEqual([
+        'Do otwarcia tego pliku potrzebne jest hasło',
+        expect.stringMatching(/PDF blokuje:.*pól podpisu.*formularza/),
+        expect.stringMatching(/PDF zawiera wcześniejszy podpis/),
+        expect.stringMatching(/PDF jest uszkodzony/),
+        expect.stringMatching(/Kopia różni się od źródła/),
+    ]);
+    const state = await kit.controller.getJobStatus(job.jobId, PERSON_ID);
+    expect(state.status).toBe('failed');
+    expect(state.files.map((file) => [file.skipped, file.skipReason, file.signedGdFileId])).toEqual(
+        result.skippedFiles?.map((file) => [true, file.reason, null]));
+    await expect(kit.controller.submitSignatures(job.token, { signatures: [] })).rejects.toMatchObject({ status: 409 });
+    expect(kit.drive.writes).toEqual([]);
+    expect(kit.repo.signatures).toEqual([]);
+});
+
+it('pomija uszkodzony strumień strony także przy podpisie bez grafiki', async () => {
+    const doc = await PDFDocument.create();
+    const page = doc.addPage();
+    const stream = PDFDict.withContext(doc.context);
+    stream.set(PDFName.of('Filter'), PDFName.of('FlateDecode'));
+    page.node.set(PDFName.of('Contents'), doc.context.register(PDFRawStream.of(stream, Buffer.from('broken deflate'))));
+    const job = await start(Buffer.from(await doc.save()));
+    const result = await kit.controller.submitCertificate(job.token, { ...capability(), copyDecisions: [] });
+    expect(result.files).toEqual([]);
+    expect(result.skippedFiles?.[0].reason).toMatch(/PDF jest uszkodzony/);
+    expect(kit.drive.writes).toEqual([]);
+});
+
+it('wykrywa różnicę w liczbie, kolejności, tekście i obrazie stron', async () => {
+    async function document(pages: Array<[string, number]>) {
+        const doc = await PDFDocument.create();
+        for (const [label, x] of pages) {
+            const page = doc.addPage([180, 180]);
+            page.drawText(label, { x: 10, y: 120 });
+            page.drawRectangle({ x, y: 30, width: 30, height: 30 });
+        }
+        return Buffer.from(await doc.save());
+    }
+    const source = await document([['A', 10], ['B', 70]]);
+    const variants: Array<Array<[string, number]>> = [
+        [['A', 10]],
+        [['B', 70], ['A', 10]],
+        [['A', 10], ['C', 70]],
+        [['A', 10], ['B', 90]],
+    ];
+    expect(await renderer.comparePdfPages(source, await document([['A', 10], ['B', 70]]))).toBe(true);
+    for (const pages of variants) expect(await renderer.comparePdfPages(source, await document(pages))).toBe(false);
+});
+
+it('podpisuje przyrostowo tylko poprawną wcześniejszą rewizję i zachowuje ważność obu podpisów', async () => {
+    const original = await previousSignature();
+    const tampered = Buffer.from(original);
+    tampered[12] ^= 1;
+    const job = await start(original, tampered, await makePlainPdf('Trzeci dokument'));
+    const offer = await kit.controller.submitCertificate(job.token, capability());
+    expect(offer.copyCandidates).toEqual([]);
+    const result = await kit.controller.submitCertificate(job.token, { ...capability(), copyDecisions: [] });
+    expect(result.files.map((file) => file.index)).toEqual([0, 2]);
+    expect(result.skippedFiles).toEqual([{ index: 1, name: 'Dokument 1.pdf',
+        reason: 'Nie udało się potwierdzić ważności wcześniejszych podpisów PDF.' }]);
+    await kit.controller.submitSignatures(job.token, cardSignatures(result));
+    expect(kit.drive.writes.map((write) => write.name)).toEqual(['Dokument 0_pdp.pdf', 'Dokument 2_pdp.pdf']);
+    const first = kit.drive.files.get(kit.drive.writes[0].id)!.bytes!;
+    const last = kit.drive.files.get(kit.drive.writes[1].id)!.bytes!;
+    expect(first.subarray(0, original.length)).toEqual(original);
+    expect(validate(first).signatures.map((signature) => signature.valid)).toEqual([true, true]);
+    expect(validate(last).signatures.map((signature) => signature.valid)).toEqual([true]);
+    expect(kit.repo.signatures.map((signature) => signature.sourceGdFileId))
+        .toEqual([job.files[0].gdFileId, job.files[2].gdFileId]);
+    const state = await kit.controller.getJobStatus(job.jobId, PERSON_ID);
+    expect(state.files.filter((file) => file.signedGdFileId)).toHaveLength(2);
+});
+
+it.each([true, false])('nie przyjmuje zgody po zmianie bajtów, nowe źródło zaszyfrowane = %s', async (encrypted) => {
+    const job = await start(aes);
+    const offer = await kit.controller.submitCertificate(job.token, capability());
+    const replacement = await makePlainPdf('Inna wersja');
+    kit.drive.files.get(job.files[0].gdFileId)!.bytes = encrypted ? await encrypt(replacement) : replacement;
+    const result = await kit.controller.submitCertificate(job.token, { ...capability(), copyDecisions: offer.copyCandidates?.map((file) => ({ ...file, accept: true })) });
+    expect(result.files).toEqual([]);
+    expect(result.skippedFiles?.[0].reason).toMatch(/Plik zmienił się/);
+    expect(kit.drive.writes).toEqual([]);
+});
+
+it.each([false, true])('zachowuje protokół poprzedniego klienta, allowPartial = %s', async (allowPartial) => {
+    const job = await start(aes, plain);
+    const response = kit.controller.submitCertificate(job.token, { ...certBody(), ...(allowPartial ? { allowPartial } : {}) });
+    if (allowPartial) {
+        const result = await response;
+        expect(result.files.map((file) => file.index)).toEqual([1]);
+        expect(result).not.toHaveProperty('copyCandidates');
+        expect(result.skippedFiles?.[0].reason).toMatch(/jest zabezpieczony szyfrowaniem/);
+    } else {
+        await expect(response).rejects.toMatchObject({ code: 'PREPARE_FAILED', status: 422 });
+    }
+});

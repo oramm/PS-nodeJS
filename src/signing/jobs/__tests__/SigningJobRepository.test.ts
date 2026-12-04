@@ -71,14 +71,14 @@ describe('contract signing repository', () => {
         expect(await repository.getContractContext(55)).toBeUndefined();
     });
 
-    it('writes the contract source and reads it back for jobs and signatures', async () => {
+    it.each([undefined, 'ab'.repeat(32)])('writes the contract source with optional source SHA-256 %s', async (sourceSha256) => {
         const now = new Date('2026-10-10T10:00:00Z');
         const job: NewJob = {
             tokenHash: 'hash', letterId: null, offerId: null, contractId: 55,
             createdByPersonId: 125, minProgramVersion: '1.0.0', createdAt: now, expiresAt: now,
         };
         const signature: NewSignature = {
-            sourceType: 'CONTRACT_DOCUMENT', sourceGdFileId: 'CONTRACT_DOC_ID_001',
+            sourceType: 'CONTRACT_DOCUMENT', sourceGdFileId: 'CONTRACT_DOC_ID_001', sourceSha256,
             signedGdFileId: 'SIGNED_DOC_ID_001', signedName: 'Umowa_pdp.pdf',
             letterId: null, offerId: null, contractId: 55, method: 'LOCAL_APP',
             certSubjectCn: 'Jan Testowy', certSerial: 'AA', certIssuer: 'Test CA',
@@ -89,9 +89,9 @@ describe('contract signing repository', () => {
         expect(execute).toHaveBeenLastCalledWith(expect.stringContaining('LetterId, OfferId, ContractId'),
             ['hash', null, null, 55, 125, '1.0.0', now, now], conn);
         expect(await repository.insertSignature(signature, conn)).toBe(1);
-        expect(execute).toHaveBeenLastCalledWith(expect.stringContaining('LetterId, OfferId, ContractId'),
+        expect(execute).toHaveBeenLastCalledWith(expect.stringContaining('SignedAt, SourceSha256'),
             ['CONTRACT_DOCUMENT', 'CONTRACT_DOC_ID_001', 'SIGNED_DOC_ID_001', 'Umowa_pdp.pdf',
-                null, null, 55, 'LOCAL_APP', 'Jan Testowy', 'AA', 'Test CA', 125, 1, now], conn);
+                null, null, 55, 'LOCAL_APP', 'Jan Testowy', 'AA', 'Test CA', 125, 1, now, sourceSha256 ?? null], conn);
         for (const [sql, params] of execute.mock.calls) expect(sql.match(/\?/gu)).toHaveLength(params.length);
 
         query.mockResolvedValue([{ Id: 1, ContractId: 55 }]);

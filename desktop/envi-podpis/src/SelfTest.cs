@@ -116,7 +116,70 @@ namespace EnviPodpis
             Check(SignatureBatch.Classify(new CryptographicException(unchecked((int)0x8010006C)), 0).Kind == SigningFailure.PinBlocked, "blad karty: PIN zablokowany");
 
             Check(Config.AllowedBaseUrls.Length == 2 && Config.AllowedBaseUrls[1] == "https://erp-envi.herokuapp.com", "lista dozwolonych adresow (debug)");
+            ProtectedPdfUnit(hex);
             Info("wersja: " + Config.VersionText);
+        }
+
+        private static void ProtectedPdfUnit(string sha256)
+        {
+            JobInfo job = new JobInfo();
+            List<SkippedFile> skipped = new List<SkippedFile>();
+            for (int i = 0; i < 9; i++)
+            {
+                string name = "Dokument " + i + ".pdf";
+                job.FileNames.Add(name);
+                skipped.Add(new SkippedFile { Index = i, Name = name, Reason = "Przyczyna " + i });
+            }
+            PreparationResult candidates = ApiClient.ParsePreparation(Json.Parse(Json.Serialize(new
+            {
+                files = new object[0],
+                copyCandidates = new[] { new { index = 3, name = job.FileNames[3], sha256 = sha256 } }
+            })));
+            Check(candidates.CandidatesMatch(job) && !candidates.CanSign && !candidates.Matches(job),
+                "kopie PDF: odczytano konkretny plik i skrót przed zgodą");
+            candidates.CopyCandidates[0].Name = "Inny plik.pdf";
+            Check(!candidates.CandidatesMatch(job), "kopie PDF: wykryto podmienioną pozycję");
+
+            PreparationResult result = ApiClient.ParsePreparation(Json.Parse(Json.Serialize(new
+            {
+                files = new object[0],
+                skippedFiles = skipped.ConvertAll(file => new { index = file.Index, name = file.Name, reason = file.Reason })
+            })));
+            Check(result.Matches(job) && !result.CanSign && result.SkippedFiles.Count == 9,
+                "cała paczka pominięta: kompletna odpowiedź przed PIN-em");
+            SignatureSubmission saved = SignatureSubmission.FromResponse(Json.Parse(
+                "{\"status\":\"done\",\"warnings\":[\"Nie udało się przenieść pliku do folderu Przed podpisem.\"]}"));
+            Check(saved.Status == "done" && saved.Warnings.Count == 1, "zapis: odczyt ostrzeżenia porządku folderu");
+
+            using (MainForm form = new MainForm())
+            {
+                form.ShowSkipped(result);
+                TextBox details = FindTextBox(form, "Pominięte pliki i przyczyny");
+                Check(details != null && details.ScrollBars == ScrollBars.Vertical &&
+                    details.Text.Contains("Przyczyna 0") && details.Text.Contains("Przyczyna 8"),
+                    "okno: pełna przewijana lista ze wszystkimi przyczynami");
+                Check(((Button)form.AcceptButton).Text == "Zamknij", "cała paczka pominięta: okno ma tylko zakończenie");
+                result.Files.Add(new PreparedFile { Index = 4, Name = job.FileNames[4] });
+                result.SkippedFiles.RemoveAt(4);
+                Check(result.Matches(job) && result.CanSign, "paczka mieszana: pozycje pasują do listy plików");
+                form.ShowSkipped(result);
+                Check(((Button)form.AcceptButton).Text == "Anuluj", "częściowy podpis wymaga jawnego potwierdzenia");
+                form.ShowDone(saved.Warnings);
+                details = FindTextBox(form, "Ostrzeżenia dotyczące porządku folderu");
+                Check(details != null && details.Text == saved.Warnings[0], "okno zakończenia: wyświetla ostrzeżenie z PS");
+            }
+        }
+
+        private static TextBox FindTextBox(Control root, string accessibleName)
+        {
+            foreach (Control child in root.Controls)
+            {
+                TextBox text = child as TextBox;
+                if (text != null && text.AccessibleName == accessibleName) return text;
+                TextBox nested = FindTextBox(child, accessibleName);
+                if (nested != null) return nested;
+            }
+            return null;
         }
 
         private static ApiException MakeApi(int status)
@@ -176,10 +239,12 @@ namespace EnviPodpis
             Check(job.FileNames.Count > 0, "zlecenie ma pliki");
 
             PreparationResult preparation = api.SubmitCertificate(token, chain, LogProgress);
+            if (preparation.CopyCandidates != null)
+                preparation = api.SubmitCertificate(token, chain, LogProgress, new List<CopyCandidate>());
             List<PreparedFile> files = preparation.Files;
             Check(preparation.Matches(job), "POST certificate: zgodna lista, gotowe " + files.Count +
                 ", pominięte " + preparation.SkippedFiles.Count);
-            if (!preparation.Matches(job)) return;
+            if (!preparation.Matches(job) || !preparation.CanSign) return;
             bool codesOk = true;
             foreach (PreparedFile f in files)
             {
@@ -201,7 +266,8 @@ namespace EnviPodpis
             List<byte[]> sigs = SignatureBatch.Run(cert, null, hashes, delegate (int i, int n) { progress.Add(i); });
             Check(sigs.Count == files.Count, "podpisano " + sigs.Count + " z " + files.Count + " (klucz programowy)");
             Check(progress.Count == files.Count, "postep zgloszony dla kazdego pliku");
-            string status = api.SubmitSignatures(token, sigs, LogProgress);
+            SignatureSubmission submission = api.SubmitSignatures(token, sigs, LogProgress);
+            string status = submission.Status;
             Info("POST signatures: status=" + status);
             Check(status == "done", "serwer przyjal podpisy (status done)");
         }

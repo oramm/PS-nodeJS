@@ -1,3 +1,10 @@
+## ENVI Podpis 1.4.8 - zabezpieczone PDF-y
+
+- Przed wydaniem wykonaj kopię tabel `SigningJobFiles` i `DocumentSignatures`. Sprawdź `yarn migrate:list`. Gdy lista zawiera wyłącznie oczekiwane migracje wydania, zastosuj `src/signing/migrations/006_signing_protected_pdf.sql` przez `yarn migrate:apply` i potwierdź stan przez `yarn migrate:verify` przed publikacją backendu. Nowy backend odczytuje nowe kolumny również dla starszych klientów.
+- Zależność QPDF jest ładowana z paczki Yarn jako WebAssembly. Heroku używa dotychczasowych zmiennych i Node, a nowa biblioteka nie wymaga pakietu systemowego. Zgodny wstecz interfejs PS może zostać opublikowany niezależnie od aktualizacji programu Windows.
+- Przy wycofaniu najpierw przywróć starszy backend. Zachowaj kolumny audytu, jeżeli są już w nich dane. Przed ewentualnym użyciem pliku `006_signing_protected_pdf_down.sql` wyeksportuj skróty źródeł i przyczyny pominięcia.
+- Migracja przygotowana w kodzie. Weryfikacja schematu na docelowej bazie pozostaje częścią wydania.
+
 ## 2026-12-04 - ENVI Podpis 1.4.7
 
 - Program pokazuje numer i nazwę pliku na etapach przygotowania, weryfikacji podpisów, sprawdzania folderów i zapisu kopii. Przed PIN-em użytkownik potwierdza podpis przygotowanych plików, jeśli część została pominięta. PS pokazuje pominięte pozycje i liczy podpisane kopie.
