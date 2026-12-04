@@ -55,10 +55,10 @@ export function runQpdf(bytes: Buffer, args: string[]): Promise<{
     });
 }
 
-const BLOCKING_PERMISSIONS = {
-    modifyannotations: 'dodawanie adnotacji i pól podpisu',
-    modifyforms: 'wypełnianie i podpisywanie pól formularza',
-    modifyother: 'inne zmiany dokumentu',
+const MODIFICATION_PERMISSIONS = {
+    modifyannotations: 'dodawania adnotacji',
+    modifyforms: 'wypełniania i podpisywania pól formularza',
+    modifyother: 'innych zmian dokumentu',
 };
 
 function inspectObjects(value: unknown): void {
@@ -77,8 +77,8 @@ function inspectObjects(value: unknown): void {
     Object.values(dict).forEach(inspectObjects);
 }
 
-/** Returns false for a clean, unencrypted PDF. Ambiguous encrypted documents fail closed. */
-export async function inspectProtectedPdf(bytes: Buffer): Promise<boolean> {
+/** Returns the author's modification restrictions, or null for an unencrypted PDF. */
+export async function inspectProtectedPdf(bytes: Buffer): Promise<string[] | null> {
     try {
         const result = await runQpdf(bytes, ['--suppress-recovery', '--json', '--json-key=encrypt', '--json-key=qpdf']);
         if (result.code === 2 && /: invalid password\s*$/i.test(result.error)) {
@@ -87,7 +87,7 @@ export async function inspectProtectedPdf(bytes: Buffer): Promise<boolean> {
         if (result.code === 2) throw new SigningError('INVALID_PDF', 'Plik PDF jest uszkodzony lub ma nieobsługiwane szyfrowanie.');
         if (result.code !== 0 || result.error) throw new Error('PDF inspection produced warnings');
         const { encrypt, qpdf } = JSON.parse(result.json);
-        if (encrypt.encrypted === false) return false;
+        if (encrypt.encrypted === false) return null;
         if (encrypt.encrypted !== true || (!encrypt.userpasswordmatched && !encrypt.ownerpasswordmatched) ||
             !qpdf?.[1]?.trailer?.value?.['/Encrypt']) throw new Error('Incomplete PDF inspection');
         inspectObjects(qpdf[1]);
@@ -95,15 +95,12 @@ export async function inspectProtectedPdf(bytes: Buffer): Promise<boolean> {
             throw new SigningError('ALREADY_SIGNED', 'PDF zawiera ślad wcześniejszego podpisu. Nie można przygotować kopii bez szyfrowania.');
         }
         if (qpdf[1].trailer.value['/Prev'] != null) throw new Error('Encrypted PDF has earlier revisions');
-        const blocked = Object.entries(BLOCKING_PERMISSIONS).filter(([permission]) =>
-            encrypt.capabilities?.[permission] === false);
-        if (blocked.length) {
-            throw new SigningError('PDF_LOCKED', 'PDF blokuje: ' + blocked.map(([, label]) => label).join(', ') + '.');
-        }
-        if (Object.keys(BLOCKING_PERMISSIONS).some((permission) => encrypt.capabilities?.[permission] !== true)) {
+        const permissions = Object.entries(MODIFICATION_PERMISSIONS);
+        if (permissions.some(([permission]) => typeof encrypt.capabilities?.[permission] !== 'boolean')) {
             throw new Error('Incomplete PDF permissions');
         }
-        return true;
+        return permissions.filter(([permission]) => encrypt.capabilities[permission] === false)
+            .map(([, label]) => label);
     } catch (error) {
         if (error instanceof SigningError) throw error;
         throw new SigningError('PDF_PROTECTION_UNCERTAIN', 'Nie udało się potwierdzić uprawnień lub wcześniejszych podpisów PDF.');

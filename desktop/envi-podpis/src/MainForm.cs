@@ -588,7 +588,9 @@ namespace EnviPodpis
                     if (!preparation.CandidatesMatch(job)) { Fail(Messages.WrongFileCount(), true); return; }
                     foreach (CopyCandidate file in preparation.CopyCandidates)
                     {
-                        string prompt = "Plik „" + file.Name + "” jest zaszyfrowany. Czy przygotować i podpisać osobną kopię bez szyfrowania? " +
+                        string prompt = "Plik „" + file.Name + "” jest zaszyfrowany.\r\n" +
+                            (string.IsNullOrEmpty(file.RestrictionDescription) ? "" : file.RestrictionDescription + "\r\n") +
+                            "Czy przygotować i podpisać osobną kopię bez szyfrowania? " +
                             "Oryginał zachowa swoją zawartość. Wybór „Nie” pominie ten plik.";
                         file.Accept = MessageBox.Show(this, prompt, "ENVI Podpis — zgoda na kopię PDF", MessageBoxButtons.YesNo,
                             MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes;

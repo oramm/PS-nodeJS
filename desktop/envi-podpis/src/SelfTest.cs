@@ -133,10 +133,13 @@ namespace EnviPodpis
             PreparationResult candidates = ApiClient.ParsePreparation(Json.Parse(Json.Serialize(new
             {
                 files = new object[0],
-                copyCandidates = new[] { new { index = 3, name = job.FileNames[3], sha256 = sha256 } }
+                copyCandidates = new[] { new { index = 3, name = job.FileNames[3], sha256 = sha256,
+                    restrictionDescription = "Autor pliku zabronił dodawania adnotacji." } }
             })));
             Check(candidates.CandidatesMatch(job) && !candidates.CanSign && !candidates.Matches(job),
                 "kopie PDF: odczytano konkretny plik i skrót przed zgodą");
+            Check(candidates.CopyCandidates[0].RestrictionDescription == "Autor pliku zabronił dodawania adnotacji.",
+                "kopie PDF: odczytano opis ograniczenia autora");
             candidates.CopyCandidates[0].Name = "Inny plik.pdf";
             Check(!candidates.CandidatesMatch(job), "kopie PDF: wykryto podmienioną pozycję");
 

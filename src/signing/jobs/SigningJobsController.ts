@@ -204,6 +204,7 @@ interface ProtectedPdfCandidate {
     index: number;
     name: string;
     sha256: string;
+    restrictionDescription?: string;
 }
 
 interface ProgramPreparation {
@@ -1137,11 +1138,16 @@ export default class SigningJobsController {
                 const meta = await this.sourcePdfFile(file, source);
                 if (meta.mimeType !== MIME_PDF) continue;
                 const bytes = await this.readPdf(meta, source, file.displayName);
-                if (await isEncryptedPdf(bytes) && await inspectProtectedPdf(bytes)) {
+                if (!await isEncryptedPdf(bytes)) continue;
+                const restrictions = await inspectProtectedPdf(bytes);
+                if (restrictions !== null) {
                     copyCandidates.push({
                         index: file.fileIndex,
                         name: file.displayName,
                         sha256: createHash('sha256').update(bytes).digest('hex'),
+                        ...(restrictions.length && {
+                            restrictionDescription: 'Autor pliku zabronił ' + restrictions.join(', ') + '.',
+                        }),
                     });
                 }
             } catch (error) {
@@ -1259,7 +1265,7 @@ export default class SigningJobsController {
                     const placement = this.placementFor(file, source);
                     const options = { now, requireValidPriorSignatures: extended };
                     if (extended && await isEncryptedPdf(bytes)) {
-                        if (!await inspectProtectedPdf(bytes)) {
+                        if (await inspectProtectedPdf(bytes) === null) {
                             throw new SigningError('PDF_PROTECTION_UNCERTAIN', 'Nie udało się potwierdzić zabezpieczeń PDF.');
                         }
                         if (!decision) {

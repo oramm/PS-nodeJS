@@ -1,4 +1,4 @@
-import { PDFDict, PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
+import { PDFDict, PDFDocument, PDFName, PDFRawStream, PDFString } from 'pdf-lib';
 import * as renderer from '../../PdfPageRenderer';
 import { finalize, prepare, validate } from '../../PdfSigning';
 import { runQpdf } from '../../ProtectedPdf';
@@ -25,8 +25,9 @@ async function encrypt(bytes: Buffer, openPassword = '', permissions: string[] =
 beforeAll(async () => {
     identity = await makeIdentity();
     plain = await makePlainPdf('Potwierdzenie wadium');
+    const withObjectStreams = Buffer.from(await (await PDFDocument.load(plain)).save());
     [aes, password, restricted] = await Promise.all([
-        encrypt(plain), encrypt(plain, 'haslo-do-otwarcia'), encrypt(plain, '', ['--modify=none']),
+        encrypt(plain), encrypt(plain, 'haslo-do-otwarcia'), encrypt(withObjectStreams, '', ['--annotate=n']),
     ]);
 });
 
@@ -65,12 +66,18 @@ function cardSignatures(result: { files: Array<{ hashToSign: string }> }) {
     })) };
 }
 
-it.each([true, false])('wadium AES z pustym hasłem, zgoda = %s', async (approve) => {
-    const job = await start(aes);
+it.each([
+    [false, true], [false, false], [true, true], [true, false],
+])('wadium AES z pustym hasłem, zakaz adnotacji = %s, zgoda = %s', async (restrictAnnotations, approve) => {
+    const source = restrictAnnotations ? restricted : aes;
+    const job = await start(source);
     const originalId = job.files[0].gdFileId;
-    const digest = sha256Hex(aes).toLowerCase();
+    const digest = sha256Hex(source).toLowerCase();
     const offer = await kit.controller.submitCertificate(job.token, capability());
-    expect(offer).toEqual({ files: [], copyCandidates: [{ index: 0, name: 'Dokument 0.pdf', sha256: digest }] });
+    expect(offer).toEqual({ files: [], copyCandidates: [{
+        index: 0, name: 'Dokument 0.pdf', sha256: digest,
+        ...(restrictAnnotations && { restrictionDescription: 'Autor pliku zabronił dodawania adnotacji.' }),
+    }] });
     expect(kit.drive.writes).toEqual([]);
     const result = await kit.controller.submitCertificate(job.token, {
         ...capability(), copyDecisions: offer.copyCandidates?.map((file) => ({ ...file, accept: approve })),
@@ -86,6 +93,8 @@ it.each([true, false])('wadium AES z pustym hasłem, zgoda = %s', async (approve
     } else {
         expect(result).toEqual({ files: [], skippedFiles: [{ index: 0, name: 'Dokument 0.pdf',
             reason: 'Brak zgody na przygotowanie osobnej kopii bez szyfrowania.' }] });
+        const status = await kit.controller.getJobStatus(job.jobId, PERSON_ID);
+        expect(status.files[0]).toMatchObject({ skipped: true, signedGdFileId: null });
         expect(kit.drive.writes).toEqual([]);
         expect(kit.repo.signatures).toEqual([]);
     }
@@ -94,7 +103,13 @@ it.each([true, false])('wadium AES z pustym hasłem, zgoda = %s', async (approve
 
 it('odróżnia hasło, blokadę, podpis zaszyfrowanego PDF, uszkodzenie i niezgodną kopię', async () => {
     const encryptedSigned = await encrypt(await previousSignature());
-    const job = await start(password, restricted, encryptedSigned, Buffer.from('not a PDF'), aes);
+    const locked = await PDFDocument.load(plain);
+    const field = locked.context.register(locked.context.obj({
+        FT: 'Sig', T: PDFString.of('Unsigned'), Lock: { Type: 'SigFieldLock', Action: 'All' },
+    }));
+    locked.catalog.set(PDFName.of('AcroForm'), locked.context.obj({ Fields: [field] }));
+    const encryptedLocked = await encrypt(Buffer.from(await locked.save()));
+    const job = await start(password, encryptedLocked, encryptedSigned, Buffer.from('not a PDF'), restricted);
     const offer = await kit.controller.submitCertificate(job.token, capability());
     expect(offer.copyCandidates?.map((file) => file.index)).toEqual([4]);
     const compare = jest.spyOn(renderer, 'comparePdfPages').mockResolvedValue(false);
@@ -105,7 +120,7 @@ it('odróżnia hasło, blokadę, podpis zaszyfrowanego PDF, uszkodzenie i niezgo
     expect(result.files).toEqual([]);
     expect(result.skippedFiles?.map((file) => file.reason)).toEqual([
         'Do otwarcia tego pliku potrzebne jest hasło',
-        expect.stringMatching(/PDF blokuje:.*pól podpisu.*formularza/),
+        expect.stringMatching(/PDF ma blokadę.*Lock/),
         expect.stringMatching(/PDF zawiera wcześniejszy podpis/),
         expect.stringMatching(/PDF jest uszkodzony/),
         expect.stringMatching(/Kopia różni się od źródła/),

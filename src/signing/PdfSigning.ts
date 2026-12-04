@@ -20,6 +20,7 @@ import {
     verifyRsaSha256,
 } from './CmsSigning';
 import { extractPageContent, loadPdfjs } from './PdfPageAnalyzer';
+import { runQpdf } from './ProtectedPdf';
 import { isPlaceablePage } from './ContractorSignaturePlace';
 import {
     BYTERANGE_PLACEHOLDER_VALUE,
@@ -434,7 +435,16 @@ export async function isEncryptedPdf(bytes: Buffer): Promise<boolean> {
         await PDFDocument.load(bytes, { updateMetadata: false, throwOnInvalidObject: true });
         return false;
     } catch (error) {
-        return error instanceof EncryptedPDFError || (error instanceof Error && error.message === ENCRYPTED_PDF_MESSAGE);
+        if (error instanceof EncryptedPDFError || (error instanceof Error && error.message === ENCRYPTED_PDF_MESSAGE)) {
+            return true;
+        }
+        // pdf-lib can hit an encrypted object stream before it checks the encryption dictionary.
+        try {
+            const { code, error: warning } = await runQpdf(bytes, ['--suppress-recovery', '--is-encrypted']);
+            return code === 0 && !warning;
+        } catch {
+            return false;
+        }
     }
 }
 

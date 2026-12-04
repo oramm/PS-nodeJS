@@ -54,6 +54,7 @@ namespace EnviPodpis
         public int Index;
         public string Name;
         public string Sha256;
+        public string RestrictionDescription;
         public bool Accept;
     }
 
@@ -251,6 +252,7 @@ namespace EnviPodpis
                         Index = Json.GetInt(f, "index", -1),
                         Name = Json.GetString(f, "name"),
                         Sha256 = Json.GetString(f, "sha256"),
+                        RestrictionDescription = Json.GetString(f, "restrictionDescription"),
                     });
                 }
             }
