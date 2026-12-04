@@ -84,6 +84,38 @@ function wrap(handler: Handler): Handler {
     };
 }
 
+async function sendSigningResult(res: Response, result: Promise<unknown>): Promise<void> {
+    res.setHeader('Cache-Control', 'no-store, no-transform');
+    let response: unknown;
+    // Heroku needs response bytes within 30 seconds. JSON whitespace keeps the connection open
+    // without changing the existing Windows client's response format.
+    const heartbeat = setInterval(() => {
+        if (!res.headersSent) res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.write(' \n');
+    }, 8_000);
+    const stop = () => clearInterval(heartbeat);
+    res.once('close', stop);
+    try {
+        response = await result;
+    } catch (error) {
+        if (res.destroyed || res.writableEnded) return;
+        if (!res.headersSent) throw error;
+        if (!(error instanceof SigningJobError))
+            console.error('[Signing] Nieoczekiwany błąd podczas wykonywania zlecenia.');
+        response = {
+            errorMessage: error instanceof SigningJobError
+                ? error.message
+                : 'Nie udało się wykonać zlecenia podpisu. Sprawdź jego stan w PS.',
+        };
+    } finally {
+        stop();
+        res.off('close', stop);
+    }
+    if (res.destroyed || res.writableEnded) return;
+    if (res.headersSent) res.end(JSON.stringify(response));
+    else res.send(response);
+}
+
 /** Nazwa pliku instalatora w assets/signing oraz nazwa, pod jaka go pobiera uzytkownik. */
 export const PROGRAM_EXE_NAME = 'EnviPodpis.exe';
 
@@ -419,16 +451,14 @@ export function registerSigningRoutes(
     app.post(
         '/signing/jobs/:token/certificate',
         wrap(async (req, res) => {
-            res.setHeader('Cache-Control', 'no-store');
-            res.send(await controller.submitCertificate(req.params.token, req.body));
+            await sendSigningResult(res, controller.submitCertificate(req.params.token, req.body));
         })
     );
 
     app.post(
         '/signing/jobs/:token/signatures',
         wrap(async (req, res) => {
-            res.setHeader('Cache-Control', 'no-store');
-            res.send(await controller.submitSignatures(req.params.token, req.body));
+            await sendSigningResult(res, controller.submitSignatures(req.params.token, req.body));
         })
     );
 

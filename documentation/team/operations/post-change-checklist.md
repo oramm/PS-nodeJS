@@ -1,3 +1,9 @@
+## 2026-12-04 - ENVI Podpis, błąd czasu odpowiedzi przy dużej paczce
+
+- Zmiana dotyczy serwera Heroku. Wydanie Windows 1.4.6 obsługuje podtrzymywaną odpowiedź JSON. Przetestowano długie przygotowanie oraz zapis, szybkie i późne błędy oraz cztery scenariusze programu Windows z kluczem testowym.
+- Po wydaniu sprawdź aktywną rewizję Heroku i przebieg zlecenia, którego przygotowanie lub zapis trwa ponad 30 sekund. W razie cofnięcia przywróć poprzednią rewizję serwera.
+
+
 ## 2026-12-04 - ENVI Podpis, podfoldery i Word w pismach i ofertach
 
 - Interfejs publikuje GitHub Pages z gałęzi master, a serwer publikuje Heroku z gałęzi main. Wdróż interfejs przed serwerem, ponieważ obsługuje odpowiedzi obu wersji API.

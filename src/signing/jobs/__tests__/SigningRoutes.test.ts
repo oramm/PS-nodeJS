@@ -1,6 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { EventEmitter } from 'events';
 import { readProgramFileVersion, registerSigningRoutes } from '../SigningRoutes';
 import { SigningJobError } from '../SigningJobError';
 
@@ -18,8 +19,15 @@ function collect(controller: any, options?: { programExePath?: string }) {
 }
 
 function makeRes(locals: any = {}) {
-    const res: any = { locals, headers: {} as Record<string, string>, body: undefined };
+    const res: any = Object.assign(new EventEmitter(), {
+        locals, headers: {} as Record<string, string>, body: undefined, chunks: [] as string[],
+    });
     res.setHeader = (k: string, v: string) => void (res.headers[k] = v);
+    res.write = (chunk: string) => {
+        res.headersSent = true;
+        res.chunks.push(chunk);
+    };
+    res.end = (chunk: string) => res.chunks.push(chunk);
     res.send = (b: any) => {
         res.body = b;
         return res;
@@ -361,5 +369,52 @@ describe('SigningRoutes', () => {
         const next = await call(routes['GET /signing/jobs/:token'], { params: { token: 'x' }, session: {} }, makeRes());
 
         expect(next.mock.calls[0][0].status).toBe(404);
+    });
+
+    it.each(['certificate', 'signatures'])('utrzymuje połączenie dla %s i kończy odpowiedź jednym JSON-em', async (step) => {
+        jest.useFakeTimers();
+        try {
+            const result = step === 'certificate'
+                ? { files: Array.from({ length: 20 }, (_, i) => ({ index: i })) }
+                : { status: 'done' };
+            const method = step === 'certificate' ? controller.submitCertificate : controller.submitSignatures;
+            method.mockImplementation(() => new Promise((resolve) => setTimeout(() => resolve(result), 35_000)));
+            const res = makeRes();
+            const finished = call(routes['POST /signing/jobs/:token/' + step], { params: { token: 'x' } }, res);
+
+            await jest.advanceTimersByTimeAsync(29_000);
+            expect(res.chunks.length).toBe(3);
+            expect(res.chunks.join('').trim()).toBe('');
+            expect(res.headers['Cache-Control']).toBe('no-store, no-transform');
+            await jest.advanceTimersByTimeAsync(10_000);
+            expect(await finished).not.toHaveBeenCalled();
+            expect(JSON.parse(res.chunks.join(''))).toEqual(result);
+            expect(jest.getTimerCount()).toBe(0);
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
+    it('zachowuje status szybkiej odmowy i treść późnej odmowy po otwarciu odpowiedzi', async () => {
+        const error = new SigningJobError('PREPARE_FAILED', 'Brak pliku', 422);
+        const route = routes['POST /signing/jobs/:token/certificate'];
+        const request = { params: { token: 'x' } };
+        controller.submitCertificate.mockRejectedValueOnce(error);
+        expect(await call(route, request, makeRes())).toHaveBeenCalledWith(error);
+
+        jest.useFakeTimers();
+        try {
+            controller.submitCertificate.mockImplementationOnce(() => new Promise((_, reject) => {
+                setTimeout(() => reject(error), 35_000);
+            }));
+            const res = makeRes();
+            const finished = call(route, request, res);
+            await jest.advanceTimersByTimeAsync(40_000);
+            expect(await finished).not.toHaveBeenCalled();
+            expect(JSON.parse(res.chunks.join(''))).toEqual({ errorMessage: error.message });
+            expect(jest.getTimerCount()).toBe(0);
+        } finally {
+            jest.useRealTimers();
+        }
     });
 });
