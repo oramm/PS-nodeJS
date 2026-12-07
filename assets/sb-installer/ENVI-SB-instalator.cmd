@@ -1,11 +1,11 @@
 @echo off
-REM ENVI Second Brain - instalator, wersja 0.32.2. Dwuklik: wypakowuje instalator do
+REM ENVI Second Brain - instalator, wersja 0.32.5. Dwuklik: wypakowuje instalator do
 REM %USERPROFILE%\.envi\instalator i uruchamia go. Log: tam, bootstrap.log.
 setlocal
 set "SB_INSTALATOR=%~f0"
 set "SB_INSTALATOR_DIR=%USERPROFILE%\.envi\instalator"
 set "SB_INSTALATOR_KONIEC=%SB_INSTALATOR_DIR%\bootstrap.koniec"
-set "SB_INSTALATOR_WERSJA=0.32.2"
+set "SB_INSTALATOR_WERSJA=0.32.5"
 set "PSModulePath="
 set "SB_TU=%~dp0"
 if defined CODEX_THREAD_ID goto :agent
@@ -67,7 +67,7 @@ echo  3. Jesli to sie powtorzy, sprawdz Kwarantanne antywirusa i wyslij wlascici
 pause
 exit /b 1
 :SB-LADUNEK
-#SB-PLIK bootstrap.ps1 182543
+#SB-PLIK bootstrap.ps1 189673
 #Requires -Version 5.1
 <#
   ENVI.SB canon bootstrap - two roles, resolved from server state, never asked as a
@@ -166,7 +166,72 @@ $SkillDriveRoot = "G:\Dyski wsp$([char]0x00F3)$([char]0x0142)dzielone\SB.ENVI\.s
 # wyprowadza sie go z $SkillDriveRoot (ktory N1 i tak potrafi znalezc sam). Osobna
 # zmienna istnieje tylko po to, zeby dalo sie go przypiac w bootstrap.config.ps1.
 $CoreDriveRoot  = $null
-$LogFile        = "$VaultPath\.envi\pull.log"             # append-only auto-pull log (N3), distinct from the installer's own log below
+
+# JEDEN_VAULT-1 (2026-12-07): instalator 0.32.2 mial sciezke vaulta na sztywno i u wlasciciela zalozyl
+# drugi vault ENVI-Kanon, przepinajac na niego synchronizacje - przez tydzien wysylala kopie, w ktorej
+# nikt nie pracowal. Kolejnosc: SB_VAULT z ~/.envi/paths.yaml, potem vault, ktory dotad obslugiwala
+# synchronizacja, potem domyslny. Druga kopia z niewyslana praca zatrzymuje przepiecie (Stop).
+function Resolve-SbVault {
+  param([string]$Domyslny, [string]$PathsYaml, [string]$SyncLauncher)
+  function Norm([string]$p) { if (-not $p) { return $null }; try { return [IO.Path]::GetFullPath($p.Trim()).TrimEnd('\') } catch { return $null } }
+  function NiewyslanaPraca([string]$repo) {
+    # nie umiem sprawdzic (brak gita, blad) = traktuje jak niewyslana prace: lepiej zatrzymac niz zgubic
+    try {
+      $st = @(git -C $repo status --porcelain 2>$null); if ($LASTEXITCODE -ne 0) { return $true }
+      if ($st.Count) { return $true }
+      $nw = @(git -C $repo log --branches --not --remotes --oneline 2>$null); if ($LASTEXITCODE -ne 0) { return $true }
+      return [bool]$nw.Count
+    } catch { return $true }
+  }
+  $dom = Norm $Domyslny
+  $w = @{ Sciezka = $dom; Powod = 'domyslny folder vaulta'; Stop = $null; Zbedna = $null }
+  $zYaml = $null
+  if ($PathsYaml -and (Test-Path -LiteralPath $PathsYaml)) {
+    foreach ($l in @(Get-Content -LiteralPath $PathsYaml -Encoding UTF8)) {
+      if ($l -match '^\s*SB_VAULT\s*:\s*(.+?)\s*$') {
+        $v = $Matches[1]
+        if ($v -match '^"(.*)"$') { $v = $Matches[1] -replace '\\\\', '\' } elseif ($v -match "^'(.*)'$") { $v = $Matches[1] }
+        $zYaml = Norm $v
+      }
+    }
+  }
+  if ($zYaml -and -not (Test-Path -LiteralPath ([IO.Path]::Combine($zYaml, '.git')))) { $zYaml = $null }
+  $zSync = $null
+  if ($SyncLauncher -and (Test-Path -LiteralPath $SyncLauncher)) {
+    $m = [regex]::Match([IO.File]::ReadAllText($SyncLauncher), "-RepoPath '([^']+)'")
+    if ($m.Success) {
+      $r = Norm $m.Groups[1].Value
+      if ($r -and (Split-Path $r -Leaf) -eq '20_projects') { $zSync = Split-Path $r -Parent }
+    }
+  }
+  if ($zSync -and -not (Test-Path -LiteralPath ([IO.Path]::Combine($zSync, '20_projects\.git')))) { $zSync = $null }
+  if ($zYaml) { $w.Sciezka = $zYaml; $w.Powod = "SB_VAULT z $PathsYaml" }
+  elseif ($zSync) { $w.Sciezka = $zSync; $w.Powod = 'vault, ktory dotad obslugiwala synchronizacja' }
+  foreach ($inna in @(@($zSync, $dom) | Where-Object { $_ -and $_ -ne $w.Sciezka } | Select-Object -Unique)) {
+    $proj = [IO.Path]::Combine($inna, '20_projects')
+    if (Test-Path -LiteralPath ([IO.Path]::Combine($proj, '.git'))) {
+      if (NiewyslanaPraca $proj) {
+        $w.Stop = "Na tym komputerze sa dwie kopie obszaru projektowego: '$($w.Sciezka)' i '$inna'. W '$inna' jest praca, ktorej nie ma na serwerze, wiec nie wybieram sam i synchronizacji nie przepinam. Wyslij te prace (skrot 'Synchronizuj teraz') albo napisz do wlasciciela SB, potem uruchom ENVI-SB-instalator.cmd jeszcze raz."
+      } else { $w.Zbedna = $inna }
+    } elseif (Test-Path -LiteralPath ([IO.Path]::Combine($inna, '.git'))) { $w.Zbedna = $inna }
+  }
+  return $w
+}
+# -- koniec Resolve-SbVault --
+# JEDEN_VAULT-1 (poprawka po weryfikacji): vault wlasciciela rozpoznaje zadanie wysylki kanonu
+# (~/.envi/kanon-push.ps1, linia $repo = '<vault>'), nie folder .sb-framework - tego w vaulcie nie ma.
+function Test-VaultPiszeKanon([string]$Vault, [string]$KanonPush) {
+  if (-not $Vault -or -not $KanonPush -or -not (Test-Path -LiteralPath $KanonPush)) { return $false }
+  $m = [regex]::Match([IO.File]::ReadAllText($KanonPush), '(?m)^\s*\$repo\s*=\s*''([^'']+)''')
+  if (-not $m.Success) { return $false }
+  try { return ([IO.Path]::GetFullPath($m.Groups[1].Value.Trim()).TrimEnd('\') -eq [IO.Path]::GetFullPath($Vault).TrimEnd('\')) } catch { return $false }
+}
+# -- koniec Test-VaultPiszeKanon --
+$script:SbVault   = Resolve-SbVault -Domyslny $VaultPath -PathsYaml "$env:USERPROFILE\.envi\paths.yaml" -SyncLauncher $SyncRunLauncher
+$VaultPath        = $script:SbVault.Sciezka
+$ProjectsClonePath = Join-Path $VaultPath '20_projects'
+$script:VaultPiszeKanon = Test-VaultPiszeKanon -Vault $VaultPath -KanonPush "$env:USERPROFILE\.envi\kanon-push.ps1"
+$LogFile        = "$VaultPath\.envi\pull.log"           # append-only auto-pull log (N3), distinct from the installer's own log below
 $PullLauncher   = "$env:USERPROFILE\.envi\kanon-pull.ps1"  # N3 auto-pull launcher (stable per-user path - may contain a space, see Register-ZadanieCogodzinne; NOT inside the clone)
 $override = Join-Path $PSScriptRoot 'bootstrap.config.ps1'
 if (Test-Path $override) { . $override }
@@ -174,6 +239,12 @@ if (Test-Path $override) { . $override }
 # -- Append-only log (installer's own run log; NOT the same file as $LogFile above) --
 $InstallLogFile = Join-Path $PSScriptRoot 'bootstrap.log'
 function Log($m) { ('{0}  {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $m) | Tee-Object -FilePath $InstallLogFile -Append | Out-Host }
+
+if ($script:SbVault -and $VaultPath -eq $script:SbVault.Sciezka) {
+  Log ("[vault] {0}: {1}" -f $script:SbVault.Powod, $VaultPath)
+  if ($script:SbVault.Zbedna) { Log "[vault] na komputerze jest tez druga, nieuzywana kopia vaulta '$($script:SbVault.Zbedna)' - w jej obszarze projektowym nie ma pracy, ktorej brakuje na serwerze; nie ruszam jej" }
+  if ($script:SbVault.Stop) { Log "[vault] UWAGA: $($script:SbVault.Stop)" }
+}
 
 $script:PoradaOknoZgody = 'Jesli nic sie nie dzieje, spojrz na pasek zadan na dole - okno zgody potrafi sie schowac i tylko miga tam ikonka; kliknij ja.'
 
@@ -959,7 +1030,10 @@ function Invoke-StepN2 {
   if (Test-Path -LiteralPath $gitDir) {
     $target = $VaultPath
     $action = "git -C $VaultPath pull --ff-only"
-    if ($PSCmdlet.ShouldProcess($target, $action)) {
+    if ($script:VaultPiszeKanon) {
+      # JEDEN_VAULT-1: tu powstaje kanon i wysyla go zadanie kanon-push; pobieranie z instalatora mogloby zderzyc sie z praca w toku
+      Log "[N2] ten vault sam wysyla kanon (zadanie kanon-push) - nie pobieram kanonu i nie ruszam adresu wysylki"
+    } elseif ($PSCmdlet.ShouldProcess($target, $action)) {
       Log "[N2] existing clone found at $VaultPath - pull --ff-only"
       $pobranie = Invoke-PobierzKanon -Vault $VaultPath
       foreach ($l in $pobranie.Linie) { Log "[N2]   $l" }
@@ -977,9 +1051,11 @@ function Invoke-StepN2 {
     # to consumer/team, that keeps "dodanie osoby pisza cej kanon = zmiana uprawnien w
     # organizacji GitHub" true without ever touching this installer again.
     $canonSlug = Get-RepoSlugFromUrl -Url $RepoUrl
-    $canonWritable = Test-RepoPushPermission -Slug $canonSlug
+    $canonWritable = if ($script:VaultPiszeKanon) { $null } else { Test-RepoPushPermission -Slug $canonSlug }
     $currentPushUrl = (git -C $VaultPath remote get-url --push origin 2>$null)
-    if ($canonWritable) {
+    if ($script:VaultPiszeKanon) {
+      # JEDEN_VAULT-1: blokada DISABLED zatrzymalaby zadanie kanon-push wlasciciela
+    } elseif ($canonWritable) {
       if ($currentPushUrl -eq 'DISABLED') {
         $target = "$VaultPath (origin push URL)"
         $action = "git remote set-url --push origin $RepoUrl"
@@ -1351,8 +1427,27 @@ function Save-Skrot($Skrot, [string]$Krok) {
   }
 }
 
+function Remove-ZadanieKanonu([string]$Nazwa, [string]$Skrot) {
+  $null = & schtasks.exe /query /tn $Nazwa 2>&1
+  if ($LASTEXITCODE -eq 0) {
+    $wy = & schtasks.exe /delete /tn $Nazwa /f 2>&1
+    Log ("[N3] zadanie '{0}' zdjete (kod {1}) {2}" -f $Nazwa, $LASTEXITCODE, (@($wy) -join ' '))
+  }
+  if ($Skrot -and (Test-Path -LiteralPath $Skrot)) { Remove-Item -LiteralPath $Skrot -Force; Log "[N3] skrot w Autostarcie zdjety: $Skrot" }
+}
+
 function Invoke-StepN3 {
   Log "[N3] scheduled auto-pull step starting"
+  # JEDEN_VAULT-1: vault, ktory sam pisze kanon (rozpoznany po zadaniu kanon-push), wysyla kanon wlasnym
+  # zadaniem kanon-push; pobieranie kanonu z instalatora mogloby tam nadpisac prace nad kanonem.
+  if ($script:VaultPiszeKanon) {
+    Log "[N3] ten vault sam wysyla kanon (zadanie kanon-push) - pobierania kanonu nie zakladam; zdejmuje stare zadanie '$TaskName' i skrot w Autostarcie, jesli sa"
+    if ($PSCmdlet.ShouldProcess($TaskName, 'zdejmij zadanie i skrot pobierania kanonu')) {
+      Remove-ZadanieKanonu -Nazwa $TaskName -Skrot (Join-Path ([Environment]::GetFolderPath('Startup')) "$TaskName.lnk")
+    }
+    Log "[N3] scheduled auto-pull step done (bez pobierania kanonu)"
+    return
+  }
   # -ExecutionPolicy Bypass: na swiezym Windows 11 zasada wykonywania to Restricted, wiec
   # `powershell.exe -File launcher.ps1` konczy sie kodem 1 i zadanie jest martwe (zmierzone
   # 2026-09-08). Ten sam wzorzec ma juz skrot ikony w N3b. Bypass nie wnosi cudzyslowow,
@@ -1821,7 +1916,9 @@ function Invoke-StepN3b {
     return
   }
 
-  if ($PSCmdlet.ShouldProcess($SyncRunLauncher, 'zapisz launcher project-sync-run.ps1 (schtasks-safe -File launcher, D4)')) {
+  if ($script:SbVault -and $script:SbVault.Stop) {
+    Log "[N3b] launcher synchronizacji zostaje bez zmian - $($script:SbVault.Stop)"
+  } elseif ($PSCmdlet.ShouldProcess($SyncRunLauncher, 'zapisz launcher project-sync-run.ps1 (schtasks-safe -File launcher, D4)')) {
     Write-SyncRunLauncher -Path $SyncRunLauncher -EnginePath $SyncEnginePath -RepoPath $ProjectsClonePath
     Log "[N3b] launcher zapisany: $SyncRunLauncher"
   }
@@ -2824,7 +2921,7 @@ function Write-RaportZdrowiaLauncher([string]$Path, [string]$Rola) {
   # zadan), jedzie w nim jako JSON z \uXXXX - profil z polska litera nie psuje pliku bez BOM-u.
   $c = [ordered]@{
     api = $PsApiUrl; envi = (Split-Path $SyncEnginePath -Parent); token = $TokenUrzadzeniaPath; klucz = $KluczKomputeraPath
-    vault = $VaultPath; projekty = $ProjectsClonePath; rola = $Rola; zadania = @($TaskName, $SyncTaskName, $ZdrowieTaskName)
+    vault = $VaultPath; projekty = $ProjectsClonePath; rola = $Rola; zadania = @(@($TaskName, $SyncTaskName, $ZdrowieTaskName) | Where-Object { $_ -ne $TaskName -or -not $script:VaultPiszeKanon })
   }
   $json = [regex]::Replace(($c | ConvertTo-Json -Compress), '[^\x00-\x7F]', { param($m) '\u{0:x4}' -f [int][char]$m.Value }).Replace("'", "''")
   $body = @(
@@ -3081,6 +3178,7 @@ if ($sumDesktopIcons.Present -contains $true) {
 # jedynym sygnalem jest kod ostatniego wyniku w harmonogramie (0 = OK, 267011 = jeszcze nie bylo).
 $todoZadania = @()
 foreach ($zad in @($TaskName, $SyncTaskName, $ZdrowieTaskName)) {
+  if ($zad -eq $TaskName -and $script:VaultPiszeKanon) { continue }  # JEDEN_VAULT-1: vault wlasciciela nie ma pobierania kanonu
   if ($zad -eq $SyncTaskName -and $sumRole -ne 'team') { continue }
   $wynik = $null
   try { $wynik = (Get-ScheduledTaskInfo -TaskName $zad -ErrorAction Stop).LastTaskResult } catch { }
@@ -3110,6 +3208,8 @@ if ($sumRole -eq 'team' -and -not $sumTray) { $todo += "Ikona Second Brain przy 
 if ($sumRole -ne 'team' -and -not $sumPrzebieg) { $todo += "Pierwsze pobranie wiedzy firmowej sie nie odbylo. Uruchom ENVI-SB-instalator.cmd jeszcze raz po zalogowaniu do GitHub; jesli wroci, wyslij plik $InstallLogFile wlascicielowi." }
 if ($sumRole -eq 'team' -and -not $sumPrzebieg) { $todo += "Pierwsza synchronizacja sie nie odbyla. Kliknij skrot 'Synchronizuj teraz (Second Brain)' na pulpicie; jesli nic sie nie stanie, wyslij plik $InstallLogFile wlascicielowi." }
 if ($script:KanonStoi) { $todo += "Wiedza firmowa (kanon) nie pobiera zmian - $script:KanonStoi. Ponowne uruchomienie instalatora tego nie naprawi; nie kasuj tych plikow sam - wyslij plik $InstallLogFile wlascicielowi SB." }
+if ($script:SbVault -and $script:SbVault.Stop) { $todo += $script:SbVault.Stop }
+if ($script:SbVault -and $script:SbVault.Zbedna -and -not $script:SbVault.Stop) { $todo += "Na komputerze zostala druga, nieuzywana kopia vaulta '$($script:SbVault.Zbedna)'. Synchronizacja dziala w '$VaultPath'. W jej obszarze projektowym nie ma pracy, ktorej brakuje na serwerze, ale instalator nie sprawdzal notatek poza obszarem projektowym i wiki. Zajrzyj tam albo popros agenta o sprawdzenie; dopiero potem przenies ten folder do Kosza i usun go z listy vaultow w Obsidianie." }
 $todo += $todoZadania
 $todo += $script:SkrotyTodo
 $todo += $todoAgenci
