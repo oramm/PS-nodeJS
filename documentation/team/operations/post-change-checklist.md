@@ -1,3 +1,9 @@
+## 2026-12-07 – podpis eksportów Google Docs w PS ENVI
+
+- Publikacja backendu na Heroku przez `main`. Etap `release` uruchamia `migrate verify`. Porównanie rejestru bazowego z kodem potwierdziło 113 zgodnych migracji. Wydanie nie wymaga migracji, zmian konfiguracji ani aktualizacji programu Windows.
+- Przed pushem potwierdź pustą kolejkę podpisów. Po wydaniu sprawdź status tej rewizji, odczyt informacji o programie podpisu oraz próbę kartą przy piśmie Chocianowa nr 6850.
+- Przed wydaniem przeszło 471 testów podpisu, kompilacja, kontrola typów oraz przygotowanie trzech wcześniej odrzuconych źródeł. W razie cofnięcia przywróć poprzednią rewizję backendu `d6dc97d`.
+
 ## ENVI Podpis 1.4.8 - zabezpieczone PDF-y
 
 - Przed wydaniem wykonaj kopię tabel `SigningJobFiles` i `DocumentSignatures`. Sprawdź `yarn migrate:list`. Gdy lista zawiera wyłącznie oczekiwane migracje wydania, zastosuj `src/signing/migrations/006_signing_protected_pdf.sql` przez `yarn migrate:apply` i potwierdź stan przez `yarn migrate:verify` przed publikacją backendu. Nowy backend odczytuje nowe kolumny również dla starszych klientów.
