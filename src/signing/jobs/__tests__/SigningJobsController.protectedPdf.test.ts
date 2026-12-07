@@ -3,7 +3,7 @@ import * as renderer from '../../PdfPageRenderer';
 import { finalize, prepare, validate } from '../../PdfSigning';
 import { runQpdf } from '../../ProtectedPdf';
 import {
-    b64, Kit, KitIdentity, LETTER_FOLDER_ID, LETTER_ID, makeIdentity, makeKit, makePlainPdf, MIME,
+    b64, Kit, KitIdentity, LETTER_DOC_ID, LETTER_FOLDER_ID, LETTER_ID, makeIdentity, makeKit, makePlainPdf, MIME,
     PERSON_ID, sha256Hex, softwareCardSign, tokenOf,
 } from './jobsTestKit';
 
@@ -65,6 +65,36 @@ function cardSignatures(result: { files: Array<{ hashToSign: string }> }) {
         index, signature: b64(softwareCardSign(Buffer.from(file.hashToSign, 'hex'), identity.privateKey)),
     })) };
 }
+
+it('podpisuje eksport Google Docs z powtórzonym odsyłaczem, a odrzuca ten sam duplikat poza słownikiem odsyłaczy', async () => {
+    async function googlePdf(dictionaryKey: string) {
+        const doc = await PDFDocument.load(kit.drive.files.get(LETTER_DOC_ID)!.bytes!);
+        doc.setProducer('Skia/PDF m161 Google Docs Renderer');
+        const page = doc.getPage(0);
+        const entries = doc.context.obj({
+            'h.first': [page.ref, 'Fit'],
+            'h.other': [page.ref, 'FitH', 100],
+        });
+        doc.catalog.set(PDFName.of(dictionaryKey), doc.context.register(entries));
+        const pdf = Buffer.from(await doc.save({ useObjectStreams: false }));
+        const offset = pdf.indexOf('/h.other ');
+        expect(offset).toBeGreaterThan(0);
+        pdf.write('/h.first', offset, 'ascii'); // Equal length keeps the xref offsets valid.
+        expect((await runQpdf(pdf, ['--suppress-recovery', '--check'])).code).toBe(3);
+        return pdf;
+    }
+
+    const exported = await googlePdf('Dests');
+    const invalid = await googlePdf('Other');
+    const job = await start(exported, invalid);
+    const result = await kit.controller.submitCertificate(job.token, { ...capability(), copyDecisions: [] });
+    expect(result.files.map((file) => file.index)).toEqual([0]);
+    expect(result.skippedFiles).toEqual([expect.objectContaining({ index: 1, reason: expect.stringMatching(/PDF jest uszkodzony/) })]);
+    await expect(kit.controller.submitSignatures(job.token, cardSignatures(result))).resolves.toEqual({ status: 'done' });
+    expect(kit.drive.writes).toHaveLength(1);
+    const signedCopy = kit.drive.files.get(kit.drive.writes[0].id)!.bytes!;
+    expect(validate(signedCopy).valid).toBe(true);
+});
 
 it.each([
     [false, true], [false, false], [true, true], [true, false],

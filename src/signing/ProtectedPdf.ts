@@ -1,3 +1,4 @@
+import { PDFArray, PDFDict, PDFDocument, PDFName, PDFRef } from 'pdf-lib';
 import { Worker } from 'worker_threads';
 import { comparePdfPages } from './PdfPageRenderer';
 import { SigningError } from './SigningError';
@@ -107,11 +108,33 @@ export async function inspectProtectedPdf(bytes: Buffer): Promise<string[] | nul
     }
 }
 
+async function onlyDuplicateGoogleDocsDestinations(bytes: Buffer, diagnostics: string): Promise<boolean> {
+    const warnings = diagnostics.trim().split(/\r?\n/);
+    if (warnings.pop() !== '[worker eval]: operation succeeded with warnings' || warnings.length === 0)
+        return false;
+    const duplicateDestination = /^WARNING: \/input\.pdf \(object (\d+) (\d+), offset \d+\): dictionary has duplicated key \/(h\.[a-z0-9]+); last occurrence overrides earlier ones$/;
+    const matches = warnings.map((warning) => duplicateDestination.exec(warning));
+    if (matches.some((match) => !match) || bytes.includes('/ByteRange')) return false;
+
+    // Both parsers keep the last entry. Limit the exception to internal links in unsigned Docs exports.
+    const doc = await PDFDocument.load(bytes, { updateMetadata: false, throwOnInvalidObject: true });
+    if (!doc.getProducer()?.endsWith(' Google Docs Renderer') || doc.catalog.has(PDFName.of('AcroForm')))
+        return false;
+    const reference = doc.catalog.get(PDFName.of('Dests'));
+    if (!(reference instanceof PDFRef)) return false;
+    const destinations = doc.context.lookupMaybe(reference, PDFDict);
+    return !!destinations && matches.every((match) => !!match &&
+        reference.objectNumber === Number(match[1]) &&
+        reference.generationNumber === Number(match[2]) &&
+        destinations.lookup(PDFName.of(match[3])) instanceof PDFArray);
+}
+
 /** Checks PDF streams and xrefs that pdf-lib may otherwise leave unread during invisible signing. */
 export async function validatePdfStructure(bytes: Buffer): Promise<void> {
     try {
         const { code, error } = await runQpdf(bytes, ['--suppress-recovery', '--check']);
         if (code === 0 && !error) return;
+        if (code === 3 && await onlyDuplicateGoogleDocsDestinations(bytes, error)) return;
     } catch {
         throw new SigningError('PDF_PROTECTION_UNCERTAIN', 'Nie udało się potwierdzić poprawności struktury PDF.');
     }
