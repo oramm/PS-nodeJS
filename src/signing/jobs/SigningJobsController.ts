@@ -1639,6 +1639,9 @@ export default class SigningJobsController {
                     conn
                 );
                 if (!done) throw new Error('Zlecenie zmieniło stan w trakcie zapisu.');
+                // Zatwierdza podpis samego pisma; podpis tylko zalacznikow statusu pisma nie zmienia.
+                if (job.letterId !== null && uploaded.some((item) => item.file.sourceKind === 'LETTER_DOC'))
+                    await this.deps.repository.approveLetterAfterSigning(job.letterId, job.createdByPersonId, conn);
             });
         } catch (error) {
             // Wszystko albo nic: to, co juz trafilo na Dysk, wraca do kosza (odwracalnie).

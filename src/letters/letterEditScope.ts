@@ -16,6 +16,8 @@ export type LetterDbEditContext = {
     description: string | null;
     creationDate: string | null;
     registrationDate: string | null;
+    /** status przed edycja; potrzebny, zeby date nadania wpisac tylko przy przejsciu na "Wysłany" */
+    status?: string | null;
     gdDocumentId: string | null;
     gdFolderId: string | null;
     /** klucze `ROLA:id` podmiotów pisma, posortowane */
@@ -32,6 +34,32 @@ function normalizeDate(value: unknown): string | null {
         return `${y}-${m}-${d}`;
     }
     return String(value).slice(0, 10);
+}
+
+/**
+ * Pismo wychodzace przechodzi na "Wysłany", a wywolujacy nie podal daty nadania
+ * (`_fieldsToUpdate` bez `registrationDate`, np. agent po wysylce maila): data nadania
+ * to dzien wysylki, czyli dzis w czasie polskim. Dotyczy tez okienka statusu na liscie pism
+ * (wysyla `['status']`). Zapis bez listy pol (pelne okno edycji) bierze date z formularza.
+ * @returns lista pol do zapisu, z `registrationDate`, gdy data zostala wpisana
+ */
+export function stampDispatchDate(
+    letter: LetterData,
+    dbContext: LetterDbEditContext | undefined,
+    fieldsToUpdate: string[] | undefined,
+    now: Date = new Date()
+): string[] | undefined {
+    if (
+        !fieldsToUpdate?.includes('status') ||
+        fieldsToUpdate.includes('registrationDate') ||
+        letter.status !== 'Wysłany' ||
+        !dbContext?.isOur ||
+        dbContext.status === 'Wysłany'
+    )
+        return fieldsToUpdate;
+    // 'sv-SE' daje YYYY-MM-DD
+    letter.registrationDate = now.toLocaleDateString('sv-SE', { timeZone: 'Europe/Warsaw' });
+    return [...fieldsToUpdate, 'registrationDate'];
 }
 
 function normalizeText(value: unknown): string | null {

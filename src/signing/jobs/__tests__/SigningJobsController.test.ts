@@ -922,3 +922,44 @@ describe('podpisane pliki pisma (plakietka na liscie i okno podpisu)', () => {
         expect(spy).not.toHaveBeenCalled();
     });
 });
+
+describe('zatwierdzenie pisma po podpisie', () => {
+    it('podpisane pismo wychodzące dostaje status Zatwierdzony i zdarzenie od osoby podpisującej', async () => {
+        kit.repo.letterStatuses.set(LETTER_ID, 'Utworzony');
+        const job = await prepareJob();
+
+        await expect(kit.controller.submitSignatures(job.token, cardSignatures(job.prepared))).resolves.toEqual({ status: 'done' });
+
+        expect(kit.repo.letterStatuses.get(LETTER_ID)).toBe('Zatwierdzony');
+        expect(kit.repo.approvals).toEqual([{ letterId: LETTER_ID, personId: PERSON_ID }]);
+    }, 20_000);
+
+    it('pismo już wysłane zostaje bez zmian, a podpis i tak się kończy', async () => {
+        kit.repo.letterStatuses.set(LETTER_ID, 'Wysłany');
+        const job = await prepareJob();
+
+        await expect(kit.controller.submitSignatures(job.token, cardSignatures(job.prepared))).resolves.toEqual({ status: 'done' });
+
+        expect(kit.repo.letterStatuses.get(LETTER_ID)).toBe('Wysłany');
+        expect(kit.repo.approvals).toEqual([]);
+    }, 20_000);
+
+    it('podpis samego załącznika nie zatwierdza pisma', async () => {
+        kit.repo.letterStatuses.set(LETTER_ID, 'Do poprawy');
+        const job = await prepareJob([{ kind: 'DRIVE_FILE', gdFileId: 'ATTACHMENT_PDF_001', withGraphic: false }]);
+
+        await expect(kit.controller.submitSignatures(job.token, cardSignatures(job.prepared))).resolves.toEqual({ status: 'done' });
+
+        expect(kit.repo.letterStatuses.get(LETTER_ID)).toBe('Do poprawy');
+        expect(kit.repo.approvals).toEqual([]);
+    }, 20_000);
+
+    it('nieudany zapis podpisu nie zatwierdza pisma', async () => {
+        kit.repo.failSignatureInsert = true;
+        const job = await prepareJob();
+
+        await rejected(kit.controller.submitSignatures(job.token, cardSignatures(job.prepared)));
+
+        expect(kit.repo.approvals).toEqual([]);
+    }, 20_000);
+});

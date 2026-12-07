@@ -1,5 +1,5 @@
 import { LetterData } from '../../types/types';
-import { isCasesOnlyEdit, LetterDbEditContext } from '../letterEditScope';
+import { isCasesOnlyEdit, LetterDbEditContext, stampDispatchDate } from '../letterEditScope';
 
 const dbContext = (
     extra: Partial<LetterDbEditContext> = {}
@@ -117,5 +117,30 @@ describe('isCasesOnlyEdit', () => {
 
     it('nie pomija Dysku, gdy pisma nie ma w bazie', () => {
         expect(isCasesOnlyEdit(undefined, payload(), 0)).toBe(false);
+    });
+});
+
+describe('stampDispatchDate - data nadania przy wysyłce', () => {
+    // 23:30 UTC 7 grudnia to już 8 grudnia w Polsce
+    const now = new Date('2026-12-07T23:30:00Z');
+    const sent = () => payload({ status: 'Wysłany', registrationDate: '2026-11-27' });
+
+    it('pismo wychodzące przechodzi na Wysłany bez podanej daty: data nadania = dziś w Polsce', () => {
+        const letter = sent();
+        const fields = stampDispatchDate(letter, dbContext({ status: 'Zatwierdzony' }), ['status'], now);
+        expect(fields).toEqual(['status', 'registrationDate']);
+        expect(letter.registrationDate).toBe('2026-12-08');
+    });
+
+    it.each([
+        ['data podana jawnie', ['status', 'registrationDate'], dbContext({ status: 'Zatwierdzony' }), sent()],
+        ['okno edycji bez listy pól', undefined, dbContext({ status: 'Zatwierdzony' }), sent()],
+        ['pismo było już wysłane', ['status'], dbContext({ status: 'Wysłany' }), sent()],
+        ['inny status', ['status'], dbContext({ status: 'Utworzony' }), payload({ status: 'Zatwierdzony', registrationDate: '2026-11-27' })],
+        ['pismo przychodzące', ['status'], dbContext({ isOur: false, status: '' }), sent()],
+        ['lista pól bez statusu', ['description'], dbContext({ status: 'Zatwierdzony' }), sent()],
+    ])('bez zmian: %s', (_label, fields, context, letter) => {
+        expect(stampDispatchDate(letter, context, fields as string[] | undefined, now)).toBe(fields);
+        expect(letter.registrationDate).toBe('2026-11-27');
     });
 });

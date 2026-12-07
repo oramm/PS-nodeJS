@@ -36,7 +36,7 @@ import {
     reconcileCaseShortcuts,
     syncCaseShortcutNames,
 } from './resolveShortcutParentId';
-import { isCasesOnlyEdit, LetterDbEditContext } from './letterEditScope';
+import { isCasesOnlyEdit, LetterDbEditContext, stampDispatchDate } from './letterEditScope';
 import EntitiesController from '../entities/EntitiesController';
 import LetterCaseAssociationsController from './associations/LetterCaseAssociationsController';
 import MilestoneRepository from '../contracts/milestones/MilestoneRepository';
@@ -1057,6 +1057,8 @@ export default class LettersController extends BaseController<
             'responseIKNumber',
             'relatedLetterNumber',
             'responseDueDate',
+            // Data nadania nie trafia do dokumentu ani nazwy folderu (tam idzie data utworzenia).
+            'registrationDate',
         ];
         const isOnlyDbFields =
             fieldsToUpdate &&
@@ -1080,6 +1082,7 @@ export default class LettersController extends BaseController<
             if (!dbEditContext) throw new Error('Nie znaleziono pisma do edycji');
             if (dbEditContext.isOur !== (letter instanceof OurLetter))
                 throw new Error('Niezgodny typ pisma');
+            fieldsToUpdate = stampDispatchDate(letter, dbEditContext, fieldsToUpdate);
             // Tożsamość istniejącego pliku i projektu pochodzi wyłącznie z DB.
             letter.gdDocumentId = dbEditContext.gdDocumentId;
             letter.gdFolderId = dbEditContext.gdFolderId;

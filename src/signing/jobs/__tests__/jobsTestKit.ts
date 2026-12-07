@@ -354,6 +354,9 @@ export class FakeRepository {
     offers = new Map<number, OfferContext>();
     contracts = new Map<number, ContractContext>();
     failSignatureInsert = false;
+    /** Status pisma w bazie (brak wpisu = pusty status, jak w starych pismach). */
+    letterStatuses = new Map<number, string>();
+    approvals: Array<{ letterId: number; personId: number }> = [];
     private nextJob = 1;
     private nextFile = 1;
 
@@ -500,6 +503,14 @@ export class FakeRepository {
             }
         }
         return n;
+    }
+
+    async approveLetterAfterSigning(letterId: number, personId: number) {
+        const status = this.letterStatuses.get(letterId) ?? '';
+        if (!this.letters.get(letterId)?.isOur || ['Zatwierdzony', 'Wysłany'].includes(status)) return false;
+        this.letterStatuses.set(letterId, 'Zatwierdzony');
+        this.approvals.push({ letterId, personId });
+        return true;
     }
 
     async insertSignature(signature: NewSignature) {

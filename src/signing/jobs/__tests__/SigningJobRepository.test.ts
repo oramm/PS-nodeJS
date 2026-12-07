@@ -104,3 +104,28 @@ describe('contract signing repository', () => {
         expect(query).toHaveBeenLastCalledWith(expect.stringContaining('WHERE ContractId IN (?)'), conn, [[55]]);
     });
 });
+
+describe('zatwierdzenie pisma po podpisie', () => {
+    it('zatwierdza tylko pismo wychodzące przed zatwierdzeniem i dopisuje zdarzenie w tej samej transakcji', async () => {
+        execute.mockResolvedValueOnce({ affectedRows: 1 }).mockResolvedValueOnce({ insertId: 9 });
+
+        await expect(repository.approveLetterAfterSigning(6889, 125, conn)).resolves.toBe(true);
+
+        const [update, updateParams, updateConn] = execute.mock.calls[0];
+        expect(update).toContain("SET Status = 'Zatwierdzony', EditorId = ?");
+        expect(update).toContain('IsOur = 1');
+        expect(update).toContain("NOT IN ('Zatwierdzony', 'Wysłany')");
+        expect(updateParams).toEqual([125, 6889]);
+        expect(updateConn).toBe(conn);
+        expect(execute.mock.calls[1][0]).toContain('INSERT INTO LetterEvents');
+        expect(execute.mock.calls[1][1]).toEqual([6889, 125, 'APPROVED', 'Zatwierdzone podpisem w PS']);
+        expect(execute.mock.calls[1][2]).toBe(conn);
+    });
+
+    it('bez zmienionego wiersza nie dopisuje drugiego zdarzenia', async () => {
+        execute.mockResolvedValueOnce({ affectedRows: 0 });
+
+        await expect(repository.approveLetterAfterSigning(6889, 125, conn)).resolves.toBe(false);
+        expect(execute).toHaveBeenCalledTimes(1);
+    });
+});

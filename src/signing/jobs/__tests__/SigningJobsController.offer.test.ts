@@ -454,6 +454,7 @@ describe('porządkowanie folderów po podpisaniu oferty', () => {
 
         await expect(kit.controller.submitSignatures(job.token, cardSignatures(job.prepared)))
             .resolves.toEqual({ status: 'done' });
+        expect(kit.repo.approvals).toEqual([]);
         const mkdir = kit.drive.writes.filter((write) => write.op === 'mkdir');
         expect(mkdir).toEqual([expect.objectContaining({ name: 'Przed podpisem', parent: OFFER_FILES_FOLDER_ID_001 })]);
         const moves = kit.drive.writes.filter((write) => write.op === 'move');

@@ -157,7 +157,7 @@ export default class LetterRepository extends BaseRepository<Letter> {
     ): Promise<LetterDbEditContext | undefined> {
         const letterSql = mysql.format(
             `SELECT Id, ProjectId, IsOur, Number, Description, CreationDate, RegistrationDate,
-                    GdDocumentId, GdFolderId
+                    Status, GdDocumentId, GdFolderId
              FROM Letters WHERE Id = ?`,
             [letterId]
         );
@@ -183,6 +183,7 @@ export default class LetterRepository extends BaseRepository<Letter> {
             description: ToolsDb.sqlToString(row.Description),
             creationDate: row.CreationDate,
             registrationDate: row.RegistrationDate,
+            status: row.Status,
             gdDocumentId: row.GdDocumentId,
             gdFolderId: row.GdFolderId,
             entityKeys: entityRows

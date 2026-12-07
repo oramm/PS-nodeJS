@@ -553,6 +553,32 @@ export default class SigningJobRepository {
         return result.affectedRows;
     }
 
+    /**
+     * Podpis pisma wychodzacego zatwierdza je na osobe podpisujaca: status, autor (decyzja wlasciciela
+     * z 2026-07-31, jak `LettersController.approveLetter`) i zdarzenie APPROVED - w transakcji zlecenia.
+     * Pismo juz zatwierdzone albo wyslane zostaje bez zmian, bez drugiego zdarzenia.
+     * @returns czy pismo zostalo zatwierdzone tym wywolaniem
+     */
+    async approveLetterAfterSigning(
+        letterId: number,
+        personId: number,
+        conn: mysql.PoolConnection
+    ): Promise<boolean> {
+        const result = await ToolsDb.executeSQL(
+            `UPDATE Letters SET Status = 'Zatwierdzony', EditorId = ?
+             WHERE Id = ? AND IsOur = 1 AND COALESCE(Status, '') NOT IN ('Zatwierdzony', 'Wysłany')`,
+            [personId, letterId],
+            conn
+        );
+        if (result.affectedRows !== 1) return false;
+        await ToolsDb.executeSQL(
+            `INSERT INTO LetterEvents (LetterId, EditorId, EventType, Comment) VALUES (?, ?, ?, ?)`,
+            [letterId, personId, Setup.LetterEventType.APPROVED, 'Zatwierdzone podpisem w PS'],
+            conn
+        );
+        return true;
+    }
+
     async insertSignature(
         signature: NewSignature,
         conn: mysql.PoolConnection
