@@ -6,6 +6,7 @@ import ContractOther from '../ContractOther';
 import Entity from '../../entities/Entity';
 import Project from '../../projects/Project';
 import ProjectRepository from '../../projects/ProjectRepository';
+import ContractEntityAssociationsHelper from '../ContractEntityAssociationsHelper';
 import { isValidNipChecksum } from '../aqmSync/AqmSync';
 import { SystemRoleName } from '../../types/sessionTypes';
 
@@ -700,6 +701,29 @@ async function enqueueRow(
     return (result as mysql.ResultSetHeader).insertId;
 }
 
+/**
+ * Strony umowy do ładunku zawsze z bazy (`Contracts_Entities` + `Entities`), jak w `ContractsController.find`
+ * na trasie retry, a nie z obiektu umowy. Formularz odsyła strony tylko z id i nazwą (bez NIP-u, adresu,
+ * e-maila, www), a częściowa edycja nie niesie ich wcale - ładunek z obiektu dawał wtedy `taxNumber: null`
+ * i FIDman pomijał umowę jako NO_NIP. Odczyt tym samym połączeniem: wołający zapisuje powiązania w tej
+ * transakcji przed kolejkowaniem, więc widzimy stan, który właśnie poszedł. Lider wykonawców pierwszy, jak w modelu.
+ */
+async function readContractPartiesForFidman(contractId: number, conn: mysql.PoolConnection) {
+    const associations = await ContractEntityAssociationsHelper.getContractEntityAssociationsList({ contractId }, conn);
+    const ofRole = (role: 'EMPLOYER' | 'ENGINEER' | 'CONTRACTOR') =>
+        associations.filter((item) => item.contractRole === role).map((item) => item._entity);
+    const leaderId = ContractEntityAssociationsHelper.findLeaderEntityId(associations);
+    const contractors = ofRole('CONTRACTOR');
+    return {
+        _employers: ofRole('EMPLOYER'),
+        _engineers: ofRole('ENGINEER'),
+        _contractors: [
+            ...contractors.filter((entity) => entity.id === leaderId),
+            ...contractors.filter((entity) => entity.id !== leaderId),
+        ],
+    };
+}
+
 export async function enqueueFidmanContractPush(
     contract: AnyContract,
     conn: mysql.PoolConnection,
@@ -708,7 +732,8 @@ export async function enqueueFidmanContractPush(
 ): Promise<number> {
     await lockFidmanFoldersContracts([(contract as any).id], conn);
     const project = await new ProjectRepository().findForContract(contract.id!, conn);
-    const envelope = buildContractPayload(contract, project) as { kind: 'contract.upsert'; payload: FidmanContractPayload };
+    const parties = await readContractPartiesForFidman(contract.id!, conn);
+    const envelope = buildContractPayload({ ...contract, ...parties } as unknown as AnyContract, project) as { kind: 'contract.upsert'; payload: FidmanContractPayload };
     const settlementMethod = await readContractSettlementMethodForFidman(contract.id, conn);
     if (settlementMethod !== undefined) envelope.payload.settlementMethod = settlementMethod;
     const id = await enqueueRow(envelope, contract.id, conn);

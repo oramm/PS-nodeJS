@@ -54,12 +54,16 @@ export default class ContractEntityAssociationsHelper {
      * UWAGA: Parametr isArchived jest ignorowany - asocjacje Entity-Contract są niezależne od statusu archiwizacji.
      * Filtrowanie po statusie kontraktu powinno być wykonane przez wywołującego na liście kontraktów.
      */
-    static async getContractEntityAssociationsList(initParamObject: {
-        projectId?: string;
-        contractId?: number;
-        contractIds?: number[];
-        isArchived?: boolean;
-    }): Promise<ContractEntityAssociation[]> {
+    static async getContractEntityAssociationsList(
+        initParamObject: {
+            projectId?: string;
+            contractId?: number;
+            contractIds?: number[];
+            isArchived?: boolean;
+        },
+        /** W transakcji: to samo połączenie, żeby widzieć powiązania zapisane w niej przed odczytem. */
+        conn?: mysql.PoolConnection
+    ): Promise<ContractEntityAssociation[]> {
         const projectConditon =
             initParamObject && initParamObject.projectId
                 ? mysql.format('Contracts.ProjectOurId = ?', [
@@ -99,7 +103,9 @@ export default class ContractEntityAssociationsHelper {
                         AND ${contractConditon}
                         ORDER BY Contracts_Entities.ContractRole, Entities.Name`;
 
-        const result: any[] = <any[]>await ToolsDb.getQueryCallbackAsync(sql);
+        const result: any[] = conn
+            ? ((await conn.query(sql))[0] as any[])
+            : <any[]>await ToolsDb.getQueryCallbackAsync(sql);
 
         return this.processContractEntityAssociations(result);
     }

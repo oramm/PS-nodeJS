@@ -90,6 +90,7 @@ beforeEach(() => {
                 return [[...new Set(ids.map((id) => milestones.get(id)?.contractId))]
                     .filter((id) => id != null).map((ContractId) => ({ ContractId }))];
             }
+            if (sql.includes('FROM Contracts_Entities')) return [[]]; // strony umowy do contract.upsert
             if (sql.includes('FROM Contracts')) return [[contracts.get(params[0])].filter(Boolean)];
             if (sql.includes('FROM Cases c JOIN Milestones')) return [[...cases.values()]
                 .filter((c) => milestones.get(c.milestoneId)?.contractId === params[0] &&

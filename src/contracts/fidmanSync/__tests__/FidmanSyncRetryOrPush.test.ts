@@ -103,7 +103,10 @@ describe('retryOrPushFidmanContract — „dopchnij synchronizację" (WYK-2 zada
         (ToolsDb.transaction as any).mockReset();
         (ToolsDb.transaction as any).mockImplementation(async (cb: any) =>
             cb({ execute: connExecute, query: jest.fn<any>().mockImplementation(async (sql: string) => [
-                sql.includes('FROM Projects p') ? [{ Id: 11, OurId: '2026.01', Name: 'Z bazy', FundingAgreementNumber: 'UD/2', Program: 'FEnIKS' }] : [],
+                sql.includes('FROM Projects p') ? [{ Id: 11, OurId: '2026.01', Name: 'Z bazy', FundingAgreementNumber: 'UD/2', Program: 'FEnIKS' }]
+                    // strony umowy ładunek czyta z bazy tym samym połączeniem
+                    : sql.includes('FROM Contracts_Entities') ? [{ ContractId: CONTRACT_ID, EntityId: 501, ContractRole: 'EMPLOYER', IsLeader: 0, Name: 'Gmina Testowa', TaxNumber: '5260250995' }]
+                    : [],
                 undefined,
             ]) })
         );

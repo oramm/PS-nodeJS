@@ -270,11 +270,20 @@ describe('buildEntityUpsert / buildProjectUpsert', () => {
 });
 
 describe('enqueueFidmanContractPush (same tx conn)', () => {
+    // Wiersz z ContractEntityAssociationsHelper (Contracts_Entities JOIN Entities).
+    const partyRow = (overrides: any = {}) => ({
+        ContractId: 4567, EntityId: 123, ContractRole: 'EMPLOYER', IsLeader: 0, ContractOurId: null,
+        Name: 'PWiK Sp. z o.o.', ShortName: null, Address: 'ul. Wodna 1', TaxNumber: '7471917575',
+        Www: 'https://pwik.pl', Email: 'biuro@pwik.pl', Phone: '111222333',
+        ...overrides,
+    });
+
     it('inserts a PENDING row via the provided connection and returns insertId', async () => {
         (ToolsDb.sqlToString as any).mockImplementation((value: any) => value);
         const conn: any = {
             query: jest.fn<any>().mockImplementation(async (sql: string) => [
-                sql.includes('FROM Projects p') ? [{ Id: 88, OurId: 'PRJ-001', Name: 'Z bazy', FundingAgreementNumber: 'UD/1', Program: 'FEnIKS' }] : [],
+                sql.includes('FROM Projects p') ? [{ Id: 88, OurId: 'PRJ-001', Name: 'Z bazy', FundingAgreementNumber: 'UD/1', Program: 'FEnIKS' }]
+                    : sql.includes('FROM Contracts_Entities') ? [partyRow()] : [],
                 undefined,
             ]),
             execute: jest
@@ -296,6 +305,47 @@ describe('enqueueFidmanContractPush (same tx conn)', () => {
         expect(parsed.project.ourId).toBe('PRJ-001');
         expect(parsed.project).toMatchObject({ name: 'Z bazy', fundingAgreementNumber: 'UD/1', program: 'FEnIKS' });
         expect(conn.query.mock.calls[0][1]).toEqual([4567]);
+    });
+
+    // Nowy Targ (Contracts.Id=2023, outbox 1395): formularz odsyła strony tylko z id i nazwą,
+    // a ładunek z obiektu miał taxNumber:null -> FIDman SKIPPED/NO_NIP mimo poprawnego NIP-u w PS.
+    it('strony z formularza tylko z id → ładunek niesie pełne dane podmiotów z bazy, tym samym conn', async () => {
+        (ToolsDb.sqlToString as any).mockImplementation((value: any) => value);
+        (ToolsDb.getQueryCallbackAsync as jest.Mock).mockClear();
+        const conn: any = {
+            query: jest.fn<any>().mockImplementation(async (sql: string) => [
+                sql.includes('FROM Projects p') ? [{ Id: 88, OurId: 'PRJ-001', Name: 'Projekt' }]
+                    : sql.includes('FROM Contracts_Entities') ? [
+                        partyRow({ EntityId: 300, ContractRole: 'CONTRACTOR', Name: 'Partner', TaxNumber: '5260250995' }),
+                        partyRow({ EntityId: 301, ContractRole: 'CONTRACTOR', IsLeader: 1, Name: 'Lider', TaxNumber: '6340197432' }),
+                        partyRow({ EntityId: 712, Name: 'MZWiK Nowy Targ', TaxNumber: '7352597480', Address: 'ul. Szaflarska 57' }),
+                        partyRow({ EntityId: 200, ContractRole: 'ENGINEER', Name: 'Inżynier', TaxNumber: '1234563218', Email: 'iik@example.pl' }),
+                    ] : [],
+                undefined,
+            ]),
+            execute: jest.fn<any>().mockResolvedValue([{ insertId: 1 }, undefined]),
+        };
+        await enqueueFidmanContractPush(
+            baseContract({
+                _employers: [{ id: 712, name: 'MZWiK Nowy Targ' }],
+                _engineers: [{ id: 200 }],
+                _contractors: [{ id: 301 }, { id: 300 }],
+            }) as any,
+            conn
+        );
+
+        const partiesQuery = conn.query.mock.calls.find(([sql]: any) => sql.includes('FROM Contracts_Entities'));
+        expect(partiesQuery[0]).toContain('Contracts.Id = 4567');
+        expect(ToolsDb.getQueryCallbackAsync).not.toHaveBeenCalled();
+
+        const payload = JSON.parse(conn.execute.mock.calls[0][1][2]);
+        expect(payload.entities).toEqual([
+            { legacyEntityId: 712, name: 'MZWiK Nowy Targ', taxNumber: '7352597480', www: 'https://pwik.pl', email: 'biuro@pwik.pl', phone: '111222333', address: 'ul. Szaflarska 57', role: 'EMPLOYER' },
+            { legacyEntityId: 200, name: 'Inżynier', taxNumber: '1234563218', www: 'https://pwik.pl', email: 'iik@example.pl', phone: '111222333', address: 'ul. Wodna 1', role: 'ENGINEER' },
+            // lider wykonawców pierwszy, jak w modelu umowy z find()
+            { legacyEntityId: 301, name: 'Lider', taxNumber: '6340197432', www: 'https://pwik.pl', email: 'biuro@pwik.pl', phone: '111222333', address: 'ul. Wodna 1', role: 'CONTRACTOR' },
+            { legacyEntityId: 300, name: 'Partner', taxNumber: '5260250995', www: 'https://pwik.pl', email: 'biuro@pwik.pl', phone: '111222333', address: 'ul. Wodna 1', role: 'CONTRACTOR' },
+        ]);
     });
 });
 

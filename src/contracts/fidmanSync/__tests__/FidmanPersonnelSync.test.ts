@@ -17,6 +17,7 @@ describe('WNM-2 personel', () => {
     function connection(project = 'PRJ.1', roles: any[] = []) {
         return {
             query: jest.fn(async (sql: string, params: any[]) => {
+                if (sql.includes('FROM Contracts_Entities')) return [[]]; // strony umowy do contract.upsert
                 expect(params).toEqual([42]);
                 if (sql.includes('FROM Projects p')) return [[{ Id: 1, OurId: project, Name: 'Projekt' }]];
                 if (!sql.includes('r.ContractId IS NULL')) {
