@@ -585,7 +585,9 @@ export default class SigningJobsController {
             });
         }
         const notSignable: NotSignableFile[] = [];
-        const exportName = doc ? `${doc.name}.pdf`.toLowerCase() : undefined;
+        // Pobrany z Dokumentow Google PDF ma znaki zakazane w nazwie pliku zamienione na "_" (pismo 6922: ":" -> "_").
+        const exportKey = (name: string) => name.replace(/[\\/:*?"<>|]/g, '_').toLowerCase();
+        const exportName = doc ? exportKey(`${doc.name}.pdf`) : undefined;
 
         const children = [];
         const pdfNames = new Set<string>();
@@ -598,11 +600,10 @@ export default class SigningJobsController {
         for (const { file: child, folder } of children) {
             if (child.id === doc?.id) continue;
             const location = folder.path ? { folderPath: folder.path, folderId: folder.id } : {};
-            const lower = child.name.toLowerCase();
             const hiddenCopy = source.ref.type === 'LETTER'
                 ? source.isSignedCopy(child.name)
                 : isOwnSignedFileCopy(child.name);
-            if (child.mimeType === MIME_PDF && (hiddenCopy || (!folder.path && lower === exportName)))
+            if (child.mimeType === MIME_PDF && (hiddenCopy || (!folder.path && exportKey(child.name) === exportName)))
                 continue;
 
             const binary = child.mimeType === MIME_PDF || this.supportsDocx(source, child.mimeType);

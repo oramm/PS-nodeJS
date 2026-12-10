@@ -89,6 +89,19 @@ describe('lista plikow do podpisu', () => {
         expect(result.notSignable).toEqual([]);
     });
 
+    it('pomija PDF pobrany z Dokumentu pisma, gdy pobranie zamieniło ":" na "_" (pismo 6922)', async () => {
+        kit.drive.files.get(LETTER_DOC_ID)!.name = '6922 2026-12-10: Wychodzące';
+        kit.drive.add({ id: 'DOWNLOADED_PDF_0001', name: '6922 2026-12-10_ Wychodzące.pdf', mimeType: MIME.pdf, parents: [LETTER_FOLDER_ID] },
+            await makePlainPdf('Pismo'));
+
+        const result = await kit.controller.listSignableFiles(LETTER_ID);
+
+        expect(result.files.map((f) => f.gdFileId)).not.toContain('DOWNLOADED_PDF_0001');
+        expect((await rejected(kit.controller.createJob(PERSON_ID, {
+            letterId: LETTER_ID, files: [{ kind: 'DRIVE_FILE', gdFileId: 'DOWNLOADED_PDF_0001', withGraphic: false }],
+        }))).status).toBe(409);
+    });
+
     it('podpisuje jedną paczkę z folderu pisma i z dwóch poziomów podfolderów', async () => {
         const nested = 'LETTER_NESTED_FOLDER_01';
         const docx = 'NESTED_ATTACHMENT_DOCX';
