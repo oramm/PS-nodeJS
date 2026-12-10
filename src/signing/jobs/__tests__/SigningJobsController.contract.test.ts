@@ -357,8 +357,11 @@ describe('zlecenie podpisu dla umowy', () => {
         expect(kit.drive.writes.map((w) => [w.op, w.name, w.parent])).toEqual([
             ['upload', 'Umowa ENVI_pdp.pdf', CONTRACT_FOLDER_ID],
             ['upload', 'Aneks 1_pdp.pdf', CONTRACT_FOLDER_ID],
+            ['trash', undefined, undefined],
+            ['trash', undefined, undefined],
         ]);
-        for (const write of kit.drive.writes) {
+        expect(kit.drive.writes.filter((w) => w.op === 'trash').map((w) => w.id).sort()).toEqual([UMOWA, ANEKS].sort());
+        for (const write of kit.drive.writes.filter((w) => w.op === 'upload')) {
             const stored = kit.drive.files.get(write.id)!;
             expect(stored.parents).toEqual([CONTRACT_FOLDER_ID]);
             const check = validate(stored.bytes!);

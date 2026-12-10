@@ -1,6 +1,6 @@
 import { google } from 'googleapis';
 import GoogleSigningDrive from '../GoogleSigningDrive';
-import { MIME_DOCX, MIME_GOOGLE_DOC, MIME_GOOGLE_FOLDER, MIME_PDF } from '../SigningJobsConfig';
+import { MIME_DOCX, MIME_GOOGLE_DOC, MIME_PDF } from '../SigningJobsConfig';
 
 jest.mock('googleapis', () => ({ google: { drive: jest.fn() } }));
 jest.mock('../../../setup/Sessions/ToolsGapi', () => ({
@@ -60,23 +60,5 @@ describe('konwersja Word do PDF dla ENVI Podpis', () => {
         expect(files.update).toHaveBeenCalledWith(expect.objectContaining({
             fileId: 'temporary-google-doc', requestBody: { trashed: true },
         }));
-    });
-
-    it('tworzy podfolder i przenosi plik przez zmianę rodzica na dysku współdzielonym', async () => {
-        files.create.mockResolvedValueOnce({ data: { id: 'archive' } });
-        files.update.mockResolvedValueOnce({ data: { parents: ['archive'] } });
-
-        await expect(adapter.createFolder('offer', 'Przed podpisem')).resolves.toBe('archive');
-        await adapter.moveFile('source', 'offer', 'archive');
-
-        expect(files.create).toHaveBeenCalledWith({
-            requestBody: { name: 'Przed podpisem', parents: ['offer'], mimeType: MIME_GOOGLE_FOLDER },
-            supportsAllDrives: true,
-            fields: 'id',
-        });
-        expect(files.update).toHaveBeenCalledWith({
-            fileId: 'source', addParents: 'archive', removeParents: 'offer',
-            supportsAllDrives: true, fields: 'parents',
-        });
     });
 });

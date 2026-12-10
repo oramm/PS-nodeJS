@@ -440,10 +440,12 @@ describe('szczesliwa sciezka oferty', () => {
     });
 });
 
-describe('porządkowanie folderów po podpisaniu oferty', () => {
+describe('kosz po podpisaniu oferty', () => {
     afterEach(() => jest.restoreAllMocks());
 
-    it('tworzy podfolder raz i przenosi źródła oraz bliźniaka z folderu podpisanych kopii', async () => {
+    const trashed = () => kit.drive.writes.filter((write) => write.op === 'trash').map((write) => write.id).sort();
+
+    it('wyrzuca do kosza źródła i bliźniaka DOCX; Dokument Google, kopie i inne foldery zostają', async () => {
         addOfferFile(FORM_DOCX, ' formularz oferty.DOCX ', MIME.docx);
         const googleDoc = 'GOOGLE_DOC_00000001';
         addOfferFile(googleDoc, 'Formularz oferty', MIME.doc);
@@ -455,19 +457,14 @@ describe('porządkowanie folderów po podpisaniu oferty', () => {
         await expect(kit.controller.submitSignatures(job.token, cardSignatures(job.prepared)))
             .resolves.toEqual({ status: 'done' });
         expect(kit.repo.approvals).toEqual([]);
-        const mkdir = kit.drive.writes.filter((write) => write.op === 'mkdir');
-        expect(mkdir).toEqual([expect.objectContaining({ name: 'Przed podpisem', parent: OFFER_FILES_FOLDER_ID_001 })]);
-        const moves = kit.drive.writes.filter((write) => write.op === 'move');
-        expect(moves.map((write) => write.id).sort()).toEqual([FORM, ATT2, FORM_DOCX].sort());
-        expect(moves.every((write) => write.parent === mkdir[0].id)).toBe(true);
-        for (const id of [googleDoc, OFFER_FILE_IDS.wykaz, OFFER_FILE_IDS.formularzSig,
+        expect(trashed()).toEqual([FORM, ATT2, FORM_DOCX].sort());
+        for (const id of [googleDoc, OFFER_FILE_IDS.wykaz, OFFER_FILE_IDS.formularzSig, otherFolderDocx,
             ...kit.repo.signatures.map((signature) => signature.signedGdFileId)]) {
-            expect(kit.drive.files.get(id)?.parents).toEqual([OFFER_FILES_FOLDER_ID_001]);
+            expect(kit.drive.files.get(id)?.trashed).toBeFalsy();
         }
-        expect(kit.drive.files.get(otherFolderDocx)?.parents).toEqual([OFFER_FILE_IDS.mgFolder]);
     });
 
-    it('nie tworzy podfolderu, gdy podpisano wyłącznie Dokument Google', async () => {
+    it('nic nie wyrzuca, gdy podpisano wyłącznie Dokument Google', async () => {
         const googleDoc = 'GOOGLE_DOC_ONLY_0001';
         addOfferFile(googleDoc, 'Dokument Google', MIME.doc);
         kit.drive.files.get(googleDoc)!.bytes = await makePlainPdf('Treść dokumentu');
@@ -476,11 +473,10 @@ describe('porządkowanie folderów po podpisaniu oferty', () => {
         await expect(kit.controller.submitSignatures(job.token, cardSignatures(job.prepared)))
             .resolves.toEqual({ status: 'done' });
         expect(kit.drive.writes.map((write) => write.op)).toEqual(['upload']);
-        expect(kit.drive.files.get(googleDoc)?.parents).toEqual([OFFER_FILES_FOLDER_ID_001]);
     });
 
-    it('używa istniejącego podfolderu i porządkuje osobno folder z podpisanym DOCX', async () => {
-        addOfferFile(ARCHIVE, '  pRZED pODPISEM ', MIME.folder);
+    it('porządkuje osobno podfolder z podpisanym DOCX; stary folder „Przed podpisem” zostaje nietknięty', async () => {
+        addOfferFile(ARCHIVE, 'Przed podpisem', MIME.folder);
         const docx = kit.drive.files.get(OFFER_FILE_IDS.wykaz)!;
         docx.parents = [OFFER_FILE_IDS.mgFolder];
         docx.bytes = await makePlainPdf('Wykaz materiałów');
@@ -490,35 +486,18 @@ describe('porządkowanie folderów po podpisaniu oferty', () => {
 
         await expect(kit.controller.submitSignatures(job.token, cardSignatures(job.prepared)))
             .resolves.toEqual({ status: 'done' });
-        const mkdir = kit.drive.writes.filter((write) => write.op === 'mkdir');
-        expect(mkdir).toEqual([expect.objectContaining({ parent: OFFER_FILE_IDS.mgFolder })]);
-        expect(kit.drive.files.get(FORM)?.parents).toEqual([ARCHIVE]);
-        for (const id of [docx.id, twin]) expect(kit.drive.files.get(id)?.parents).toEqual([mkdir[0].id]);
+        expect(trashed()).toEqual([FORM, docx.id, twin].sort());
+        expect(kit.drive.files.get(ARCHIVE)?.trashed).toBeFalsy();
     });
 
-    it('przy dwóch podfolderach zwraca ostrzeżenie i zachowuje źródło w miejscu', async () => {
+    it('po błędzie kosza zachowuje kopie i rekordy oraz wyrzuca pozostałe źródła', async () => {
         const log = jest.spyOn(console, 'error').mockImplementation(() => {});
-        addOfferFile(ARCHIVE, 'Przed podpisem', MIME.folder);
-        addOfferFile('OTHER_ARCHIVE_0001', ' przed podpisem ', MIME.folder);
-        const job = await prepareOfferJob();
-
-        const result = await kit.controller.submitSignatures(job.token, cardSignatures(job.prepared));
-
-        expect(result.status).toBe('done');
-        expect(result.warnings).toEqual([expect.stringContaining('więcej niż jeden podfolder „Przed podpisem”')]);
-        expect(kit.drive.writes.map((write) => write.op)).toEqual(['upload']);
-        expect(kit.drive.files.get(FORM)?.parents).toEqual([OFFER_FILES_FOLDER_ID_001]);
-        expect(log).toHaveBeenCalled();
-    });
-
-    it('po błędzie przeniesienia zachowuje kopie i rekordy oraz próbuje przenieść pozostałe źródła', async () => {
-        const log = jest.spyOn(console, 'error').mockImplementation(() => {});
-        const move = kit.drive.moveFile.bind(kit.drive);
-        jest.spyOn(kit.drive, 'moveFile').mockImplementation(async (id, from, to) => {
+        const trash = kit.drive.trashFile.bind(kit.drive);
+        jest.spyOn(kit.drive, 'trashFile').mockImplementation(async (id) => {
             expect(kit.repo.jobs[0].status).toBe('done');
             expect(kit.repo.signatures).toHaveLength(2);
             if (id === FORM) throw new Error('Dysk niedostępny');
-            await move(id, from, to);
+            await trash(id);
         });
         const job = await prepareOfferJob(plain(FORM, ATT2));
 
@@ -526,13 +505,13 @@ describe('porządkowanie folderów po podpisaniu oferty', () => {
 
         expect(result).toEqual({
             status: 'done',
-            warnings: ['Podpisy zapisane. Nie udało się przenieść do „Przed podpisem”: Formularz oferty.pdf.'],
+            warnings: ['Podpisy zapisane. Nie udało się przenieść do kosza: Formularz oferty.pdf.'],
         });
         expect(log).toHaveBeenCalledTimes(1);
-        expect(kit.drive.files.get(FORM)?.parents).toEqual([OFFER_FILES_FOLDER_ID_001]);
-        expect(kit.drive.writes.map((write) => write.op)).toEqual(['upload', 'upload', 'mkdir', 'move']);
+        expect(kit.drive.files.get(FORM)?.trashed).toBeFalsy();
+        expect(kit.drive.files.get(ATT2)?.trashed).toBe(true);
         for (const signature of kit.repo.signatures) {
-            expect(kit.drive.files.get(signature.signedGdFileId)).toMatchObject({ parents: [OFFER_FILES_FOLDER_ID_001] });
+            expect(kit.drive.files.get(signature.signedGdFileId)?.trashed).toBeFalsy();
         }
         expect(kit.repo.jobs[0].certChain).toBeNull();
     });
@@ -548,28 +527,11 @@ describe('porządkowanie folderów po podpisaniu oferty', () => {
 
         await expect(kit.controller.submitSignatures(job.token, cardSignatures(job.prepared)))
             .resolves.toEqual({ status: 'done' });
-        expect(kit.drive.writes.map((write) => write.op)).toEqual(['upload', 'mkdir', 'move']);
+        expect(kit.drive.writes.map((write) => write.op)).toEqual(['upload', 'trash']);
         expect(kit.repo.signatures).toEqual([expect.objectContaining({
             sourceGdFileId: FORM,
             signedGdFileId: kit.drive.writes[0].id,
         })]);
-    });
-
-    it('dwa równoległe zlecenia w jednym folderze używają tego samego podfolderu', async () => {
-        const first = await prepareOfferJob(plain(FORM));
-        const second = await prepareOfferJob(plain(ATT2));
-        const create = kit.drive.createFolder.bind(kit.drive);
-        const createFolder = jest.spyOn(kit.drive, 'createFolder').mockImplementation(async (parent, name) => {
-            await new Promise((resolve) => setTimeout(resolve, 20));
-            return create(parent, name);
-        });
-
-        const results = await Promise.all([first, second].map((job) =>
-            kit.controller.submitSignatures(job.token, cardSignatures(job.prepared))));
-
-        expect(results).toEqual([{ status: 'done' }, { status: 'done' }]);
-        expect(createFolder).toHaveBeenCalledTimes(1);
-        expect(kit.drive.files.get(FORM)?.parents).toEqual(kit.drive.files.get(ATT2)?.parents);
     });
 });
 

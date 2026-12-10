@@ -7,6 +7,7 @@ import { signedFileName } from '../SigningJobsController';
 import {
     KitIdentity,
     Kit,
+    LETTER_DOC_ID,
     LETTER_FOLDER_ID,
     LETTER_ID,
     MIME,
@@ -114,8 +115,12 @@ describe('lista plikow do podpisu', () => {
             ['Pismo testowe_pdp.pdf', LETTER_FOLDER_ID, 'upload'],
             ['Pismo testowe_pdp.pdf', nested, 'upload'],
             ['Umowa_pdp.pdf', nested, 'upload'],
+            [undefined, undefined, 'trash'],
+            [undefined, undefined, 'trash'],
         ]);
-        expect(kit.drive.files.get(docx)).toMatchObject({ name: 'Umowa.docx', parents: [nested], bytes: pdf });
+        expect(kit.drive.writes.filter((w) => w.op === 'trash').map((w) => w.id).sort()).toEqual([sameNamePdf, docx].sort());
+        expect(kit.drive.files.get(LETTER_DOC_ID)?.trashed).toBeFalsy();
+        expect(kit.drive.files.get(docx)).toMatchObject({ name: 'Umowa.docx', parents: [nested], bytes: pdf, trashed: true });
         expect(kit.repo.signatures).toHaveLength(3);
     }, 20_000);
 
@@ -319,9 +324,13 @@ describe('szczesliwa sciezka: od zlecenia do podpisanych plikow na Dysku', () =>
             ['upload', 'Pismo testowe_pdp.pdf', LETTER_FOLDER_ID],
             ['upload', 'Zalacznik 1_pdp.pdf', LETTER_FOLDER_ID],
             ['upload', 'Notatka_pdp.pdf', LETTER_FOLDER_ID],
+            ['trash', undefined, undefined],
         ]);
+        // Owner 2026-12-10: niepodpisany zalacznik do kosza; Dokument pisma i Dokument Google zostaja.
+        expect(kit.drive.writes.at(-1)?.id).toBe('ATTACHMENT_PDF_001');
+        expect(kit.drive.files.get(LETTER_DOC_ID)?.trashed).toBeFalsy();
         // zapisane pliki to naprawde poprawnie podpisane PDF-y tym certyfikatem
-        for (const write of kit.drive.writes) {
+        for (const write of kit.drive.writes.filter((w) => w.op === 'upload')) {
             const bytes = kit.drive.files.get(write.id)!.bytes!;
             const check = validate(bytes);
             expect(check).toMatchObject({ valid: true, byteRangeCoversFile: true, signerName: 'Żaneta Gęślarz-Łoś' });

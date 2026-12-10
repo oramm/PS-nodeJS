@@ -2,7 +2,7 @@ import { drive_v3, google } from 'googleapis';
 import { Readable } from 'stream';
 import ToolsGapi from '../../setup/Sessions/ToolsGapi';
 import { DriveFileInfo, SigningDrive } from './SigningDrive';
-import { MAX_PDF_BYTES, MIME_DOCX, MIME_GOOGLE_DOC, MIME_GOOGLE_FOLDER } from './SigningJobsConfig';
+import { MAX_PDF_BYTES, MIME_DOCX, MIME_GOOGLE_DOC } from './SigningJobsConfig';
 
 const FILE_FIELDS = 'id, name, mimeType, size, parents, trashed';
 
@@ -133,31 +133,6 @@ export default class GoogleSigningDrive implements SigningDrive {
         if (!created.data.id)
             throw new Error('Dysk Google nie zwrócił identyfikatora pliku.');
         return { id: created.data.id };
-    }
-
-    async createFolder(parentId: string, name: string): Promise<string> {
-        const drive = await this.drive();
-        const created = await drive.files.create({
-            requestBody: { name, parents: [parentId], mimeType: MIME_GOOGLE_FOLDER },
-            supportsAllDrives: true,
-            fields: 'id',
-        });
-        if (!created.data.id) throw new Error('Dysk Google nie zwrócił identyfikatora folderu.');
-        return created.data.id;
-    }
-
-    async moveFile(fileId: string, fromParentId: string, toParentId: string): Promise<void> {
-        const drive = await this.drive();
-        const result = await drive.files.update({
-            fileId,
-            addParents: toParentId,
-            removeParents: fromParentId,
-            supportsAllDrives: true,
-            fields: 'parents',
-        });
-        const parents = result.data.parents;
-        if (!parents?.includes(toParentId) || parents.includes(fromParentId))
-            throw new Error('Dysk Google nie potwierdził zmiany folderu pliku.');
     }
 
     async trashFile(fileId: string): Promise<void> {

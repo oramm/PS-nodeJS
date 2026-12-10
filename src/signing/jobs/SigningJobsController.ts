@@ -63,6 +63,7 @@ export type SigningSourceRef = { type: 'LETTER' | 'OFFER' | 'CONTRACT'; id: numb
 
 /** Nazwa podfolderu z plikami oferty w folderze sprawy "Przygotowanie oferty" (tworzy go PS przy zakladaniu oferty). */
 const OFFER_FILES_FOLDER_NAME = 'Oferta';
+/** Stary podfolder archiwum ofert (do 2026-12-10); juz nie powstaje, ale jego zawartosc nadal nie trafia na liste. */
 const BEFORE_SIGNING_FOLDER_NAME = 'Przed podpisem';
 
 function documentBaseName(name: string): string {
@@ -379,7 +380,6 @@ const driveUrl = (id: string): string => `https://drive.google.com/file/d/${id}/
  * zapisy na Dysk to ostatni krok, po przejsciu wszystkich sprawdzen.
  */
 export default class SigningJobsController {
-    private readonly offerFolderCleanup = new Map<string, Promise<void>>();
     constructor(private readonly deps: SigningJobsDeps) {}
 
     // ------------------------------------------------------------------ pismo i jego pliki
@@ -1543,10 +1543,8 @@ export default class SigningJobsController {
 
         // --- Faza 2: zapis podpisanych kopii na Dysku. ---
         const uploaded: SavedJobFile[] = [];
-        let isOffer = false;
         try {
             const source = await this.resolveSourceForJob(job);
-            isOffer = source.ref.type === 'OFFER';
             const destinations: Array<{ folderId: string; name: string }> = [];
             for (const [index, file] of files.entries()) {
                 onProgress?.({ stage: 'checkingFolders', index: index + 1, total: files.length, name: file.displayName });
@@ -1670,7 +1668,7 @@ export default class SigningJobsController {
         } finally {
             await cleanStaging();
         }
-        const warnings = isOffer ? await this.archiveOfferSources(job.id, uploaded) : [];
+        const warnings = await this.trashSignedSources(job.id, uploaded);
         // Po zatwierdzeniu: blad sprzatania nie moze cofac zapisanych plikow (dokonczy go sprzatanie zbiorcze).
         try {
             await this.deps.repository.clearSensitive(job.id);
@@ -1680,10 +1678,16 @@ export default class SigningJobsController {
         return { status: 'done', ...(warnings.length ? { warnings } : {}) };
     }
 
-    private async archiveOfferSources(jobId: number, uploaded: SavedJobFile[]): Promise<string[]> {
+    /**
+     * Owner 2026-12-10: po udanym podpisie (pismo, oferta, umowa) niepodpisane zrodla i ich
+     * blizniaki PDF/DOCX ida do kosza Dysku (odwracalnie przez 30 dni). Dokument glowny pisma
+     * i pliki natywne Google zostaja. Blad sprzatania nie cofa podpisow - tylko ostrzezenie.
+     */
+    private async trashSignedSources(jobId: number, uploaded: SavedJobFile[]): Promise<string[]> {
         const drive = this.deps.drive;
         const byFolder = new Map<string, SavedJobFile[]>();
         for (const item of uploaded) {
+            if (item.file.sourceKind === 'LETTER_DOC') continue;
             const items = byFolder.get(item.folderId) ?? [];
             items.push(item);
             byFolder.set(item.folderId, items);
@@ -1691,23 +1695,9 @@ export default class SigningJobsController {
         const signedIds = new Set(uploaded.map((item) => item.id));
         const warnings: string[] = [];
         for (const [folderId, items] of byFolder) {
-            // W tym procesie tylko jedno zlecenie naraz szuka lub tworzy podfolder.
-            const previousCleanup = this.offerFolderCleanup.get(folderId);
-            let release!: () => void;
-            const cleanup = new Promise<void>((resolve) => { release = resolve; });
-            this.offerFolderCleanup.set(folderId, cleanup);
-            await previousCleanup;
             let names = items.map((item) => item.file.displayName);
             try {
                 const children = await drive.listFolder(folderId);
-                const folders = children.filter(isBeforeSigningFolder);
-                if (folders.length > 1) {
-                    const reason = 'Znaleziono więcej niż jeden podfolder „Przed podpisem”.';
-                    console.error(`[Signing] Folder ${folderId}, zlecenie ${jobId}: ${reason}`);
-                    warnings.push(`Podpisy zapisane. ${reason} Pliki pozostawione na miejscu: ${names.join(', ')}.`);
-                    continue;
-                }
-
                 const sourceIds = new Set(items.map((item) => item.file.sourceGdFileId));
                 const candidates = children.filter((file) => !signedIds.has(file.id) &&
                     !file.mimeType.startsWith('application/vnd.google-apps.') &&
@@ -1718,28 +1708,23 @@ export default class SigningJobsController {
                     if (file.mimeType === MIME_PDF) twins.add(MIME_DOCX + ':' + documentBaseName(file.name));
                     if (file.mimeType === MIME_DOCX) twins.add(MIME_PDF + ':' + documentBaseName(file.name));
                 }
-                const toMove = candidates.filter((file) => sourceIds.has(file.id) ||
+                const toTrash = candidates.filter((file) => sourceIds.has(file.id) ||
                     twins.has(file.mimeType + ':' + documentBaseName(file.name)));
-                if (toMove.length === 0) continue;
-                names = toMove.map((file) => file.name);
-                const archiveId = folders[0]?.id ?? await drive.createFolder(folderId, BEFORE_SIGNING_FOLDER_NAME);
+                names = toTrash.map((file) => file.name);
                 const failed: string[] = [];
-                for (const file of toMove) {
+                for (const file of toTrash) {
                     try {
-                        await drive.moveFile(file.id, folderId, archiveId);
+                        await drive.trashFile(file.id);
                     } catch (error) {
                         failed.push(file.name);
-                        console.error(`[Signing] Przeniesienie pliku ${file.id} zlecenia ${jobId} nieudane:`, error);
+                        console.error(`[Signing] Przeniesienie do kosza pliku ${file.id} zlecenia ${jobId} nieudane:`, error);
                     }
                 }
                 if (failed.length > 0)
-                    warnings.push(`Podpisy zapisane. Nie udało się przenieść do „Przed podpisem”: ${failed.join(', ')}.`);
+                    warnings.push(`Podpisy zapisane. Nie udało się przenieść do kosza: ${failed.join(', ')}.`);
             } catch (error) {
                 console.error(`[Signing] Porządkowanie folderu ${folderId} zlecenia ${jobId} nieudane:`, error);
-                warnings.push(`Podpisy zapisane. Nie udało się przenieść do „Przed podpisem”: ${names.join(', ')}.`);
-            } finally {
-                release();
-                if (this.offerFolderCleanup.get(folderId) === cleanup) this.offerFolderCleanup.delete(folderId);
+                warnings.push(`Podpisy zapisane. Nie udało się przenieść do kosza: ${names.join(', ')}.`);
             }
         }
         return warnings;

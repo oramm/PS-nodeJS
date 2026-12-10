@@ -91,7 +91,7 @@ it('podpisuje eksport Google Docs z powtórzonym odsyłaczem, a odrzuca ten sam 
     expect(result.files.map((file) => file.index)).toEqual([0]);
     expect(result.skippedFiles).toEqual([expect.objectContaining({ index: 1, reason: expect.stringMatching(/PDF jest uszkodzony/) })]);
     await expect(kit.controller.submitSignatures(job.token, cardSignatures(result))).resolves.toEqual({ status: 'done' });
-    expect(kit.drive.writes).toHaveLength(1);
+    expect(kit.drive.writes.map((write) => write.op)).toEqual(['upload', 'trash']);
     const signedCopy = kit.drive.files.get(kit.drive.writes[0].id)!.bytes!;
     expect(validate(signedCopy).valid).toBe(true);
 });
@@ -115,7 +115,7 @@ it.each([
     if (approve) {
         expect(result.files).toHaveLength(1);
         await expect(kit.controller.submitSignatures(job.token, cardSignatures(result))).resolves.toEqual({ status: 'done' });
-        expect(kit.drive.writes).toHaveLength(1);
+        expect(kit.drive.writes.map((write) => write.op)).toEqual(['upload', 'trash']);
         const upload = kit.drive.files.get(kit.drive.writes[0].id)!.bytes!;
         expect(validate(upload).valid).toBe(true);
         expect((await PDFDocument.load(upload)).isEncrypted).toBe(false);
