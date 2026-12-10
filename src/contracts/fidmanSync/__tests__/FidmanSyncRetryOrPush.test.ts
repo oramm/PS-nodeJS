@@ -115,6 +115,8 @@ describe('retryOrPushFidmanContract — „dopchnij synchronizację" (WYK-2 zada
         (ToolsDb.getQueryCallbackAsync as any).mockImplementation(
             async (sql: string) => {
                 if (sql.includes('FROM Projects p')) return [{ Id: 11, OurId: '2026.01', Name: 'Z bazy', FundingAgreementNumber: 'UD/2', Program: 'FEnIKS' }];
+                // strony umowy przy ponowieniu (poza transakcją)
+                if (sql.includes('FROM Contracts_Entities')) return [{ ContractId: CONTRACT_ID, EntityId: 501, ContractRole: 'EMPLOYER', IsLeader: 0, Name: 'Gmina Testowa', TaxNumber: '5260250995', Address: 'ul. Rynek 1' }];
                 if (sql.includes("Status IN ('FAILED', 'SKIPPED')")) {
                     return latest &&
                         (latest.Status === 'FAILED' ||
@@ -256,6 +258,34 @@ describe('retryOrPushFidmanContract — „dopchnij synchronizację" (WYK-2 zada
         const body = JSON.parse((fetchMock.mock.calls[0] as any)[1].body);
         expect(body.kind).toBe('contract.upsert');
         expect(body.payload.settlementMethod).toBe('MEASUREMENT');
+    });
+
+    // Nowy Targ (outbox 1395): migawka sprzed poprawki niosła strony bez NIP-u. Ponowienie samej
+    // migawki skończyłoby się znowu SKIPPED/NO_NIP, więc strony bierze z bazy jak nowy zapis.
+    it('ponowienie migawki SKIPPED/NO_NIP ze stronami bez NIP-u wysyła strony z bazy i zapisuje je w wierszu', async () => {
+        latest = {
+            Id: OLD_OUTBOX_ID,
+            Kind: 'contract.upsert',
+            RefId: CONTRACT_ID,
+            Payload: {
+                legacyContractId: CONTRACT_ID,
+                entities: [{ legacyEntityId: 501, name: 'Gmina Testowa', taxNumber: null, role: 'EMPLOYER' }],
+            },
+            Status: 'SKIPPED',
+            SkipReason: 'NO_NIP',
+            LastError: null,
+            Attempts: 0,
+        };
+
+        const result = await retryOrPushFidmanContract(makeContract({ _employers: [{ id: 501, name: 'Gmina Testowa' }] }));
+
+        expect(result.ok).toBe(true);
+        const expected = [expect.objectContaining({ legacyEntityId: 501, taxNumber: '5260250995', address: 'ul. Rynek 1', role: 'EMPLOYER' })];
+        const body = JSON.parse((fetchMock.mock.calls[0] as any)[1].body);
+        expect(body.payload.entities).toEqual(expected);
+        const saved = (ToolsDb.executeSQL as any).mock.calls.find(([sql]: any) => sql.includes('SET Payload = ?'));
+        expect(JSON.parse(saved[1][0]).entities).toEqual(expected);
+        expect(inserted.map((r) => r.kind)).toEqual(['contract.personnel']); // ten sam wiersz, bez nowego upsertu
     });
 
     // ================= KONTROLA NEGATYWNA =================

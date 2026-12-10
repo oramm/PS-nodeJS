@@ -708,7 +708,7 @@ async function enqueueRow(
  * i FIDman pomijał umowę jako NO_NIP. Odczyt tym samym połączeniem: wołający zapisuje powiązania w tej
  * transakcji przed kolejkowaniem, więc widzimy stan, który właśnie poszedł. Lider wykonawców pierwszy, jak w modelu.
  */
-async function readContractPartiesForFidman(contractId: number, conn: mysql.PoolConnection) {
+async function readContractPartiesForFidman(contractId: number, conn?: mysql.PoolConnection) {
     const associations = await ContractEntityAssociationsHelper.getContractEntityAssociationsList({ contractId }, conn);
     const ofRole = (role: 'EMPLOYER' | 'ENGINEER' | 'CONTRACTOR') =>
         associations.filter((item) => item.contractRole === role).map((item) => item._entity);
@@ -1438,8 +1438,11 @@ export async function retryFidmanContractSync(
     if (!row) return { ok: false, reason: 'NOT_FOUND' };
 
     const project = await new ProjectRepository().findForContract(contractId);
+    // Strony też z bazy: migawka sprzed poprawki strony mogła mieć taxNumber:null (SKIPPED/NO_NIP),
+    // a ponowienie jej bez odświeżenia skończyłoby się tym samym pominięciem.
+    const entities = collectContractEntities(await readContractPartiesForFidman(contractId));
     const payload = typeof row.Payload === 'string' ? JSON.parse(row.Payload) : row.Payload;
-    row.Payload = { ...payload, project: buildProjectRef(project) };
+    row.Payload = { ...payload, project: buildProjectRef(project), entities };
     await ToolsDb.executeSQL(`UPDATE ${OUTBOX_TABLE} SET Payload = ? WHERE Id = ?`, [JSON.stringify(row.Payload), row.Id]);
     await deliverOutboxRow(row);
     return { ok: true, status: await getFidmanContractSyncStatus(contractId) };
