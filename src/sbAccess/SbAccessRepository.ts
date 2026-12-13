@@ -226,6 +226,7 @@ export default class SbAccessRepository {
             const report = healthReportedAt ? healthReportFromDb(healthReport) : null;
             return {
                 ...mapState(row),
+                healthRefreshRequestedAt: healthRefreshRequestedAt ?? null,
                 health: report
                     ? summarizeHealth(report, healthReportedAt!, healthRefreshRequestedAt ?? null, now)
                     : null,

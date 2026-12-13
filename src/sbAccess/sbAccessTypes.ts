@@ -83,6 +83,7 @@ export interface SbAccessRecord {
     secretsGiven?: string[];
     /** Tylko w liście rejestru: podsumowanie ostatniego raportu instalatora (SBD-4a); null = nie było raportu. */
     health?: SbHealthSummary | null;
+    healthRefreshRequestedAt?: Date | null;
 }
 
 /** Raport instalatora po białej liście (patrz sbHealthPolicy.ts); to jedyne, co trafia do bazy. */

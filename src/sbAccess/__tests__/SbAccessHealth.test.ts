@@ -239,7 +239,7 @@ describe('Raport zdrowia - kontroler i repozytorium', () => {
         jest.spyOn(ToolsDb, 'getQueryCallbackAsync').mockResolvedValue([
             { ...record(), healthReport: JSON.stringify({ sbVersion: '1.14', installerVersion: '0.16.0', tools: [{ name: 'baza-ps', ok: false, error: 'x' }], events: ['linia'] }),
                 healthReportedAt: new Date(Date.now() - 8 * 24 * HOUR), healthRefreshRequestedAt: new Date(Date.now() - HOUR) },
-            { ...record({ personId: 5 }), healthReport: null, healthReportedAt: null, healthRefreshRequestedAt: null },
+            { ...record({ personId: 5 }), healthReport: null, healthReportedAt: null, healthRefreshRequestedAt: new Date(123456) },
         ] as any);
         jest.spyOn(SbAccessSecretRepository.prototype, 'listNames').mockResolvedValue([]);
         const [first, second] = await SbAccessController.list();
@@ -248,6 +248,7 @@ describe('Raport zdrowia - kontroler i repozytorium', () => {
             tools: [{ name: 'baza-ps', ok: false, error: 'x' }], events: ['linia'],
         });
         expect(second.health).toBeNull();
+        expect(second.healthRefreshRequestedAt).toEqual(new Date(123456));
         expect(JSON.stringify(first)).not.toContain('healthReport');
     });
 

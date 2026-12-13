@@ -1,3 +1,9 @@
+## 2026-12-13 – prośba o raport SB i instalator 0.32.6
+
+- Lista dostępu pokazuje datę prośby również przed pierwszym raportem. Dotychczasowy klient zachowuje pole w raporcie. Panel z datą wydaje osobno ENVI.ProjectSite.
+- Instalator 0.32.6 ma SHA-256 `60717021C1D4D13BE8AA4A9E8B448638710C4B9AA6CA44C803816065144A28C9`. W PS zmienia się wersja w nagłówku. Nie trzeba zmieniać ustawień Heroku, zależności ani bazy. Przed wydaniem `yarn migrate:verify` potwierdził 113 migracji bez różnic.
+- Po wysłaniu na `main` sprawdź aktywną rewizję Heroku i dostęp do informacji o wersji oraz listy SB. Nie pobieraj pakietu w ramach testu, bo zastępuje token. W razie regresji poprzednia wersja to v707 (`2c5b2f1e`).
+
 ## 2026-12-07 – podpis eksportów Google Docs w PS ENVI
 
 - Publikacja backendu na Heroku przez `main`. Etap `release` uruchamia `migrate verify`. Porównanie rejestru bazowego z kodem potwierdziło 113 zgodnych migracji. Wydanie nie wymaga migracji, zmian konfiguracji ani aktualizacji programu Windows.
