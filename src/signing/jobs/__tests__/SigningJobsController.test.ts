@@ -805,6 +805,74 @@ describe('Wgraj podpisany (reczne wgranie)', () => {
         expect(kit.drive.writes).toEqual([]);
     });
 
+    const upload = (kind?: string, byAgent = false) =>
+        kit.controller.uploadSigned(PERSON_ID, LETTER_ID, { buffer: signedPdf, originalname: 'Pelnomocnictwo.pdf' }, undefined, byAgent, kind);
+
+    it('wgranie podpisanego pisma zatwierdza je na osobę wgrywającą', async () => {
+        kit.repo.letterStatuses.set(LETTER_ID, 'Do poprawy');
+
+        await upload('LETTER_DOC');
+
+        expect(kit.repo.writeOrder).toEqual(['approve', 'signature']);
+        expect(kit.repo.letterStatuses.get(LETTER_ID)).toBe('Zatwierdzony');
+        expect(kit.repo.approvals).toEqual([{ letterId: LETTER_ID, personId: PERSON_ID }]);
+    });
+
+    it('wgrany podpisany załącznik: wpis załącznika pod własną nazwą, pismo bez zatwierdzenia', async () => {
+        const result = await upload('DRIVE_FILE');
+
+        expect(result.signedName).toBe('Pelnomocnictwo_pdp.pdf');
+        expect(kit.repo.signatures).toEqual([
+            expect.objectContaining({ sourceType: 'LETTER_ATTACHMENT', sourceGdFileId: null }),
+        ]);
+        expect(kit.repo.approvals).toEqual([]);
+    });
+
+    it('bez kind (strona sprzed zmiany): sam wpis, bez zatwierdzenia; zły kind: 400', async () => {
+        await upload();
+        expect(kit.repo.signatures).toEqual([expect.objectContaining({ sourceType: 'LETTER' })]);
+        expect(kit.repo.approvals).toEqual([]);
+
+        expect((await rejected(upload('LETTER'))).status).toBe(400);
+    });
+
+    it('nieudany zapis podpisu przy wgraniu nie zatwierdza pisma', async () => {
+        kit.repo.failSignatureInsert = true;
+
+        await rejected(upload('LETTER_DOC'));
+
+        expect(kit.repo.approvals).toEqual([]);
+        expect(kit.repo.letterStatuses.get(LETTER_ID)).toBeUndefined();
+    });
+
+    it('agent osoby: podpis kogoś innego odrzucony (422) przed Dyskiem, nawet gdy to cudzy certyfikat zapamiętano', async () => {
+        await upload('DRIVE_FILE'); // człowiek wgrał w przeglądarce: PS pamięta ten certyfikat jako jego
+        const writes = kit.drive.writes.length;
+
+        for (const name of ['Jan Kowalski', 'Żaneta Kowalska', 'Żaneta', '']) {
+            kit.repo.personName = name;
+            expect((await rejected(upload('LETTER_DOC', true))).status).toBe(422);
+        }
+
+        expect(kit.drive.writes).toHaveLength(writes);
+        expect(kit.repo.approvals).toEqual([]);
+
+        kit.repo.personName = 'ŻANETA  Geslarz-Los'; // wielkość liter i znaki diakrytyczne bez znaczenia
+        await upload('LETTER_DOC', true);
+        expect(kit.repo.approvals).toHaveLength(1);
+    });
+
+    it('człowiek z innym certyfikatem niż zapamiętany: tylko ostrzeżenie, bez zmian', async () => {
+        kit.repo.personCerts.set(PERSON_ID, {
+            personId: PERSON_ID, certSerial: 'X', certIssuerSha256: 'Y',
+        });
+
+        const result = await kit.controller.uploadSigned(PERSON_ID, LETTER_ID, { buffer: signedPdf });
+
+        expect(result.certChangedWarning).toBe(true);
+        expect(kit.repo.signatures).toHaveLength(1);
+    });
+
     it('awaria bazy po zapisie na Dysk wyrzuca plik do kosza', async () => {
         kit.repo.failSignatureInsert = true;
 
@@ -812,6 +880,194 @@ describe('Wgraj podpisany (reczne wgranie)', () => {
 
         expect(error.code).toBe('DRIVE_FAILED');
         expect(kit.drive.writes.map((w) => w.op)).toEqual(['upload', 'trash']);
+    });
+});
+
+describe('rejestracja podpisanego PDF-a, który już leży w folderze pisma', () => {
+    let signedPdf: Buffer;
+    const SIGNED_ID = 'SIGNED_ELSEWHERE_0001';
+
+    beforeAll(async () => {
+        const { prepare, finalize } = await import('../..');
+        const prepared = await prepare(await makeLetterPdf('Inny'), identity.chainDer, 'letterClosing');
+        signedPdf = await finalize(
+            prepared.preparedPdf,
+            prepared.signedAttrsDer,
+            softwareCardSign(prepared.hashToSign, identity.privateKey),
+            identity.chainDer
+        );
+    });
+
+    beforeEach(() => {
+        kit.drive.add(
+            { id: SIGNED_ID, name: 'Pismo_podpisane.pdf', mimeType: MIME.pdf, size: signedPdf.length, parents: [LETTER_FOLDER_ID] },
+            signedPdf
+        );
+        kit.repo.personCerts.set(PERSON_ID, {
+            personId: PERSON_ID, certSerial: identity.serialHex, certIssuerSha256: 'x',
+        });
+    });
+
+    const register = (body: unknown, byAgent = false, scope?: any) =>
+        kit.controller.registerSignedFromDrive(PERSON_ID, LETTER_ID, body, scope, byAgent);
+    const noDriveChanges = () => expect(kit.drive.writes).toEqual([]);
+
+    it('podpisane pismo: wpis LETTER z dokumentem pisma jako źródłem, plik ten sam, zatwierdzenie w tej samej transakcji', async () => {
+        kit.repo.letterStatuses.set(LETTER_ID, 'Utworzony');
+
+        const result = await register({ gdFileId: SIGNED_ID, kind: 'LETTER_DOC' });
+
+        expect(result).toMatchObject({
+            signedGdFileId: SIGNED_ID,
+            signedName: 'Pismo_podpisane.pdf',
+            signerName: 'Żaneta Gęślarz-Łoś',
+            certChangedWarning: true,
+        });
+        expect(kit.repo.signatures).toEqual([
+            expect.objectContaining({
+                sourceType: 'LETTER',
+                method: 'MANUAL_UPLOAD',
+                sourceGdFileId: LETTER_DOC_ID,
+                signedGdFileId: SIGNED_ID,
+                signedName: 'Pismo_podpisane.pdf',
+                letterId: LETTER_ID,
+                jobId: null,
+                signerPersonId: PERSON_ID,
+            }),
+        ]);
+        expect(kit.repo.approvals).toEqual([{ letterId: LETTER_ID, personId: PERSON_ID }]);
+        noDriveChanges();
+    });
+
+    it('podpisany załącznik: wpis LETTER_ATTACHMENT bez źródła, pismo NIE jest zatwierdzane', async () => {
+        kit.repo.letterStatuses.set(LETTER_ID, 'Do poprawy');
+
+        await register({ gdFileId: SIGNED_ID, kind: 'DRIVE_FILE' });
+
+        expect(kit.repo.signatures).toEqual([
+            expect.objectContaining({ sourceType: 'LETTER_ATTACHMENT', sourceGdFileId: null, signedGdFileId: SIGNED_ID }),
+        ]);
+        expect(kit.repo.approvals).toEqual([]);
+        expect(kit.repo.letterStatuses.get(LETTER_ID)).toBe('Do poprawy');
+        noDriveChanges();
+    });
+
+    it('plik w podfolderze pisma jest dozwolony', async () => {
+        kit.drive.files.get(SIGNED_ID)!.parents = ['SUBFOLDER_ID_00001'];
+
+        await register({ gdFileId: SIGNED_ID, kind: 'DRIVE_FILE' });
+
+        expect(kit.repo.signatures).toHaveLength(1);
+    });
+
+    it('plik spoza folderu pisma albo w koszu: odmowa, nic nie zapisane', async () => {
+        kit.drive.add({ id: 'OUTSIDE_FILE_00001', name: 'Obcy.pdf', mimeType: MIME.pdf, parents: ['OTHER_FOLDER_0001'] }, signedPdf);
+        kit.drive.files.get(SIGNED_ID)!.trashed = true;
+        kit.drive.add({ id: 'TRASHED_FILE_00001', name: 'Kosz.pdf', mimeType: MIME.pdf, parents: [LETTER_FOLDER_ID], trashed: true }, signedPdf);
+
+        const outside = await rejected(register({ gdFileId: 'OUTSIDE_FILE_00001', kind: 'DRIVE_FILE' }));
+        const trashed = await rejected(register({ gdFileId: 'TRASHED_FILE_00001', kind: 'DRIVE_FILE' }));
+        const missing = await rejected(register({ gdFileId: 'NIE_MA_TAKIEGO_001', kind: 'DRIVE_FILE' }));
+
+        expect([outside.status, trashed.status, missing.status]).toEqual([404, 404, 404]);
+        expect(outside.message).toMatch(/folderze pisma/);
+        expect(kit.repo.signatures).toHaveLength(0);
+        noDriveChanges();
+    });
+
+    it('nie-PDF (Word, Dokument Google), za duży i PDF bez podpisu: odmowa 422', async () => {
+        const docx = await rejected(register({ gdFileId: 'ATTACHMENT_DOCX_01', kind: 'DRIVE_FILE' }));
+        const gdoc = await rejected(register({ gdFileId: 'ATTACHMENT_DOC_001', kind: 'DRIVE_FILE' }));
+        kit.drive.files.get(SIGNED_ID)!.size = 11 * 1024 * 1024;
+        const huge = await rejected(register({ gdFileId: SIGNED_ID, kind: 'DRIVE_FILE' }));
+        const unsigned = await rejected(register({ gdFileId: 'ATTACHMENT_PDF_001', kind: 'DRIVE_FILE' }));
+
+        expect([docx.status, gdoc.status, huge.status, unsigned.status]).toEqual([422, 422, 422, 422]);
+        expect(docx.message).toMatch(/nie jest plik PDF/);
+        expect(huge.message).toMatch(/za duży/);
+        expect(unsigned.message).toMatch(/nie ma podpisu/);
+        expect(kit.drive.reads).not.toContain('download:ATTACHMENT_DOCX_01');
+        expect(kit.drive.reads).not.toContain(`download:${SIGNED_ID}`);
+        expect(kit.repo.signatures).toHaveLength(0);
+        noDriveChanges();
+    });
+
+    it('ponowienie dla tego samego pliku zwraca ten sam wynik bez drugiego wpisu i drugiego zatwierdzenia', async () => {
+        const first = await register({ gdFileId: SIGNED_ID, kind: 'LETTER_DOC' });
+        kit.repo.letterStatuses.set(LETTER_ID, 'Do poprawy');
+        const second = await register({ gdFileId: SIGNED_ID, kind: 'LETTER_DOC' });
+
+        expect(second).toEqual({ ...first, certChangedWarning: false });
+        expect(kit.repo.signatures).toHaveLength(1);
+        expect(kit.repo.approvals).toHaveLength(1);
+        noDriveChanges();
+    });
+
+    it('błąd bazy nie wyrzuca pliku do kosza i niczego nie zatwierdza', async () => {
+        kit.repo.failSignatureInsert = true;
+
+        const error = await rejected(register({ gdFileId: SIGNED_ID, kind: 'LETTER_DOC' }));
+
+        expect(error.status).toBe(500);
+        expect(kit.repo.approvals).toEqual([]);
+        noDriveChanges();
+        expect(kit.drive.files.get(SIGNED_ID)?.trashed).toBeFalsy();
+    });
+
+    it.each([
+        [{ gdFileId: 'SIGNED_ELSEWHERE_0001' }],
+        [{ gdFileId: 'SIGNED_ELSEWHERE_0001', kind: 'LETTER' }],
+        [{ kind: 'LETTER_DOC' }],
+        [{ gdFileId: '../zly', kind: 'LETTER_DOC' }],
+        [undefined],
+    ])('brak albo zły kind/gdFileId (%j): 400, Dysk nieruszany', async (body) => {
+        const error = await rejected(register(body));
+
+        expect(error.status).toBe(400);
+        expect(kit.drive.reads).toEqual([]);
+    });
+
+    it('sprawdza zakres projektu pisma przed odczytem pliku', async () => {
+        kit.rejectScope.value = true;
+
+        const error: any = await register({ gdFileId: SIGNED_ID, kind: 'LETTER_DOC' }, false, { projectOurIds: [] }).catch((e) => e);
+
+        expect(error.status).toBe(403);
+        expect(kit.drive.reads).toEqual([]);
+    });
+
+    it('agent osoby: podpis kogoś innego odrzucony (422) i nic nie zapisane, własny przyjęty', async () => {
+        kit.repo.personName = 'Ktoś Inny';
+        const foreign = await rejected(register({ gdFileId: SIGNED_ID, kind: 'LETTER_DOC' }, true));
+
+        expect(foreign.status).toBe(422);
+        expect(foreign.message).toMatch(/Żaneta Gęślarz-Łoś/);
+        expect(kit.repo.signatures).toHaveLength(0);
+        expect(kit.repo.approvals).toEqual([]);
+
+        kit.repo.personName = 'Żaneta Gęślarz-Łoś';
+        await register({ gdFileId: SIGNED_ID, kind: 'LETTER_DOC' }, true);
+        expect(kit.repo.signatures).toHaveLength(1);
+    });
+
+    it.each([
+        ['DRIVE_FILE', 'LETTER_DOC'],
+        ['LETTER_DOC', 'DRIVE_FILE'],
+    ])('ten sam plik zarejestrowany jako %s, potem jako %s: 409 zamiast pozornego sukcesu', async (first, second) => {
+        await register({ gdFileId: SIGNED_ID, kind: first });
+        const approvals = kit.repo.approvals.length;
+
+        expect((await rejected(register({ gdFileId: SIGNED_ID, kind: second }))).status).toBe(409);
+        expect(kit.repo.signatures).toHaveLength(1);
+        expect(kit.repo.approvals).toHaveLength(approvals);
+    });
+
+    it('człowiek bez zapamiętanego certyfikatu: pierwszy certyfikat zostaje zapamiętany', async () => {
+        kit.repo.personCerts.delete(PERSON_ID);
+
+        await register({ gdFileId: SIGNED_ID, kind: 'DRIVE_FILE' });
+
+        expect(kit.repo.personCerts.get(PERSON_ID)?.certSerial).toBe(identity.serialHex);
     });
 });
 

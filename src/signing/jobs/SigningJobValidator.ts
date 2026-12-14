@@ -202,6 +202,19 @@ export default class SigningJobValidator {
         return index;
     }
 
+    /** Rejestracja podpisanego PDF-a z Dysku: `kind` jest wymagany, bez domyslnej wartosci. */
+    static parseRegisterSigned(body: any): { gdFileId: string; kind: SourceKind } {
+        if (!SigningJobValidator.isDriveId(body?.gdFileId))
+            return bad('Nieprawidłowy identyfikator pliku z Dysku Google.');
+        return { gdFileId: body.gdFileId, kind: SigningJobValidator.parseSignedKind(body.kind) };
+    }
+
+    static parseSignedKind(kind: unknown): SourceKind {
+        if (kind !== 'LETTER_DOC' && kind !== 'DRIVE_FILE')
+            return bad('Wskaż, co jest podpisane: samo pismo (LETTER_DOC) czy załącznik (DRIVE_FILE).');
+        return kind;
+    }
+
     static assertPdfUpload(file: { buffer?: Buffer; size?: number } | undefined): Buffer {
         const bytes = file?.buffer;
         if (!bytes || bytes.length === 0)

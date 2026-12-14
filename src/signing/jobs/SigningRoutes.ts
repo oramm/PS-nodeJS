@@ -19,7 +19,9 @@ import { SystemRoleName } from '../../types/sessionTypes';
  *      GET  /signingJob/:id                   (odpytywanie stanu)
  *      GET  /signingJob/:id/file/:index/preview
  *      POST /signingJob/:id/cancel            { reason? }
- *      POST /letter/:id/signedPdf             (multipart, pole "file") - "Wgraj podpisany"
+ *      POST /letter/:id/signedPdf             (multipart, pola "file" i "kind") - "Wgraj podpisany"; albo JSON
+ *                                             { gdFileId, kind: LETTER_DOC | DRIVE_FILE } - rejestracja podpisanego
+ *                                             PDF-a, ktory juz lezy w folderze pisma (nic nie wgrywa)
  *      GET  /letter/:id/signatures            podpisane pliki pisma (okno podpisu, plakietka)
  *      POST /letters/signatureSummary         { letterIds } - plakietki calej listy pism jednym zapytaniem
  *      GET  /offer/:id/signableFiles          pliki z folderu "Oferta" oferty zewnetrznej
@@ -33,6 +35,9 @@ import { SystemRoleName } from '../../types/sessionTypes';
  *      POST /contract/:id/signedPdf           (multipart, pole "file") - "Wgraj podpisany" dla umowy
  *      GET  /contract/:id/signatures          podpisane dokumenty umowy
  *    Zadna trasa podpisu nie jest na allowliscie rol zakresowych (projectScopedPolicy): te role dostaja 403.
+ *    Agent osoby (isPersonAgent) wchodzi tylko na trzy trasy pisma: signedPdf, signatures i signatureSummary;
+ *    resztę (zlecenia, podglad, oferta, umowa, program) ma zamknieta, bo wymagaja karty czlowieka.
+ *    Wspolny token agenta (bez isPersonAgent) nie wchodzi nigdzie.
  *      GET  /signing/program/download         instalator ENVI Podpis (assets/signing/EnviPodpis.exe)
  *      GET  /signing/program/info             { available, version } - wersja tego instalatora
  *
@@ -61,13 +66,21 @@ const SIGNING_ROLES: ReadonlySet<SystemRoleName> = new Set([
     SystemRoleName.ENVI_EMPLOYEE,
 ]);
 
-/** Zwraca osobe z sesji. Tozsamosc maszynowa (token agenta) nie podpisuje: karta jest czlowieka. */
-function requirePerson(req: Request, res: Response): number {
+/**
+ * Zwraca osobe z sesji. Tozsamosc maszynowa nie podpisuje: karta jest czlowieka. Wyjatek tylko tam,
+ * gdzie `allowPersonAgent`: agent osoby (jej klucz, nie wspolny token) rejestruje podpis zlozony
+ * przez te osobe, a o certyfikacie rozstrzyga kontroler.
+ */
+function requirePerson(req: Request, res: Response, allowPersonAgent = false): number {
     const userData = req.session?.userData;
     if (!userData) {
         throw new SigningJobError('FORBIDDEN', 'Użytkownik niezalogowany', 401);
     }
-    if (res.locals?.authenticatedMachine === true) throw forbidden();
+    if (
+        res.locals?.authenticatedMachine === true &&
+        !(allowPersonAgent && userData.isPersonAgent === true)
+    )
+        throw forbidden();
     // Podpisuja tylko pracownicy ENVI. Role zakresowe odcina juz projectScopedPolicy, ale
     // wspolpracownik i uzytkownik zewnetrzny przechodza przez nia bez ograniczen - stad lista tutaj.
     if (!SIGNING_ROLES.has(userData.systemRoleName)) throw forbidden();
@@ -222,9 +235,9 @@ export function registerSigningRoutes(
     );
 
     // Autoryzacja przed odczytem pliku, zeby anonim nie zmuszal serwera do buforowania.
-    const receiveUpload = (req: Request, res: Response, next: NextFunction) => {
+    const receiveUpload = (allowPersonAgent: boolean) => (req: Request, res: Response, next: NextFunction) => {
         try {
-            requirePerson(req, res);
+            requirePerson(req, res, allowPersonAgent);
         } catch (error) {
             return next(error);
         }
@@ -240,16 +253,29 @@ export function registerSigningRoutes(
 
     app.post(
         '/letter/:id/signedPdf',
-        receiveUpload,
+        receiveUpload(true),
         wrap(async (req, res) => {
-            const personId = requirePerson(req, res);
+            const personId = requirePerson(req, res, true);
+            const byAgent = req.session.userData?.isPersonAgent === true;
+            // Bez pliku w multipart: rejestracja pliku, ktory juz lezy na Dysku (ciało JSON).
+            const isMultipart = String(req.headers?.['content-type'] ?? '').toLowerCase().startsWith('multipart/');
             res.send(
-                await controller.uploadSigned(
-                    personId,
-                    Number(req.params.id),
-                    req.file,
-                    req.projectScope
-                )
+                req.file || isMultipart
+                    ? await controller.uploadSigned(
+                          personId,
+                          Number(req.params.id),
+                          req.file,
+                          req.projectScope,
+                          byAgent,
+                          req.body?.kind
+                      )
+                    : await controller.registerSignedFromDrive(
+                          personId,
+                          Number(req.params.id),
+                          req.body,
+                          req.projectScope,
+                          byAgent
+                      )
             );
         })
     );
@@ -257,7 +283,7 @@ export function registerSigningRoutes(
     app.get(
         '/letter/:id/signatures',
         wrap(async (req, res) => {
-            requirePerson(req, res);
+            requirePerson(req, res, true);
             res.send(
                 await controller.listLetterSignatures(Number(req.params.id), req.projectScope)
             );
@@ -267,7 +293,7 @@ export function registerSigningRoutes(
     app.post(
         '/letters/signatureSummary',
         wrap(async (req, res) => {
-            requirePerson(req, res);
+            requirePerson(req, res, true);
             res.send(await controller.summarizeLetterSignatures(req.body, req.projectScope));
         })
     );
@@ -317,7 +343,7 @@ export function registerSigningRoutes(
 
     app.post(
         '/offer/:id/signedPdf',
-        receiveUpload,
+        receiveUpload(false),
         wrap(async (req, res) => {
             const personId = requirePerson(req, res);
             res.send(
@@ -386,7 +412,7 @@ export function registerSigningRoutes(
 
     app.post(
         '/contract/:id/signedPdf',
-        receiveUpload,
+        receiveUpload(false),
         wrap(async (req, res) => {
             const personId = requirePerson(req, res);
             res.send(

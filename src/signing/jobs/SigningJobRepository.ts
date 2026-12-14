@@ -1,6 +1,10 @@
 import mysql from 'mysql2/promise';
 import ToolsDb from '../../tools/ToolsDb';
 import Setup from '../../setup/Setup';
+import LetterRepository from '../../letters/LetterRepository';
+
+/** Wspolna tresc zdarzenia: podpis mogl powstac poza PS (karta, program, wgranie). */
+const APPROVED_BY_SIGNATURE = 'Zatwierdzone podpisem';
 
 export type JobStatus =
     | 'created'
@@ -554,9 +558,8 @@ export default class SigningJobRepository {
     }
 
     /**
-     * Podpis pisma wychodzacego zatwierdza je na osobe podpisujaca: status, autor (decyzja wlasciciela
-     * z 2026-07-31, jak `LettersController.approveLetter`) i zdarzenie APPROVED - w transakcji zlecenia.
-     * Pismo juz zatwierdzone albo wyslane zostaje bez zmian, bez drugiego zdarzenia.
+     * Podpis pisma wychodzacego zatwierdza je na osobe podpisujaca; regula zatwierdzenia
+     * jest jedna, w `LetterRepository.approve`, i dziala w transakcji zlecenia.
      * @returns czy pismo zostalo zatwierdzone tym wywolaniem
      */
     async approveLetterAfterSigning(
@@ -564,19 +567,9 @@ export default class SigningJobRepository {
         personId: number,
         conn: mysql.PoolConnection
     ): Promise<boolean> {
-        const result = await ToolsDb.executeSQL(
-            `UPDATE Letters SET Status = 'Zatwierdzony', EditorId = ?
-             WHERE Id = ? AND IsOur = 1 AND COALESCE(Status, '') NOT IN ('Zatwierdzony', 'Wysłany')`,
-            [personId, letterId],
-            conn
-        );
-        if (result.affectedRows !== 1) return false;
-        await ToolsDb.executeSQL(
-            `INSERT INTO LetterEvents (LetterId, EditorId, EventType, Comment) VALUES (?, ?, ?, ?)`,
-            [letterId, personId, Setup.LetterEventType.APPROVED, 'Zatwierdzone podpisem w PS'],
-            conn
-        );
-        return true;
+        return (
+            await new LetterRepository().approve(letterId, personId, APPROVED_BY_SIGNATURE, conn)
+        ).approved;
     }
 
     async insertSignature(
@@ -662,6 +655,15 @@ export default class SigningJobRepository {
             certSubjectCn: row.CertSubjectCn,
             signedAt: new Date(row.SignedAt),
         }));
+    }
+
+    async findPersonName(personId: number): Promise<string> {
+        const rows = (await ToolsDb.getQueryCallbackAsync(
+            `SELECT Name, Surname FROM Persons WHERE Id = ?`,
+            undefined,
+            [personId]
+        )) as any[];
+        return rows[0] ? `${rows[0].Name ?? ''} ${rows[0].Surname ?? ''}`.trim() : '';
     }
 
     async findPersonCertificate(

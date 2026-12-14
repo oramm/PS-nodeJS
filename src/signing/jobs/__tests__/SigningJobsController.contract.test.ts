@@ -435,6 +435,8 @@ describe('Wgraj podpisany dla umowy', () => {
                 certSerial: identity.serialHex,
             }),
         ]);
+        // Zatwierdzanie dotyczy tylko pisma wychodzącego, nie oferty ani umowy.
+        expect(kit.repo.approvals).toEqual([]);
     });
 
     it('Umowa.pdf (bez -sig) dostaje sufiks _pdp', async () => {

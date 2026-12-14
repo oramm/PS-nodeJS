@@ -26,6 +26,7 @@ import SigningJobRepository, {
     JobStatus,
     LetterContext,
     NewJobFile,
+    PersonCertificateRecord,
     SignatureMethod,
     SignatureRecord,
     SignatureSourceType,
@@ -220,6 +221,14 @@ export interface ProgramPreparedFile {
     pages: number;
     checkCode: string;
     hashToSign: string;
+}
+
+/** Wynik sprawdzenia podpisanego PDF-a: certyfikat, zapamietany certyfikat osoby i czas sprawdzenia. */
+interface VerifiedUpload {
+    verified: ReturnType<typeof verifySigningCertificate>;
+    known: PersonCertificateRecord | undefined;
+    changed: boolean;
+    now: Date;
 }
 
 export interface ManualUploadResult {
@@ -1736,15 +1745,99 @@ export default class SigningJobsController {
     /**
      * Reczne wgranie PDF podpisanego gdzie indziej. Podpis jest sprawdzany kryptograficznie
      * (validate z SIG-1) i tym samym zestawem kontroli certyfikatu co podpis z programu.
-     * Zawartosc nie jest dopasowywana do pisma - wybor nalezy do uzytkownika.
+     * Zawartosc nie jest dopasowywana do pisma - wybor nalezy do uzytkownika. `kind` mowi, co wgrano:
+     * tylko samo pismo je zatwierdza. Bez `kind` (strona sprzed tej zmiany) powstaje sam wpis.
      */
     async uploadSigned(
         personId: number,
         letterId: number,
-        file: { buffer?: Buffer; size?: number } | undefined,
-        scope?: ProjectScope
+        file: { buffer?: Buffer; size?: number; originalname?: string } | undefined,
+        scope?: ProjectScope,
+        byAgent = false,
+        kind?: unknown
     ): Promise<ManualUploadResult> {
-        return this.uploadSignedTo({ type: 'LETTER', id: letterId }, personId, file, scope);
+        return this.uploadSignedTo(
+            { type: 'LETTER', id: letterId },
+            personId,
+            file,
+            scope,
+            byAgent,
+            kind === undefined ? undefined : SigningJobValidator.parseSignedKind(kind)
+        );
+    }
+
+    /**
+     * Rejestracja podpisanego PDF-a, ktory juz lezy w folderze pisma (podpisany poza PS).
+     * Nic nie wgrywa, nie przenosi i nie wyrzuca do kosza: dopisuje tylko wpis o podpisie.
+     * Podpis i certyfikat sprawdzane tak samo jak przy wgraniu pliku.
+     */
+    async registerSignedFromDrive(
+        personId: number,
+        letterId: number,
+        body: unknown,
+        scope?: ProjectScope,
+        byAgent = false
+    ): Promise<ManualUploadResult> {
+        const { gdFileId, kind } = SigningJobValidator.parseRegisterSigned(body);
+        const source = await this.resolveSource({ type: 'LETTER', id: letterId }, scope);
+        const located = await this.getSourceFile(source, gdFileId);
+        if (!located)
+            return fail('NOT_FOUND', 'Tego pliku nie ma w folderze pisma (albo jest w koszu).', 404);
+        const meta = located.meta;
+        if (meta.mimeType !== MIME_PDF)
+            return fail('UPLOAD_REJECTED', 'To nie jest plik PDF. Wskaż podpisany PDF.', 422);
+        if (meta.size !== undefined && meta.size > MAX_PDF_BYTES)
+            return fail('UPLOAD_REJECTED', `Plik jest za duży (limit ${MAX_FILE_SIZE_MB} MB).`, 422);
+
+        // Ponowienie po zerwanym polaczeniu: ten plik jest juz zarejestrowany przy tym pismie.
+        const existing = (await this.deps.repository.listSignaturesByLetterIds([letterId]))
+            .find((record) => record.signedGdFileId === meta.id);
+        const isLetterDoc = kind === 'LETTER_DOC';
+        const sourceType = isLetterDoc ? source.signatureTypes.mainDoc : source.signatureTypes.file;
+        if (existing && existing.sourceType !== sourceType)
+            return fail(
+                'UPLOAD_REJECTED',
+                `Ten plik jest już zarejestrowany jako ${isLetterDoc ? 'załącznik, a nie samo pismo' : 'samo pismo, a nie załącznik'}. Nic nie zmieniono.`,
+                409
+            );
+        if (existing)
+            return {
+                signedGdFileId: existing.signedGdFileId,
+                signedName: existing.signedName,
+                signedUrl: driveUrl(existing.signedGdFileId),
+                signerName: existing.certSubjectCn,
+                certChangedWarning: false,
+            };
+
+        const bytes = SigningJobValidator.assertPdfUpload({
+            buffer: await this.deps.drive.downloadFile(meta.id),
+        });
+        const check = await this.verifySignedPdf(bytes, personId, byAgent);
+        try {
+            await this.deps.runInTransaction((conn) =>
+                this.saveManualSignature(
+                    source,
+                    personId,
+                    check,
+                    {
+                        sourceType,
+                        sourceGdFileId: isLetterDoc ? source.mainDoc?.gdFileId ?? null : null,
+                        signedGdFileId: meta.id,
+                        signedName: meta.name,
+                        approveLetter: isLetterDoc,
+                    },
+                    conn
+                )
+            );
+        } catch (error) {
+            console.error('[Signing] Rejestracja podpisanego pliku z Dysku nieudana:', error);
+            return fail(
+                'DRIVE_FAILED',
+                'Nie udało się zapisać podpisu w PS. Plik na Dysku został bez zmian - spróbuj ponownie.',
+                500
+            );
+        }
+        return this.manualUploadResult(meta.id, meta.name, check);
     }
 
     /** "Wgraj podpisany" dla oferty: plik trafia do folderu "Oferta" pod wlasna nazwa. */
@@ -1766,15 +1859,16 @@ export default class SigningJobsController {
         return this.uploadSignedTo({ type: 'CONTRACT', id: contractId }, personId, file, scope);
     }
 
-    private async uploadSignedTo(
-        ref: SigningSourceRef,
+    /**
+     * Sprawdza podpis w PDF (validate z SIG-1) i certyfikat tym samym zestawem kontroli dla
+     * kazdej drogi wejscia. Agent osoby rejestruje tylko podpis wystawiony na jej imie i nazwisko z PS;
+     * zapamietany certyfikat nie wystarcza, bo pierwszy wgrany w przegladarce mogl byc cudzy.
+     */
+    private async verifySignedPdf(
+        bytes: Buffer,
         personId: number,
-        file: { buffer?: Buffer; size?: number; originalname?: string } | undefined,
-        scope?: ProjectScope
-    ): Promise<ManualUploadResult> {
-        const source = await this.resolveSource(ref, scope);
-        const bytes = SigningJobValidator.assertPdfUpload(file);
-
+        byAgent: boolean
+    ): Promise<VerifiedUpload> {
         let check;
         try {
             check = validate(bytes);
@@ -1800,10 +1894,104 @@ export default class SigningJobsController {
             return fail('UPLOAD_REJECTED', 'Certyfikat w podpisie nie zgadza się z łańcuchem.', 422);
 
         const known = await this.deps.repository.findPersonCertificate(personId);
+        if (
+            byAgent &&
+            !certificateNamesPerson(
+                verified.subjectCn,
+                await this.deps.repository.findPersonName(personId)
+            )
+        )
+            return fail(
+                'UPLOAD_REJECTED',
+                `Agent rejestruje tylko podpis osoby, w której imieniu działa, a ten złożył(a): ${verified.subjectCn}. Jeśli to właściwy podpis, wgraj plik sam w PS.`,
+                422
+            );
         const changed =
             !!known &&
             (known.certSerial !== verified.serial ||
                 known.certIssuerSha256 !== verified.issuerSha256);
+        return { verified, known, changed, now };
+    }
+
+    /** Wpis o podpisie, zapamietanie pierwszego certyfikatu i zatwierdzenie pisma - w jednej transakcji. */
+    private async saveManualSignature(
+        source: SigningSource,
+        personId: number,
+        check: VerifiedUpload,
+        entry: {
+            sourceType: SignatureSourceType;
+            sourceGdFileId: string | null;
+            signedGdFileId: string;
+            signedName: string;
+            approveLetter: boolean;
+        },
+        conn: Connection
+    ): Promise<void> {
+        const { verified, known, now } = check;
+        // Przed wpisem o podpisie: jego klucz obcy blokuje pismo wspoldzielenie, a zatwierdzenie
+        // na wylacznosc, wiec odwrotna kolejnosc zakleszcza dwa rownolegle wgrania.
+        if (entry.approveLetter)
+            await this.deps.repository.approveLetterAfterSigning(source.ref.id, personId, conn);
+        await this.deps.repository.insertSignature(
+            {
+                sourceType: entry.sourceType,
+                sourceGdFileId: entry.sourceGdFileId,
+                signedGdFileId: entry.signedGdFileId,
+                signedName: entry.signedName,
+                letterId: source.ref.type === 'LETTER' ? source.ref.id : null,
+                offerId: source.ref.type === 'OFFER' ? source.ref.id : null,
+                contractId: source.ref.type === 'CONTRACT' ? source.ref.id : null,
+                method: 'MANUAL_UPLOAD',
+                certSubjectCn: verified.subjectCn,
+                certSerial: verified.serial,
+                certIssuer: verified.issuerCn,
+                signerPersonId: personId,
+                jobId: null,
+                signedAt: now,
+            },
+            conn
+        );
+        if (!known) {
+            await this.deps.repository.rememberPersonCertificate(
+                {
+                    personId,
+                    certSerial: verified.serial,
+                    certIssuerSha256: verified.issuerSha256,
+                    certSubjectCn: verified.subjectCn,
+                    firstJobId: null,
+                },
+                conn
+            );
+        }
+    }
+
+    private manualUploadResult(
+        signedGdFileId: string,
+        signedName: string,
+        check: VerifiedUpload
+    ): ManualUploadResult {
+        return {
+            signedGdFileId,
+            signedName,
+            signedUrl: driveUrl(signedGdFileId),
+            signerName: check.verified.subjectCn,
+            certChangedWarning: check.changed,
+        };
+    }
+
+    private async uploadSignedTo(
+        ref: SigningSourceRef,
+        personId: number,
+        file: { buffer?: Buffer; size?: number; originalname?: string } | undefined,
+        scope?: ProjectScope,
+        byAgent = false,
+        kind?: SourceKind
+    ): Promise<ManualUploadResult> {
+        const isAttachment = kind === 'DRIVE_FILE';
+        const source = await this.resolveSource(ref, scope);
+        const bytes = SigningJobValidator.assertPdfUpload(file);
+        const check = await this.verifySignedPdf(bytes, personId, byAgent);
+        const { now } = check;
 
         // --- Dopiero tu zapis na Dysk. ---
         const mainDocId = source.mainDoc?.gdFileId ?? null;
@@ -1811,9 +1999,9 @@ export default class SigningJobsController {
         const taken = new Set(
             (await this.deps.drive.listFolder(source.gdFolderId)).map((f) => f.name)
         );
-        // Zrodlo z dokumentem glownym: nazwa od niego. Bez niego (oferta): nazwa wgranego pliku;
+        // Zrodlo z dokumentem glownym: nazwa od niego. Bez niego (oferta) i zalacznik: nazwa wgranego pliku;
         // gdy juz wyglada na podpisana kopie ("…-sig.pdf") i jest wolna, zostaje bez zmian.
-        const uploadedName = source.mainDoc ? null : uploadedFileName(file?.originalname);
+        const uploadedName = source.mainDoc && !isAttachment ? null : uploadedFileName(file?.originalname);
         const lowerTaken = new Set([...taken].map((n) => n.toLowerCase()));
         const name =
             uploadedName && source.isSignedCopy(uploadedName) && !lowerTaken.has(uploadedName.toLowerCase())
@@ -1834,39 +2022,23 @@ export default class SigningJobsController {
             const back = await this.deps.drive.getFile(created.id);
             if (!back || back.trashed || !(back.parents ?? []).includes(source.gdFolderId))
                 throw new Error(`Plik nie pojawił się w folderze ${source.genitive} po zapisie.`);
-            await this.deps.runInTransaction(async (conn) => {
-                await this.deps.repository.insertSignature(
+            await this.deps.runInTransaction((conn) =>
+                this.saveManualSignature(
+                    source,
+                    personId,
+                    check,
                     {
-                        sourceType: source.signatureTypes.mainDoc,
-                        sourceGdFileId: mainDocId,
+                        sourceType: isAttachment
+                            ? source.signatureTypes.file
+                            : source.signatureTypes.mainDoc,
+                        sourceGdFileId: isAttachment ? null : mainDocId,
                         signedGdFileId: created.id,
                         signedName: name,
-                        letterId: source.ref.type === 'LETTER' ? source.ref.id : null,
-                        offerId: source.ref.type === 'OFFER' ? source.ref.id : null,
-                        contractId: source.ref.type === 'CONTRACT' ? source.ref.id : null,
-                        method: 'MANUAL_UPLOAD',
-                        certSubjectCn: verified.subjectCn,
-                        certSerial: verified.serial,
-                        certIssuer: verified.issuerCn,
-                        signerPersonId: personId,
-                        jobId: null,
-                        signedAt: now,
+                        approveLetter: kind === 'LETTER_DOC',
                     },
                     conn
-                );
-                if (!known) {
-                    await this.deps.repository.rememberPersonCertificate(
-                        {
-                            personId,
-                            certSerial: verified.serial,
-                            certIssuerSha256: verified.issuerSha256,
-                            certSubjectCn: verified.subjectCn,
-                            firstJobId: null,
-                        },
-                        conn
-                    );
-                }
-            });
+                )
+            );
         } catch (error) {
             if (createdId) {
                 try {
@@ -1882,14 +2054,23 @@ export default class SigningJobsController {
                 502
             );
         }
-        return {
-            signedGdFileId: createdId as string,
-            signedName: name,
-            signedUrl: driveUrl(createdId as string),
-            signerName: verified.subjectCn,
-            certChangedWarning: changed,
-        };
+        return this.manualUploadResult(createdId as string, name, check);
     }
+}
+
+/** Imie i nazwisko z PS zawarte w nazwie z certyfikatu; certyfikat moze miec tez drugie imie. */
+function certificateNamesPerson(subjectCn: string, personName: string): boolean {
+    const words = (text: string) =>
+        text
+            .toLowerCase()
+            .replace(/ł/g, 'l')
+            .normalize('NFD')
+            .replace(/\p{M}/gu, '')
+            .split(/[^a-z]+/)
+            .filter(Boolean);
+    const inCertificate = new Set(words(subjectCn));
+    const person = words(personName);
+    return person.length > 1 && person.every((word) => inCertificate.has(word));
 }
 
 /** Domyslne zaleznosci produkcyjne (bez Dysku: tego dostarcza router). */

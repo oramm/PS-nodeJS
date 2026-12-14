@@ -331,6 +331,9 @@ export class FakeDrive implements SigningDrive {
 
 // ------------------------------------------------------------------ Repozytorium w pamieci
 
+/** Jedno polaczenie transakcji: zapis bez niego albo z innym wywraca test. */
+const TEST_CONN = {} as any;
+
 export class FakeRepository {
     jobs: JobRecord[] = [];
     filesByJob = new Map<number, JobFileRecord[]>();
@@ -340,9 +343,12 @@ export class FakeRepository {
     offers = new Map<number, OfferContext>();
     contracts = new Map<number, ContractContext>();
     failSignatureInsert = false;
+    personName = 'Żaneta Gęślarz-Łoś';
     /** Status pisma w bazie (brak wpisu = pusty status, jak w starych pismach). */
     letterStatuses = new Map<number, string>();
     approvals: Array<{ letterId: number; personId: number }> = [];
+    /** Kolejnosc zapisow: odwrotna przy wgraniu zakleszcza dwa rownolegle. */
+    writeOrder: string[] = [];
     private nextJob = 1;
     private nextFile = 1;
 
@@ -491,7 +497,9 @@ export class FakeRepository {
         return n;
     }
 
-    async approveLetterAfterSigning(letterId: number, personId: number) {
+    async approveLetterAfterSigning(letterId: number, personId: number, conn: unknown) {
+        expect(conn).toBe(TEST_CONN);
+        this.writeOrder.push('approve');
         const status = this.letterStatuses.get(letterId) ?? '';
         if (!this.letters.get(letterId)?.isOur || ['Zatwierdzony', 'Wysłany'].includes(status)) return false;
         this.letterStatuses.set(letterId, 'Zatwierdzony');
@@ -499,7 +507,9 @@ export class FakeRepository {
         return true;
     }
 
-    async insertSignature(signature: NewSignature) {
+    async insertSignature(signature: NewSignature, conn: unknown) {
+        expect(conn).toBe(TEST_CONN);
+        this.writeOrder.push('signature');
         if (this.failSignatureInsert) throw new Error('baza niedostępna');
         this.signatures.push(signature);
         return this.signatures.length;
@@ -537,6 +547,10 @@ export class FakeRepository {
             .sort((a, b) => b.signedAt.getTime() - a.signedAt.getTime() || b.id - a.id);
     }
 
+    async findPersonName() {
+        return this.personName;
+    }
+
     async findPersonCertificate(personId: number) {
         return this.personCerts.get(personId);
     }
@@ -545,6 +559,7 @@ export class FakeRepository {
         personId: number;
         certSerial: string;
         certIssuerSha256: string;
+        certSubjectCn: string;
     }) {
         if (!this.personCerts.has(data.personId))
             this.personCerts.set(data.personId, {
@@ -698,7 +713,21 @@ export async function makeKit(allowlist: TrustedCa[]): Promise<Kit> {
         repository: repo as unknown as SigningJobRepository,
         drive,
         now: () => clock.now,
-        runInTransaction: (cb) => cb(undefined as any),
+        // Jak w bazie: blad cofa wszystko, co zapisano w transakcji.
+        runInTransaction: async (cb) => {
+            const before = {
+                signatures: [...repo.signatures],
+                approvals: [...repo.approvals],
+                letterStatuses: new Map(repo.letterStatuses),
+                personCerts: new Map(repo.personCerts),
+            };
+            try {
+                return await cb(TEST_CONN);
+            } catch (error) {
+                Object.assign(repo, before);
+                throw error;
+            }
+        },
         assertLetterInScope: async (letterId, scope) => {
             scopeCalls.push({ letterId, scope });
             if (rejectScope.value)

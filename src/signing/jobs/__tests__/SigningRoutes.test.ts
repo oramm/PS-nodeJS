@@ -67,6 +67,7 @@ describe('SigningRoutes', () => {
             getPreview: jest.fn().mockResolvedValue({ bytes: Buffer.from('%PDF-x'), fileName: 'Żółć.pdf' }),
             cancelOwnJob: jest.fn().mockResolvedValue({ status: 'cancelled' }),
             uploadSigned: jest.fn().mockResolvedValue({ signedName: 'x' }),
+            registerSignedFromDrive: jest.fn().mockResolvedValue({ signedName: 'z' }),
             listLetterSignatures: jest.fn().mockResolvedValue({ letterId: 7, signatures: [] }),
             summarizeLetterSignatures: jest.fn().mockResolvedValue({ summary: {} }),
             getJobForProgram: jest.fn().mockResolvedValue({ status: 'created' }),
@@ -134,6 +135,81 @@ describe('SigningRoutes', () => {
         expect(anonymous.mock.calls[0][0].status).toBe(401);
         expect(machine.mock.calls[0][0].status).toBe(403);
         for (const fn of Object.values(controller) as jest.Mock[]) expect(fn).not.toHaveBeenCalled();
+    });
+
+    describe('agent osoby (klucz agenta tej osoby, isPersonAgent)', () => {
+        const AGENT = { ...PERSON, isPersonAgent: true };
+        const OPEN_FOR_AGENT = ['POST /letter/:id/signedPdf', 'GET /letter/:id/signatures', 'POST /letters/signatureSummary'];
+        const agentReq = (extra: any = {}) => ({
+            params: { id: '5', index: '0', gdFileId: 'abcdefghijklmnopqrstuvwxyz', page: '1' },
+            body: { letterIds: [5] },
+            session: { userData: AGENT },
+            ...extra,
+        });
+
+        it('wchodzi na trzy trasy pisma, jako ta osoba i ze znakiem agenta', async () => {
+            const scope = { projectOurIds: ['A'] };
+
+            for (const key of OPEN_FOR_AGENT) {
+                const next = await call(routes[key], agentReq({ projectScope: scope }), makeRes({ authenticatedMachine: true }));
+                expect(next).not.toHaveBeenCalled();
+            }
+
+            expect(controller.registerSignedFromDrive).toHaveBeenCalledWith(125, 5, { letterIds: [5] }, scope, true);
+            expect(controller.listLetterSignatures).toHaveBeenCalledWith(5, scope);
+            expect(controller.summarizeLetterSignatures).toHaveBeenCalledWith({ letterIds: [5] }, scope);
+        });
+
+        it('na wszystkich pozostałych trasach sesyjnych dostaje 403, a kontroler nie jest wołany', async () => {
+            for (const key of SESSION_ROUTES.filter((route) => !OPEN_FOR_AGENT.includes(route))) {
+                const next = jest.fn();
+                // Trasy z plikiem mają strażnika przed multerem: pierwszy handler; reszta: ostatni.
+                const handler = key.endsWith('/signedPdf') ? routes[key][0] : routes[key][routes[key].length - 1];
+                await handler(agentReq(), makeRes({ authenticatedMachine: true }), next);
+                expect(next.mock.calls[0]?.[0]).toMatchObject({ status: 403 });
+            }
+            for (const fn of Object.values(controller)) expect(fn).not.toHaveBeenCalled();
+        });
+
+        it('wspólny token agenta (bez isPersonAgent) ma 403 także na trzech trasach pisma', async () => {
+            for (const key of OPEN_FOR_AGENT) {
+                const next = await call(
+                    routes[key],
+                    agentReq({ session: { userData: PERSON } }),
+                    makeRes({ authenticatedMachine: true })
+                );
+                expect(next.mock.calls[0][0]).toMatchObject({ status: 403 });
+            }
+            for (const fn of Object.values(controller)) expect(fn).not.toHaveBeenCalled();
+        });
+
+        it('rola spoza pracowników ENVI nie przechodzi także jako agent', async () => {
+            const next = await call(
+                routes['GET /letter/:id/signatures'],
+                agentReq({ session: { userData: { ...AGENT, systemRoleName: 'EXTERNAL_USER' } } }),
+                makeRes({ authenticatedMachine: true })
+            );
+
+            expect(next.mock.calls[0][0]).toMatchObject({ status: 403 });
+        });
+    });
+
+    it('POST /letter/:id/signedPdf: z plikiem (multipart) wgrywa, z ciałem JSON rejestruje plik z Dysku', async () => {
+        const file = { buffer: Buffer.from('%PDF-1.4'), size: 8 };
+        const body = { gdFileId: 'SIGNED_ELSEWHERE_0001', kind: 'LETTER_DOC' };
+
+        await call(routes['POST /letter/:id/signedPdf'], { params: { id: '5' }, session: { userData: PERSON }, file, body: { kind: 'DRIVE_FILE' } }, makeRes());
+        await call(routes['POST /letter/:id/signedPdf'], { params: { id: '5' }, session: { userData: PERSON }, body }, makeRes());
+        await call(
+            routes['POST /letter/:id/signedPdf'],
+            { params: { id: '5' }, session: { userData: PERSON }, headers: { 'content-type': 'multipart/form-data; boundary=x' }, body: {} },
+            makeRes()
+        );
+
+        expect(controller.uploadSigned).toHaveBeenNthCalledWith(1, 125, 5, file, undefined, false, 'DRIVE_FILE');
+        expect(controller.registerSignedFromDrive).toHaveBeenCalledWith(125, 5, body, undefined, false);
+        // multipart bez pliku zostaje po stronie wgrywania: "Nie otrzymano pliku"
+        expect(controller.uploadSigned).toHaveBeenNthCalledWith(2, 125, 5, undefined, undefined, false, undefined);
     });
 
     it.each(['ENVI_COOPERATOR', 'EXTERNAL_USER', 'CONTRACT_WORKER', 'CLIENT', undefined])(

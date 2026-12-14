@@ -21,6 +21,15 @@ import { AGENT_SYSTEM_EMAIL } from '../setup/Sessions/agentTokenAuth';
 import Setup from '../setup/Setup';
 import { numberSeriesMember } from './incomingLetterNumber';
 
+export type LetterApprovalResult = {
+    /** Pismo zostało zatwierdzone tym wywołaniem (status i autor ustawione). */
+    approved: boolean;
+    /** Dopisano zdarzenie APPROVED. */
+    eventAdded: boolean;
+    /** Status pisma w bazie po wywołaniu ('' gdy pusty). */
+    status: string;
+};
+
 export type LetterSearchParams = {
     projectId?: string;
     _project?: ProjectData;
@@ -190,6 +199,58 @@ export default class LetterRepository extends BaseRepository<Letter> {
                 .map((entity) => `${entity.LetterRole}:${entity.EntityId}`)
                 .sort(),
         };
+    }
+
+    /**
+     * Jedyna reguła zatwierdzenia pisma wychodzącego: status "Zatwierdzony", autor i zdarzenie APPROVED.
+     * Woła się ją w transakcji wołającego (zatwierdzenie ręczne, edycja, podpis).
+     *
+     * `editedFrom` to status SPRZED edycji: edit() zapisał już "Zatwierdzony", więc o tym,
+     * czy to nowe zatwierdzenie, decyduje stan wcześniejszy, nie bieżący.
+     * Wysłane i zatwierdzone ze zdarzeniem zostają bez zmian. Dwa wyjątki z danych: pismo bez
+     * statusu z istniejącym APPROVED (stare zatwierdzenia) dostaje tylko status i autora, a pismo
+     * "Zatwierdzony" bez zdarzenia (status wpisany wprost) dostaje brakujące zdarzenie.
+     */
+    async approve(
+        letterId: number,
+        personId: number,
+        comment: string | null,
+        conn: mysql.PoolConnection,
+        editedFrom?: string | null
+    ): Promise<LetterApprovalResult> {
+        const rows = (await ToolsDb.getQueryCallbackAsync(
+            `SELECT Status, IsOur FROM Letters WHERE Id = ? FOR UPDATE`,
+            conn,
+            [letterId]
+        )) as any[];
+        const current: string = rows[0]?.Status ?? '';
+        const unchanged = { approved: false, eventAdded: false, status: current };
+        if (!rows.length || !rows[0].IsOur) return unchanged;
+        const before = editedFrom !== undefined ? editedFrom ?? '' : current;
+        if (current === 'Wysłany') return unchanged;
+
+        let eventAdded = true;
+        if (before === '' || before === 'Zatwierdzony') {
+            const events = (await ToolsDb.getQueryCallbackAsync(
+                `SELECT Id FROM LetterEvents WHERE LetterId = ? AND EventType = ? LIMIT 1`,
+                conn,
+                [letterId, Setup.LetterEventType.APPROVED]
+            )) as any[];
+            eventAdded = events.length === 0;
+            if (before === 'Zatwierdzony' && !eventAdded) return unchanged;
+        }
+        await ToolsDb.executeSQL(
+            `UPDATE Letters SET Status = 'Zatwierdzony', EditorId = ? WHERE Id = ?`,
+            [personId, letterId],
+            conn
+        );
+        if (eventAdded)
+            await ToolsDb.executeSQL(
+                `INSERT INTO LetterEvents (LetterId, EditorId, EventType, Comment) VALUES (?, ?, ?, ?)`,
+                [letterId, personId, Setup.LetterEventType.APPROVED, comment],
+                conn
+            );
+        return { approved: true, eventAdded, status: 'Zatwierdzony' };
     }
 
     async findProjectIdsForCases(

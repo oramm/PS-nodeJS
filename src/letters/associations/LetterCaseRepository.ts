@@ -55,7 +55,7 @@ export default class LetterCaseRepository extends BaseRepository<LetterCase> {
                     id: row.CaseTypeId,
                     name: row.CaseTypeName,
                     isDefault: row.IsDefault,
-                    isUniquePerMilestone: row.isUniquePerMilestone,
+                    isUniquePerMilestone: !!row.IsUniquePerMilestone,
                     milestoneTypeId: row.MilestoneTypeId,
                     folderNumber: row.CaseTypeFolderNumber,
                 },

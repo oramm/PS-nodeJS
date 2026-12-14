@@ -9,12 +9,14 @@ import IncomingLetterContract from './IncomingLetterContract';
 import OurLetterOffer from './OurLetterOffer';
 import LetterEvent from './letterEvent/LetterEvent';
 import { UserData, SystemRoleName } from '../types/sessionTypes';
-import LetterRepository, { LetterSearchParams } from './LetterRepository';
+import LetterRepository, {
+    LetterApprovalResult,
+    LetterSearchParams,
+} from './LetterRepository';
 import OurLetter from './OurLetter';
 import { OAuth2Client } from 'google-auth-library';
 import PersonsController from '../persons/PersonsController';
 import Setup from '../setup/Setup';
-import LetterEventsController from './letterEvent/LetterEventsController';
 import BaseController from '../controllers/BaseController';
 import mysql from 'mysql2/promise';
 import LetterEntity from './associations/LetterEntity';
@@ -278,7 +280,7 @@ export default class LettersController extends BaseController<
         if (
             initParam.isOur &&
             !isNewLetter &&
-            initParam.id !== initParam.number
+            initParam.id != initParam.number
         ) {
             return new OurOldTypeLetter(initParam);
         }
@@ -312,25 +314,34 @@ export default class LettersController extends BaseController<
 
     /**
      * PUBLIC API: Zatwierdza pismo wychodzące
-     * Tworzy event APPROVED, przenosi autorstwo na zatwierdzającego
-     * i aktualizuje letter._lastEvent
+     * Regułę (status, autor, zdarzenie APPROVED) trzyma `LetterRepository.approve`;
+     * tu tylko transakcja i uzgodnienie obiektu `letter` z tym, co jest w bazie.
+     * Status z ciała żądania nie ma znaczenia: pismo zatwierdzone lub wysłane zostaje bez zmian.
      *
      * @param letter - instancja pisma wychodzącego do zatwierdzenia
      * @param userData - dane użytkownika zatwierdzającego
+     * @param editedFrom - tylko ścieżka edycji: status SPRZED edycji (edit() zapisał już nowy)
      */
     static async approveLetter(
         letter: OurLetter,
-        userData: UserData
+        userData: UserData,
+        editedFrom?: string | null
     ): Promise<void> {
         const _editor = await PersonsController.getPersonFromSessionUserData(
             userData
         );
-        letter._lastEvent = new LetterEvent({
-            letterId: letter.id,
-            eventType: Setup.LetterEventType.APPROVED,
-            _editor,
-        });
-        await LetterEventsController.addNew(letter._lastEvent);
+        const letterId = letter.id as number;
+        const result = await ToolsDb.transaction<LetterApprovalResult>((conn) =>
+            LettersController.getInstance().repository.approve(
+                letterId,
+                _editor.id as number,
+                null,
+                conn,
+                editedFrom
+            )
+        );
+        letter.status = result.status;
+        if (!result.approved) return;
 
         // Autorstwo przechodzi na osobę zatwierdzającą — decyzja właściciela z 2026-07-31:
         // w rejestrze figuruje ten, kto wziął za pismo odpowiedzialność, a bierze ją ten,
@@ -348,7 +359,13 @@ export default class LettersController extends BaseController<
         // wyłącznie zatwierdzenie wykonane przez człowieka tą drogą.
         letter._editor = _editor;
         letter.editorId = _editor.id;
-        await LettersController.edit(letter, ['editorId']);
+        if (result.eventAdded)
+            letter._lastEvent = new LetterEvent({
+                letterId,
+                eventType: Setup.LetterEventType.APPROVED,
+                _editor,
+                _lastUpdated: new Date().toISOString(),
+            });
     }
 
     /**
@@ -1134,6 +1151,33 @@ export default class LettersController extends BaseController<
         // 1. Edytuj w bazie danych
         await LettersController.edit(letter, fieldsToUpdate);
         console.log('Letter edited in DB');
+
+        // 1a. Zatwierdzenie zaraz po zapisie statusu, przed Dyskiem: po błędzie Dysku
+        // ponowiona edycja zastaje już "Zatwierdzony" i nie odtworzyłaby zdarzenia APPROVED.
+        // Błąd zatwierdzenia, jak błąd Dysku niżej, oddajemy dopiero po uzgodnieniu skrótów (2b).
+        let approvalError: unknown;
+        const statusChanged =
+            !fieldsToUpdate || fieldsToUpdate.includes('status');
+        if (
+            statusChanged &&
+            (letter.status === 'Zatwierdzony' ||
+                letter.status === Setup.LetterStatus.APPROVED)
+        ) {
+            if (letter instanceof OurLetter) {
+                try {
+                    await LettersController.approveLetter(
+                        letter,
+                        userData,
+                        // edit() zapisał już nowy status; liczy się ten sprzed edycji.
+                        dbEditContext ? dbEditContext.status ?? '' : undefined
+                    );
+                } catch (err) {
+                    approvalError = err;
+                    console.error('Zatwierdzenie pisma nieudane:', err);
+                }
+            }
+        }
+
         if (letter instanceof OurLetterContract ||
             letter instanceof IncomingLetterContract)
             letter._cases =
@@ -1149,7 +1193,7 @@ export default class LettersController extends BaseController<
         // Na produkcji wystarczy do tego 429 albo 5xx z Dysku, cofnięte
         // uprawnienie, dokument bez zakresów nazwanych albo folder w koszu.
         // Wyjątek oddajemy dalej dopiero po 2b, żeby zachować dotychczasowe
-        // zachowanie trasy: użytkownik nadal dostaje błąd, a kroki 3-5 się
+        // zachowanie trasy: użytkownik nadal dostaje błąd, a kroki 3-4 się
         // nie wykonują.
         let gdElementsError: unknown;
         if (!isOnlyDbFields && !casesOnlyEdit) {
@@ -1216,11 +1260,11 @@ export default class LettersController extends BaseController<
             }
         }
 
-        // Dopiero teraz oddajemy błąd kroku 2 — skróty są już uzgodnione,
+        // Dopiero teraz oddajemy błąd kroku 1a albo 2 — skróty są już uzgodnione,
         // więc baza i Dysk mówią to samo, cokolwiek zawiodło na Dysku.
-        if (gdElementsError) {
+        if (gdElementsError || approvalError) {
             console.groupEnd();
-            throw gdElementsError;
+            throw gdElementsError ?? approvalError;
         }
 
         // 3. Nazwy skrótów w folderach spraw (best-effort). Poza blokiem GD wyżej,
@@ -1254,19 +1298,6 @@ export default class LettersController extends BaseController<
         // 4. Rejestr „Dokumentacja zatwierdzona” (best-effort) — również przy edycji,
         // gdy użytkownik zaznaczy opcję na istniejącym piśmie.
         await this.registerApprovedDocumentation(auth, letter);
-
-        // 5. Jeśli zmieniono status na "Zatwierdzony", utwórz event APPROVED
-        const statusChanged =
-            !fieldsToUpdate || fieldsToUpdate.includes('status');
-        if (
-            statusChanged &&
-            (letter.status === 'Zatwierdzony' ||
-                letter.status === Setup.LetterStatus.APPROVED)
-        ) {
-            if (letter instanceof OurLetter) {
-                await LettersController.approveLetter(letter, userData);
-            }
-        }
 
         console.groupEnd();
     }

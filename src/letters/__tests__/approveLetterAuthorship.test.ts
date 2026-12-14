@@ -1,11 +1,10 @@
 import { SystemRoleName, UserData } from '../../types/sessionTypes';
 
 jest.mock('../../persons/PersonsController');
-jest.mock('../letterEvent/LetterEventsController');
 
 import LettersController from '../LettersController';
 import PersonsController from '../../persons/PersonsController';
-import LetterEventsController from '../letterEvent/LetterEventsController';
+import ToolsDb from '../../tools/ToolsDb';
 import LetterRepository from '../LetterRepository';
 
 const APPROVER = {
@@ -29,57 +28,85 @@ const agentRegisteredLetter = () =>
     ({
         id: 6166,
         editorId: 614,
+        status: 'Utworzony',
         _editor: { id: 614, name: 'Agent', surname: 'automatyczny' },
     } as any);
 
-describe('approveLetter — autorstwo przechodzi na zatwierdzającego', () => {
+describe('approveLetter — stan obiektu pisma mówi prawdę z bazy', () => {
     let edit: jest.SpyInstance;
+    let approve: jest.SpyInstance;
+    const conn = {} as any;
 
     beforeEach(() => {
         jest.clearAllMocks();
         (
             PersonsController.getPersonFromSessionUserData as jest.Mock
         ).mockResolvedValue(APPROVER);
-        (LetterEventsController.addNew as jest.Mock).mockResolvedValue(
-            undefined,
-        );
+        jest.spyOn(ToolsDb, 'transaction').mockImplementation(((cb: any) =>
+            cb(conn)) as any);
+        approve = jest
+            .spyOn(LetterRepository.prototype, 'approve')
+            .mockResolvedValue({
+                approved: true,
+                eventAdded: true,
+                status: 'Zatwierdzony',
+            });
         edit = jest
             .spyOn(LettersController, 'edit')
             .mockResolvedValue(undefined);
     });
 
-    afterEach(() => edit.mockRestore());
+    afterEach(() => jest.restoreAllMocks());
 
-    it('przepisuje autora wiersza pisma z agenta na człowieka, który zatwierdził', async () => {
+    it('zatwierdza regułą z repozytorium w transakcji, na osobę zatwierdzającą, i nie ufa statusowi z ciała żądania', async () => {
+        const letter = agentRegisteredLetter();
+        letter.status = 'Wysłany'; // deklaracja klienta nie ma znaczenia
+
+        await LettersController.approveLetter(letter, APPROVER_SESSION);
+
+        expect(approve).toHaveBeenCalledWith(6166, 125, null, conn, undefined);
+        expect(letter.status).toBe('Zatwierdzony');
+    });
+
+    it('przepisuje autora z agenta na człowieka, który zatwierdził, i podaje zdarzenie APPROVED', async () => {
         const letter = agentRegisteredLetter();
 
         await LettersController.approveLetter(letter, APPROVER_SESSION);
 
         expect(letter.editorId).toBe(125);
-        expect(edit).toHaveBeenCalledWith(letter, ['editorId']);
+        expect(letter._editor).toBe(APPROVER);
+        expect(letter._lastEvent.eventType).toBe('APPROVED');
+        expect(letter._lastEvent._editor).toBe(APPROVER);
+        // autor idzie tą samą transakcją, nie osobnym edit() (ten bez listy pól kasuje powiązania)
+        expect(edit).not.toHaveBeenCalled();
     });
 
-    it('zapisuje WYŁĄCZNIE kolumnę autora', async () => {
-        // Lista pól jest tu bezpiecznikiem, nie kosmetyką: `edit` bez listy pól kasuje
-        // i odtwarza wszystkie powiązania pisma (Letters_Cases / Letters_Entities)
-        // na podstawie obiektu z payloadu.
-        await LettersController.approveLetter(
-            agentRegisteredLetter(),
-            APPROVER_SESSION,
-        );
+    it('pismo wysłane zostaje wysłane: status z bazy, autor i zdarzenie bez zmian', async () => {
+        approve.mockResolvedValue({ approved: false, eventAdded: false, status: 'Wysłany' });
+        const letter = agentRegisteredLetter();
+        letter.status = 'Zatwierdzony';
 
-        const [, fieldsToUpdate] = edit.mock.calls[0];
-        expect(fieldsToUpdate).toEqual(['editorId']);
+        await LettersController.approveLetter(letter, APPROVER_SESSION);
+
+        expect(letter.status).toBe('Wysłany');
+        expect(letter.editorId).toBe(614);
+        expect(letter._lastEvent).toBeUndefined();
     });
 
-    it('nie rusza historii — zdarzenie APPROVED nadal powstaje osobno', async () => {
+    it('uzupełnienie statusu starego pisma nie dopisuje zdarzenia obiektowi', async () => {
+        approve.mockResolvedValue({ approved: true, eventAdded: false, status: 'Zatwierdzony' });
         const letter = agentRegisteredLetter();
 
         await LettersController.approveLetter(letter, APPROVER_SESSION);
 
-        expect(LetterEventsController.addNew).toHaveBeenCalledTimes(1);
-        expect(letter._lastEvent.eventType).toBe('APPROVED');
-        expect(letter._lastEvent._editor).toBe(APPROVER);
+        expect(letter.editorId).toBe(125);
+        expect(letter._lastEvent).toBeUndefined();
+    });
+
+    it('przekazuje status sprzed edycji (ścieżka edycji)', async () => {
+        await LettersController.approveLetter(agentRegisteredLetter(), APPROVER_SESSION, 'Zatwierdzony');
+
+        expect(approve).toHaveBeenCalledWith(6166, 125, null, conn, 'Zatwierdzony');
     });
 
     it('autoApprove() nadal NIE dotyka autorstwa wiersza pisma', () => {

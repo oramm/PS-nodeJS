@@ -656,6 +656,8 @@ describe('Wgraj podpisany dla oferty', () => {
                 certSerial: identity.serialHex,
             }),
         ]);
+        // Zatwierdzanie dotyczy tylko pisma wychodzącego, nie oferty ani umowy.
+        expect(kit.repo.approvals).toEqual([]);
     });
 
     it('Formularz.pdf (bez -sig) dostaje sufiks _pdp', async () => {

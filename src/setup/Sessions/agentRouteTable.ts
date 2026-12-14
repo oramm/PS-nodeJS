@@ -349,7 +349,7 @@ export const AGENT_ROUTE_TABLE: readonly AgentRouteRow[] = [
     ['GET', '/signingJob/:id', 'odczyt', 'Pokazuje stan własnego zlecenia podpisu.'],
     ['GET', '/signingJob/:id/file/:index/preview', 'odczyt', 'Pokazuje podgląd przygotowanego pliku do podpisu.'],
     ['POST', '/signingJob/:id/cancel', 'zapis', 'Anuluje własne, jeszcze nie podpisane zlecenie podpisu.'],
-    ['POST', '/letter/:id/signedPdf', 'zapis', 'Wgrywa podpisany PDF do folderu pisma i zapisuje podpis.'],
+    ['POST', '/letter/:id/signedPdf', 'zapis', 'Wgrywa podpisany PDF do folderu pisma i zapisuje podpis; przyjmuje też gdFileId pliku już leżącego na Dysku.'],
     ['GET', '/letter/:id/signatures', 'odczyt', 'Pokazuje podpisane pliki pisma.'],
     ['POST', '/letters/signatureSummary', 'odczyt', 'Pokazuje podpisy wielu pism jednym zapytaniem (wyszukiwanie).'],
     ['GET', '/offer/:id/signableFiles', 'odczyt', 'Pokazuje pliki oferty, które można podpisać.'],
