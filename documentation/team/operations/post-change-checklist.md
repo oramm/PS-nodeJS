@@ -1,3 +1,8 @@
+## 2026-12-14 – instalator Second Brain 0.32.7
+
+- PS wydaje plik `ENVI-SB-instalator.cmd` o SHA-256 `833D89AF940A677DD8E5799AE0832A05231AC239E25CE66519D0262E64C100DA`. Zmieniły się dwa oznaczenia wersji. Instalator ma ten sam kod co 0.32.6. Bez zmian bazy, zmiennych Heroku, klienta PS i zależności lokalnych.
+- Przed wysłaniem na `main` sprawdź `yarn migrate:verify` i testy `src/sbInstaller`. Po wydaniu potwierdź aktywną rewizję Heroku i działanie API. Wersję sprawdza uprawniona osoba w PS. Pobranie pakietu zastępuje token komputera. W razie regresji poprzednia wersja to v708 (`371a44d5`).
+
 ## 2026-12-13 – prośba o raport SB i instalator 0.32.6
 
 - Lista dostępu pokazuje datę prośby również przed pierwszym raportem. Dotychczasowy klient zachowuje pole w raporcie. Panel z datą wydaje osobno ENVI.ProjectSite.
