@@ -1,3 +1,8 @@
+## 2026-12-14 – podpis plików z podpisem zaufanym i z Acrobata
+
+- PS przyjmuje do kolejnego podpisu PDF-y z podpisem zaufanym gov.pl oraz pliki podpisane w Acrobacie z nieaktualną tablicą podpowiedzi linearyzacji. Zmienione i uszkodzone pliki nadal odrzuca. Bez zmian bazy, zmiennych Heroku, zależności, klienta PS i programu Windows.
+- Przed wysłaniem na `main` potwierdź pustą kolejkę podpisów i testy `src/signing`. Po wydaniu sprawdź aktywną rewizję Heroku i działanie API. Odbiór z kartą: pismo z załącznikiem podpisanym wcześniej przez współpracownika. W razie regresji poprzednia wersja to v710 (`489e7ee7`).
+
 ## 2026-12-14 – instalator Second Brain 0.32.7
 
 - PS wydaje plik `ENVI-SB-instalator.cmd` o SHA-256 `833D89AF940A677DD8E5799AE0832A05231AC239E25CE66519D0262E64C100DA`. Zmieniły się dwa oznaczenia wersji. Instalator ma ten sam kod co 0.32.6. Bez zmian bazy, zmiennych Heroku, klienta PS i zależności lokalnych.

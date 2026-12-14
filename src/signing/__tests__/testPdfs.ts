@@ -4,6 +4,7 @@ import {
     PDFArray,
     PDFDict,
     PDFDocument,
+    PDFHexString,
     PDFName,
     PDFNumber,
     PDFPage,
@@ -15,6 +16,8 @@ import {
     rgb,
 } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
+import { runQpdf } from '../ProtectedPdf';
+import { BYTERANGE_PLACEHOLDER_VALUE, patchByteRange } from '../PdfSignatureLayout';
 import { signingAssetsDir } from '../SigningAssets';
 
 export interface FixtureLine {
@@ -92,6 +95,56 @@ export async function makeFixture(options: FixtureOptions): Promise<Buffer> {
     }
     if (options.twoPages) doc.addPage([595, 842]);
     return Buffer.from(await doc.save({ useObjectStreams: false }));
+}
+
+/**
+ * A linearized PDF with an empty signature placeholder and an outdated hint table, as Acrobat
+ * leaves it. QPDF reports the same four kinds of warnings as for a file signed in Acrobat.
+ */
+export async function makeOutdatedLinearizedPdf(): Promise<Buffer> {
+    const doc = await PDFDocument.create();
+    const context = doc.context;
+    const page = doc.addPage([200, 200]);
+    // Renaming the unknown key Filler to Filter makes the stream undecodable at the same length.
+    const sharedContents = context.register(context.stream('10 10 50 50 re f', { Filler: 'FlateDecode' }));
+    page.node.set(PDFName.of('Contents'), sharedContents);
+    page.node.set(PDFName.of('PageExtra'), context.register(context.stream('extra')));
+    doc.addPage([200, 200]).node.set(PDFName.of('Contents'), sharedContents);
+    const hexLength = 16384;
+    const signature = context.register(context.obj({
+        Type: 'Sig', Filter: 'Adobe.PPKLite', SubFilter: 'ETSI.CAdES.detached',
+        ByteRange: [0, BYTERANGE_PLACEHOLDER_VALUE, BYTERANGE_PLACEHOLDER_VALUE, BYTERANGE_PLACEHOLDER_VALUE],
+        Contents: PDFHexString.of('0'.repeat(hexLength)),
+    }));
+    const field = context.register(context.obj({
+        Type: 'Annot', Subtype: 'Widget', FT: 'Sig', T: PDFHexString.fromText('Signature1'),
+        V: signature, P: page.ref, Rect: [0, 0, 0, 0],
+    }));
+    page.node.set(PDFName.of('Annots'), context.obj([field]));
+    doc.catalog.set(PDFName.of('AcroForm'), context.obj({ Fields: [field], SigFlags: 3 }));
+    doc.catalog.set(PDFName.of('RootExtra'), context.register(context.obj({ Unused: true })));
+
+    const { pdf } = await runQpdf(Buffer.from(await doc.save()),
+        ['--linearize', '--compress-streams=n', '--object-streams=generate', '/output.pdf']);
+    // Page 0 hands an object over to the catalog, so the hints count one object too many.
+    let text = Buffer.from(pdf!).toString('latin1');
+    const [, extra] = /\/PageExtra (\d+ 0 R)/.exec(text)!;
+    text = text.replace('/PageExtra ' + extra, '/PageExtra ' + 'null'.padEnd(extra.length))
+        .replace(/\/RootExtra \d+ 0 R/, '/RootExtra ' + extra);
+    const bytes = Buffer.from(text, 'latin1');
+    expect(bytes).toHaveLength(pdf!.length);
+    const streamAfter = (needle: string) => text.indexOf('stream\n', text.indexOf(needle)) + 7;
+    // Cross-reference stream, /W [1 2 1]: free the last, unused object after the compressed ones.
+    const entries = Number(/\/Index \[ \d+ (\d+) \]/.exec(text)![1]);
+    bytes[streamAfter('/Type /XRef') + 4 * (entries - 1)] = 0;
+    // Page offset hint table: a 36-byte header, object counts, page lengths, shared object counts
+    // and 2-bit identifiers. Page 0 gets the shared object that only page 1 may list.
+    const hints = streamAfter('<< /S ');
+    const vectorBytes = (bitsAt: number) => Math.ceil(2 * bytes.readUInt16BE(hints + bitsAt) / 8);
+    const sharedCounts = hints + 36 + vectorBytes(8) + vectorBytes(14);
+    bytes[sharedCounts] |= 0x80;
+    bytes[sharedCounts + 1] |= 0x20;
+    return patchByteRange(bytes, hexLength).pdf;
 }
 
 /** Signature widgets of a PDF: rectangle, whether it has an appearance, 1-based page. */

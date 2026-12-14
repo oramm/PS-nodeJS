@@ -1,4 +1,4 @@
-import { X509Certificate, createHash, verify } from 'crypto';
+import { KeyObject, X509Certificate, constants, createHash, publicDecrypt, verify } from 'crypto';
 import * as asn1js from 'asn1js';
 import * as pkijs from 'pkijs';
 import {
@@ -24,6 +24,13 @@ const RSA_DIGEST_ALIASES: Record<string, string> = {
     '1.2.840.113549.1.1.11': 'sha256',
     '1.2.840.113549.1.1.12': 'sha384',
     '1.2.840.113549.1.1.13': 'sha512',
+};
+const OID_RSA_ENCRYPTION = '1.2.840.113549.1.1.1';
+// DigestInfo up to the hash, with AlgorithmIdentifier.parameters absent instead of NULL.
+const DIGEST_INFO_WITHOUT_NULL: Record<string, string> = {
+    sha256: '302f300b06096086480165030402010420',
+    sha384: '303f300b06096086480165030402020430',
+    sha512: '304f300b06096086480165030402030440',
 };
 const OID_RSA_PSS = '1.2.840.113549.1.1.10';
 const OID_ECDSA_PREFIX = '1.2.840.10045.4.';
@@ -114,6 +121,40 @@ function checkSigningCertificateAttribute(
         } catch (e) {
             reasons.push('The signingCertificate attribute could not be read.');
         }
+    }
+}
+
+/**
+ * gov.pl trusted signatures omit the NULL in DigestInfo and OpenSSL refuses that form.
+ * The whole decrypted block must match, so nothing else becomes acceptable.
+ */
+function verifyRsaWithoutNull(
+    hashName: string,
+    signatureAlgorithm: string,
+    payload: Buffer,
+    publicKey: KeyObject,
+    signature: Buffer,
+): boolean {
+    const prefix = DIGEST_INFO_WITHOUT_NULL[hashName];
+    if (
+        !prefix ||
+        publicKey.asymmetricKeyType !== 'rsa' ||
+        (signatureAlgorithm !== OID_RSA_ENCRYPTION &&
+            RSA_DIGEST_ALIASES[signatureAlgorithm] !== hashName)
+    ) {
+        return false;
+    }
+    const expected = Buffer.concat([
+        Buffer.from(prefix, 'hex'),
+        createHash(hashName).update(payload).digest(),
+    ]);
+    try {
+        return publicDecrypt(
+            { key: publicKey, padding: constants.RSA_PKCS1_PADDING },
+            signature,
+        ).equals(expected);
+    } catch {
+        return false; // Wrong padding or length: not a PKCS#1 v1.5 signature by this key.
     }
 }
 
@@ -220,7 +261,8 @@ function checkOneSignature(pdf: Buffer, range: ByteRange): SignatureCheck {
         const signature = Buffer.from(signerInfo.signature.valueBlock.valueHexView);
         const ok = signatureAlgorithm.startsWith(OID_ECDSA_PREFIX)
             ? verify(hashName, signedPayload, { key: publicKey, dsaEncoding: 'der' }, signature)
-            : verify(hashName, signedPayload, publicKey, signature);
+            : verify(hashName, signedPayload, publicKey, signature) ||
+              verifyRsaWithoutNull(hashName, signatureAlgorithm, signedPayload, publicKey, signature);
         if (!ok) reasons.push('The cryptographic signature does not verify.');
     } catch (e: any) {
         reasons.push('The cryptographic signature could not be checked: ' + (e && e.message));

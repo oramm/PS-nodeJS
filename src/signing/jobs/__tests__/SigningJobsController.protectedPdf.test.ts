@@ -1,7 +1,10 @@
 import { PDFDict, PDFDocument, PDFName, PDFRawStream, PDFString } from 'pdf-lib';
 import * as renderer from '../../PdfPageRenderer';
 import { finalize, prepare, validate } from '../../PdfSigning';
-import { runQpdf } from '../../ProtectedPdf';
+import { runQpdf, validatePdfStructure } from '../../ProtectedPdf';
+import { buildSignedAttributes, readSignerCertificate, sha256 } from '../../CmsSigning';
+import { readByteRanges, signedBytes } from '../../PdfSignatureLayout';
+import { makeOutdatedLinearizedPdf } from '../../__tests__/testPdfs';
 import {
     b64, Kit, KitIdentity, LETTER_DOC_ID, LETTER_FOLDER_ID, LETTER_ID, makeIdentity, makeKit, makePlainPdf, MIME,
     PERSON_ID, sha256Hex, softwareCardSign, tokenOf,
@@ -220,6 +223,44 @@ it('podpisuje przyrostowo tylko poprawną wcześniejszą rewizję i zachowuje wa
         .toEqual([job.files[0].gdFileId, job.files[2].gdFileId]);
     const state = await kit.controller.getJobStatus(job.jobId, PERSON_ID);
     expect(state.files.filter((file) => file.signedGdFileId)).toHaveLength(2);
+});
+
+it('podpisuje plik podpisany w Acrobacie z nieaktualną tablicą podpowiedzi, a odrzuca zmieniony i uszkodzony', async () => {
+    const unsigned = await makeOutdatedLinearizedPdf();
+    const attributes = buildSignedAttributes(readSignerCertificate(identity.chainDer),
+        sha256(signedBytes(unsigned, readByteRanges(unsigned)[0])));
+    const original = finalize(unsigned, attributes.der,
+        softwareCardSign(attributes.hash, identity.privateKey), identity.chainDer);
+    expect(validate(original).valid).toBe(true);
+    const check = await runQpdf(original, ['--suppress-recovery', '--check']);
+    expect(check.code).toBe(3);
+    const object = (pattern: RegExp) => expect.stringMatching(pattern);
+    expect(check.error.trim().split(/\r?\n/)).toEqual([
+        object(/linearized file contains an uncompressed object after a compressed one in a cross-reference stream$/),
+        object(/object count mismatch for page 0: hint table = 3; computed = 2$/),
+        object(/page 0 has shared identifier entries$/),
+        object(/page 0: shared object \d+: in hint table but not computed list$/),
+        object(/operation succeeded with warnings$/),
+    ]);
+
+    const tampered = Buffer.from(original);
+    tampered.write('20', tampered.indexOf('10 10 50 50 re f'), 'latin1'); // Page contents only.
+    await expect(validatePdfStructure(tampered)).resolves.toBeUndefined();
+    // The same hint warnings together with a stream that cannot be decoded.
+    const broken = Buffer.from(original);
+    broken.write('/Filter', broken.indexOf('/Filler'), 'latin1');
+
+    const job = await start(original, tampered, broken);
+    const result = await kit.controller.submitCertificate(job.token, { ...capability(), copyDecisions: [] });
+    expect(result.files.map((file) => file.index)).toEqual([0]);
+    expect(result.skippedFiles?.map((file) => file.reason)).toEqual([
+        'Nie udało się potwierdzić ważności wcześniejszych podpisów PDF.',
+        'Plik PDF jest uszkodzony lub nie można go poprawnie odczytać.',
+    ]);
+    await kit.controller.submitSignatures(job.token, cardSignatures(result));
+    const signedTwice = kit.drive.files.get(kit.drive.writes[0].id)!.bytes!;
+    expect(signedTwice.subarray(0, original.length)).toEqual(original);
+    expect(validate(signedTwice).signatures.map((signature) => signature.valid)).toEqual([true, true]);
 });
 
 it.each([true, false])('nie przyjmuje zgody po zmianie bajtów, nowe źródło zaszyfrowane = %s', async (encrypted) => {

@@ -144,6 +144,11 @@ export async function createTestIdentity(
     };
 }
 
+/** An RSA PKCS#1 v1.5 signature over any DigestInfo, also a wrong one. */
+export function rsaSignDigestInfo(digestInfo: Buffer, privateKey: KeyObject): Buffer {
+    return privateEncrypt({ key: privateKey, padding: constants.RSA_PKCS1_PADDING }, digestInfo);
+}
+
 // DER prefix of DigestInfo for SHA-256: what an RSA card prepends to the hash it is given.
 const SHA256_DIGEST_INFO = Buffer.from('3031300d060960864801650304020105000420', 'hex');
 
@@ -152,8 +157,5 @@ const SHA256_DIGEST_INFO = Buffer.from('3031300d060960864801650304020105000420',
  * signature over DigestInfo(SHA-256, hash).
  */
 export function softwareCardSign(hash: Buffer, privateKey: KeyObject): Buffer {
-    return privateEncrypt(
-        { key: privateKey, padding: constants.RSA_PKCS1_PADDING },
-        Buffer.concat([SHA256_DIGEST_INFO, hash]),
-    );
+    return rsaSignDigestInfo(Buffer.concat([SHA256_DIGEST_INFO, hash]), privateKey);
 }

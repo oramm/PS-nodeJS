@@ -108,10 +108,31 @@ export async function inspectProtectedPdf(bytes: Buffer): Promise<string[] | nul
     }
 }
 
+/** The warnings of a successful check, or an empty list when the output is not complete. */
+function readWarnings(diagnostics: string): string[] {
+    const lines = diagnostics.trim().split(/\r?\n/);
+    return lines.pop() === '[worker eval]: operation succeeded with warnings' ? lines : [];
+}
+
+// Acrobat leaves the linearization hint table outdated when it signs. The table only speeds up
+// web viewing; QPDF still checks every object and stream and reports their faults separately.
+const LINEARIZATION_HINT_WARNINGS = [
+    /^linearized file contains an uncompressed object after a compressed one in a cross-reference stream$/,
+    /^object count mismatch for page \d+: hint table = \d+; computed = \d+$/,
+    /^page 0 has shared identifier entries$/,
+    /^page \d+: shared object \d+: in hint table but not computed list$/,
+];
+
+function onlyOutdatedLinearizationHints(diagnostics: string): boolean {
+    const prefix = 'WARNING: /input.pdf: ';
+    const warnings = readWarnings(diagnostics);
+    return warnings.length > 0 && warnings.every((warning) => warning.startsWith(prefix) &&
+        LINEARIZATION_HINT_WARNINGS.some((known) => known.test(warning.slice(prefix.length))));
+}
+
 async function onlyDuplicateGoogleDocsDestinations(bytes: Buffer, diagnostics: string): Promise<boolean> {
-    const warnings = diagnostics.trim().split(/\r?\n/);
-    if (warnings.pop() !== '[worker eval]: operation succeeded with warnings' || warnings.length === 0)
-        return false;
+    const warnings = readWarnings(diagnostics);
+    if (warnings.length === 0) return false;
     const duplicateDestination = /^WARNING: \/input\.pdf \(object (\d+) (\d+), offset \d+\): dictionary has duplicated key \/(h\.[a-z0-9]+); last occurrence overrides earlier ones$/;
     const matches = warnings.map((warning) => duplicateDestination.exec(warning));
     if (matches.some((match) => !match) || bytes.includes('/ByteRange')) return false;
@@ -134,6 +155,7 @@ export async function validatePdfStructure(bytes: Buffer): Promise<void> {
     try {
         const { code, error } = await runQpdf(bytes, ['--suppress-recovery', '--check']);
         if (code === 0 && !error) return;
+        if (code === 3 && onlyOutdatedLinearizationHints(error)) return;
         if (code === 3 && await onlyDuplicateGoogleDocsDestinations(bytes, error)) return;
     } catch {
         throw new SigningError('PDF_PROTECTION_UNCERTAIN', 'Nie udało się potwierdzić poprawności struktury PDF.');

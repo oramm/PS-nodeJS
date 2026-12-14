@@ -11,7 +11,7 @@ import { BYTERANGE_PLACEHOLDER_VALUE, patchByteRange, readByteRanges, readLastTr
 import * as pageAnalyzer from '../PdfPageAnalyzer';
 import { loadPdfjs } from '../PdfPageAnalyzer';
 import { SignaturePlacement } from '../SigningTypes';
-import { TestIdentity, createTestIdentity, softwareCardSign } from './testPki';
+import { TestIdentity, createTestIdentity, rsaSignDigestInfo, softwareCardSign } from './testPki';
 import { makeFixture, widgets } from './testPdfs';
 
 const NOW = new Date('2026-10-09T10:15:30Z');
@@ -935,6 +935,70 @@ describe('further PDF signatures', () => {
 
             external.write('01', start + hex.length, 'latin1');
             expect(validate(external).valid).toBe(false);
+        });
+
+        describe('RSA DigestInfo without the NULL parameter (gov.pl trusted signature)', () => {
+            const OID = { sha256: '0609608648016503040201', sha384: '0609608648016503040202', sha512: '0609608648016503040203' };
+            type Hash = keyof typeof OID;
+            const tlv = (tag: number, content: Buffer) => Buffer.concat([Buffer.from([tag, content.length]), content]);
+            const digestInfo = (hash: Hash, digest: Buffer, oid = OID[hash], parameters = '') => tlv(0x30, Buffer.concat([
+                tlv(0x30, Buffer.from(oid + parameters, 'hex')), tlv(0x04, digest)]));
+
+            /** Re-signs the CMS of a signed fixture with a DigestInfo of the test's choice. */
+            async function resigned(build: (payload: Buffer) => Buffer, hash: Hash = 'sha256', signatureOid = '1.2.840.113549.1.1.1') {
+                const one = await signedFixture();
+                return replaceCms(one, (cms) => {
+                    const signer = cms.signerInfos[0];
+                    const digestOid = '2.16.840.1.101.3.4.2.' + (Object.keys(OID).indexOf(hash) + 1);
+                    signer.digestAlgorithm.algorithmId = digestOid;
+                    signer.signatureAlgorithm.algorithmId = signatureOid;
+                    const attributes = signer.signedAttrs!.attributes;
+                    attributes.find((a) => a.type === '1.2.840.113549.1.9.4')!.values = [new asn1js.OctetString({
+                        valueHex: ab(createHash(hash).update(signedBytes(one, readByteRanges(one)[0])).digest()) })];
+                    const payload = Buffer.from(new asn1js.Set({ value: attributes.map((a) => a.toSchema()) }).toBER());
+                    const implicit = Buffer.from(payload);
+                    implicit[0] = 0xa0;
+                    signer.signedAttrs = new pkijs.SignedAndUnsignedAttributes({ type: 0, schema: asn1js.fromBER(ab(implicit)).result });
+                    signer.signature = new asn1js.OctetString({ valueHex: ab(rsaSignDigestInfo(build(payload), first.privateKey)) });
+                });
+            }
+            const digestOf = (hash: Hash, payload: Buffer) => createHash(hash).update(payload).digest();
+
+            it.each<[Hash, string]>([
+                ['sha256', '1.2.840.113549.1.1.1'], ['sha256', '1.2.840.113549.1.1.11'],
+                ['sha384', '1.2.840.113549.1.1.12'], ['sha512', '1.2.840.113549.1.1.13'],
+            ])('accepts %s with signature algorithm %s and keeps it valid under a second signature', async (hash, oid) => {
+                const one = await resigned((payload) => digestInfo(hash, digestOf(hash, payload)), hash, oid);
+                expect(validate(one).reasons).toEqual([]);
+
+                const prepared = await prepare(one, second.chainDer, 'none', { now: NOW, requireValidPriorSignatures: true });
+                const two = finalize(prepared.preparedPdf, prepared.signedAttrsDer,
+                    softwareCardSign(prepared.hashToSign, second.privateKey), second.chainDer);
+                expect(two.subarray(0, one.length).equals(one)).toBe(true);
+                expect(validate(two).signatures.map((s) => [s.signerName, s.valid]))
+                    .toEqual([['Signer One', true], ['Signer Two', true]]);
+            });
+
+            it('still rejects a changed file', async () => {
+                const tampered = await resigned((payload) => digestInfo('sha256', digestOf('sha256', payload)));
+                tampered[tampered.indexOf('Signer One')] = 0x58;
+                expect(validate(tampered).reasons.join(' ')).toMatch(/file was changed after signing/);
+                await expect(prepare(tampered, second.chainDer, 'none', { now: NOW, requireValidPriorSignatures: true }))
+                    .rejects.toMatchObject({ code: 'ALREADY_SIGNED' });
+            });
+
+            const RSA = '1.2.840.113549.1.1.1';
+            it.each<[string, (payload: Buffer) => Buffer, string]>([
+                ['another digest', () => digestInfo('sha256', Buffer.alloc(32, 1)), RSA],
+                ['bytes after the digest', (p) => Buffer.concat([digestInfo('sha256', digestOf('sha256', p)), Buffer.alloc(8)]), RSA],
+                ['another digest OID', (p) => digestInfo('sha256', digestOf('sha256', p), OID.sha384), RSA],
+                ['parameters other than NULL', (p) => digestInfo('sha256', digestOf('sha256', p), OID.sha256, '0401ff'), RSA],
+                ['a bare digest', (p) => digestOf('sha256', p), RSA],
+                ['a signature OID of another hash', (p) => digestInfo('sha256', digestOf('sha256', p)), '1.2.840.113549.1.1.13'],
+            ])('rejects %s', async (_, build, oid) => {
+                expect(validate(await resigned(build, 'sha256', oid)).reasons)
+                    .toEqual(['The cryptographic signature does not verify.']);
+            });
         });
 
         it('validates a genuine ECDSA signature and preserves it when appending RSA', async () => {
