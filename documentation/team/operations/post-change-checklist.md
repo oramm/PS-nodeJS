@@ -1,3 +1,10 @@
+## 2026-12-16 – indeks i odczyt poczty projektów (POCZTA_PROJEKTU-2)
+
+- Migracja `src/letters/migrations/006_mail_sync.sql` (`_down` stratny: wraca do utf8mb3, skraca `To`): konwersja `IncomingMails` do utf8mb4, nowe kolumny wiadomości, `AgentRegisteredAt` (stempel wiersza zarejestrowanego przez skill) oraz tabele `MailboxMessages` i `MailboxSyncStates`. Przed wydaniem kopia bazy, `migrate:list`, `migrate:apply`, `migrate:verify`. Konwersja przepisuje `IncomingMails`: sprawdź czas na kopii produkcyjnej i wykonaj poza godzinami pracy.
+- Synchronizacja tylko czyta (IMAP EXAMINE, po UID, bez zmiany flag). Pierwszy przebieg pobiera całą historię skrzynek z hasłem PS (`PasswordVersion`), w kawałkach: ekran 20 s, skrypt `node build/scripts/mail-sync.js` (komenda dla harmonogramu Heroku, decyzja D1 należy do właściciela). Zmienne: `MAIL_SYNC_BUDGET_MS` (domyślnie 480000), `MAIL_SYNC_MAILBOX_IDS` (CSV zawężający, do testów), host IMAP z `MAILBOX_IMAP_*` z zapasem `BIURO_IMAP_*`. Bez nowych zależności.
+- Nowe trasy: `POST /correspondence/sync`, `POST /correspondenceMessages`, `GET /correspondenceMessages/:id` oraz `.../attachments/:part`, `PUT .../case`, `PUT .../letter`, `POST .../confirmSent`. Lokalna baza deweloperska zawiera skrzynki produkcyjne: lokalnie zawsze zawężaj `MAIL_SYNC_MAILBOX_IDS`.
+- Cofnięcie: poprzednia rewizja backendu; `_down` usuwa zsynchronizowany indeks (odtwarzalny ponownym przebiegiem), ale cofa też zestaw znaków `IncomingMails`.
+
 ## 2026-12-16 – zmiana adresu skrzynki projektu (POCZTA_PROJEKTU-1)
 
 - Migracja `src/mailboxes/migrations/005_mailbox_address_changes.sql` (nowa tabela `MailboxAddressChanges`, cofnięcie `_down`). Przed wydaniem: kopia bazy, `migrate:list`, zastosowanie przez `migrate:apply`, `migrate:verify`. Lokalna baza deweloperska miała 38 migracji oczekujących, więc 005 sprawdzono w osobnej, tymczasowej bazie (góra i dół), nie w niej. Bez nowych zmiennych (opcjonalnie `MAILBOX_IMAP_HOST/PORT/SECURE`, domyślnie `mail.envi.com.pl:993` SSL) i bez nowych zależności.
