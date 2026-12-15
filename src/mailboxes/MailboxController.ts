@@ -216,6 +216,21 @@ export default class MailboxController {
         return mailbox;
     }
 
+    /**
+     * Skrzynki, z których osoba może CZYTAĆ pocztę (ekran Korespondencja): kierownik Dostępów SB
+     * wszystkie, pozostali według reguły personMailboxes. Bez skrótu `createdByPersonId` z assertAccess:
+     * ten skrót dotyczy zarządzania skrzynką, nie odczytu cudzej korespondencji. Konto musi być aktywne.
+     */
+    static async readableMailboxIds(user?: UserData): Promise<number[]> {
+        if (!user?.enviId) return [];
+        const all = await this.repository.find();
+        if (await SbAccessController.canManage(user)) return all.map(m => m.id!);
+        const account = await new SbAccessRepository().getPersonAccount(user.enviId);
+        if (!account?.isActive) return [];
+        const codes = await this.personCodes(user.enviId, account.systemRoleName);
+        return all.filter(m => codes.has(m.code)).map(m => m.id!);
+    }
+
     /** Kody skrzynek osoby według reguły personMailboxes (przypisania i wyjątki ręczne). */
     private static async personCodes(personId: number, systemRoleName: string | null | undefined): Promise<Set<string>> {
         const record = await new SbAccessRepository().getByPersonId(personId);

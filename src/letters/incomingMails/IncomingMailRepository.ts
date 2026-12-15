@@ -26,6 +26,7 @@ export default class IncomingMailRepository extends BaseRepository<IncomingMail>
             IncomingMails.\`To\`,
             IncomingMails.Date,
             IncomingMails.EditorId,
+            IncomingMails.AgentRegisteredAt,
             IncomingMails.LastUpdated,
             (SELECT COUNT(*) FROM Letters WHERE Letters.IncomingMailId = IncomingMails.Id) AS LettersCount
         FROM IncomingMails
@@ -64,6 +65,19 @@ export default class IncomingMailRepository extends BaseRepository<IncomingMail>
         return conditions.length ? conditions.join(' AND ') : '1';
     }
 
+    /**
+     * Skill przejmuje wiersz założony przez synchronizację poczty. Atomowo: wygrywa jedno wywołanie,
+     * więc dwa równoległe skany nie zarejestrują tego samego maila dwa razy.
+     */
+    async claimForAgent(id: number, editorId: number): Promise<boolean> {
+        const result = (await ToolsDb.getQueryCallbackAsync(
+            'UPDATE IncomingMails SET AgentRegisteredAt = NOW(), EditorId = ? WHERE Id = ? AND AgentRegisteredAt IS NULL',
+            undefined,
+            [editorId, id]
+        )) as any;
+        return result.affectedRows === 1;
+    }
+
     protected mapRowToModel(row: any): IncomingMail {
         return new IncomingMail({
             id: row.Id,
@@ -75,6 +89,7 @@ export default class IncomingMailRepository extends BaseRepository<IncomingMail>
             to: row.To,
             date: row.Date,
             editorId: row.EditorId,
+            agentRegisteredAt: row.AgentRegisteredAt ?? undefined,
             _lastUpdated: row.LastUpdated,
             _lettersCount: Number(row.LettersCount ?? 0),
         });

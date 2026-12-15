@@ -930,6 +930,7 @@ export interface IncomingMailData extends RepositoryDataItem {
     /** 'YYYY-MM-DD HH:MM:SS' w UTC; model normalizuje wejście do tego kształtu */
     date: string;
     editorId?: number | null;
+    agentRegisteredAt?: string | null;
     _editor?: PersonData;
     _lastUpdated?: string;
     /** liczba pism zarejestrowanych z tej koperty; 0 = mail „do decyzji” (G-PRZ-5) */

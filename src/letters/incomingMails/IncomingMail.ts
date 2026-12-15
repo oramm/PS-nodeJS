@@ -1,5 +1,6 @@
 import BusinessObject from '../../BussinesObject';
 import { IncomingMailData, PersonData } from '../../types/types';
+import { normalizeMessageId } from './mailHeaders';
 
 /**
  * Koperta pisma przychodzącego: wiadomość ze skrzynki jako rekord w systemie.
@@ -21,6 +22,8 @@ export default class IncomingMail
     to: string;
     date: string;
     editorId?: number;
+    /** Kiedy mail przerobił skill rejestracji pism; NULL = wiersz założyła synchronizacja poczty. */
+    agentRegisteredAt?: string;
     _editor?: PersonData;
     _lastUpdated?: string;
     _lettersCount?: number;
@@ -28,14 +31,16 @@ export default class IncomingMail
     constructor(initParamObject: IncomingMailData) {
         super({ ...initParamObject, _dbTableName: 'IncomingMails' });
 
-        if (!initParamObject.messageId)
+        // Jedna postać Message-ID dla skilla i synchronizacji poczty (POCZTA_PROJEKTU-2).
+        const messageId = normalizeMessageId(initParamObject.messageId);
+        if (!messageId)
             throw new Error(
                 'messageId (RFC Message-ID) jest wymagany dla IncomingMail'
             );
         if (!initParamObject.account)
             throw new Error('account (skrzynka) jest wymagany dla IncomingMail');
 
-        this.messageId = initParamObject.messageId;
+        this.messageId = messageId;
         this.account = initParamObject.account;
         this.subject = initParamObject.subject ?? '';
         this.body = initParamObject.body ?? '';
@@ -46,6 +51,8 @@ export default class IncomingMail
         // a EditorId jest w wierszu — bez tego autor koperty ginie przy mapowaniu.
         if (!this.editorId && initParamObject.editorId)
             this.editorId = initParamObject.editorId;
+        if (initParamObject.agentRegisteredAt)
+            this.agentRegisteredAt = initParamObject.agentRegisteredAt;
         this._lastUpdated = initParamObject._lastUpdated;
         this._lettersCount = initParamObject._lettersCount;
     }

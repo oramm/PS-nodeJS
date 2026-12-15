@@ -1,0 +1,187 @@
+import { createHash } from 'crypto';
+
+/**
+ * Funkcje czyste do synchronizacji poczty projektów (POCZTA_PROJEKTU-2): tożsamość wiadomości,
+ * wątek, zalączniki z BODYSTRUCTURE, tekst do wyszukiwania. Bez I/O.
+ */
+
+const MAX_MESSAGE_ID = 255;
+
+const sha = (algorithm: 'sha1' | 'sha256', text: string) =>
+    createHash(algorithm).update(text).digest('hex');
+
+/**
+ * Jedna postać Message-ID dla synchronizacji i dla POST /incomingMail (skill): bez spacji,
+ * w nawiasach `<>`. Zbyt długi (kolumna ma 255 znaków, a pusty sql_mode ucinałby po cichu)
+ * zamienia się na skrót. Pusty -> null.
+ */
+export function normalizeMessageId(raw: unknown): string | null {
+    if (typeof raw !== 'string') return null;
+    const inner = raw.replace(/\s+/g, '').replace(/^<+/, '').replace(/>+$/, '');
+    if (!inner) return null;
+    const id = `<${inner}>`;
+    return id.length > MAX_MESSAGE_ID ? `<${sha('sha1', id)}@ps.long-message-id>` : id;
+}
+
+/** Wszystkie `<id>` z nagłówka References (zawijany, wielokrotny), w kolejności, bez powtórzeń. */
+export function parseReferences(header: string | string[] | undefined | null): string[] {
+    const text = Array.isArray(header) ? header.join(' ') : header ?? '';
+    const found = [...text.matchAll(/<[^<>\s]+>/g)].map((m) => normalizeMessageId(m[0])!);
+    return [...new Set(found)];
+}
+
+export type SyntheticIdInput = {
+    date?: Date | string | null;
+    from?: string;
+    subject?: string;
+    size?: number | null;
+    /** Miejsce na serwerze - wiadomość bez Message-ID nigdy nie scala się z cudzą. */
+    mailboxId: number;
+    folder: string;
+    uidValidity: string;
+    uid: number;
+};
+
+/** Deterministyczny klucz dla maila bez Message-ID: ten sam mail daje ten sam klucz przy każdym przebiegu. */
+export function syntheticMessageId(input: SyntheticIdInput): string {
+    const date = input.date ? new Date(input.date).toISOString() : '';
+    const seed = [date, input.from ?? '', input.subject ?? '', input.size ?? '', input.mailboxId, input.folder, input.uidValidity, input.uid].join('|');
+    return `<${sha('sha1', seed)}@ps.no-message-id>`;
+}
+
+/** Klucz pochodny przy kolizji Message-ID z inną wiadomością (patrz MailSyncController). */
+export function collisionMessageId(messageId: string, mailboxId: number, uidValidity: string, uid: number): string {
+    return `<${sha('sha1', `${messageId}|${mailboxId}|${uidValidity}|${uid}`)}@ps.collision>`;
+}
+
+/** Odcisk treści koperty: pozwala odróżnić ten sam Message-ID nadany dwóm różnym wiadomościom. */
+export function contentHash(input: { from?: string; date?: Date | string | null; subject?: string; size?: number | null }): string {
+    const norm = (s?: string) => (s ?? '').trim().toLowerCase();
+    const date = input.date ? new Date(input.date).toISOString() : '';
+    return sha('sha256', [norm(input.from), date, norm(input.subject), input.size ?? ''].join('|'));
+}
+
+/**
+ * Klucz wątku: gdy odpowiedź wskazuje wiadomość już znaną, dziedziczy jej wątek (`parentThreadKey`);
+ * inaczej pierwszy element References, potem In-Reply-To, na końcu sam Message-ID.
+ */
+export function computeThreadKey(input: {
+    messageId: string;
+    inReplyTo?: string | null;
+    references: string[];
+    parentThreadKey?: string | null;
+}): string {
+    return input.parentThreadKey ?? input.references[0] ?? input.inReplyTo ?? input.messageId;
+}
+
+export type AttachmentMeta = {
+    part: string;
+    filename: string;
+    contentType: string;
+    size: number;
+    inline: boolean;
+    cid?: string;
+};
+
+export type BodyStructureSummary = {
+    attachments: AttachmentMeta[];
+    textPart?: { part: string; charset?: string; size: number };
+    htmlPart?: { part: string; charset?: string; size: number };
+};
+
+type Node = {
+    part?: string;
+    type?: string;
+    parameters?: Record<string, string>;
+    id?: string;
+    size?: number;
+    disposition?: string;
+    dispositionParameters?: Record<string, string>;
+    childNodes?: Node[];
+};
+
+/** Załączniki (część z nazwą albo disposition attachment/inline z cid) oraz części tekstowe treści. */
+export function attachmentsFromBodyStructure(root: Node | undefined): BodyStructureSummary {
+    const summary: BodyStructureSummary = { attachments: [] };
+    const walk = (node: Node, insideRfc822: boolean) => {
+        const type = (node.type ?? '').toLowerCase();
+        if (node.childNodes?.length) {
+            node.childNodes.forEach((child) => walk(child, insideRfc822));
+            return;
+        }
+        const part = node.part ?? '1';
+        const disposition = (node.disposition ?? '').toLowerCase();
+        const filename = node.dispositionParameters?.filename ?? node.dispositionParameters?.['filename*'] ?? node.parameters?.name ?? node.parameters?.['name*'] ?? '';
+        const cid = node.id ? node.id.replace(/^<|>$/g, '') : undefined;
+        const isTextBody = (type === 'text/plain' || type === 'text/html') && disposition !== 'attachment' && !filename && !insideRfc822;
+        if (isTextBody) {
+            const slot = type === 'text/plain' ? 'textPart' : 'htmlPart';
+            if (!summary[slot]) summary[slot] = { part, charset: node.parameters?.charset?.toLowerCase(), size: node.size ?? 0 };
+            return;
+        }
+        if (disposition === 'attachment' || filename || (disposition === 'inline' && cid) || type === 'message/rfc822' || cid) {
+            summary.attachments.push({
+                part,
+                filename: filename || (type === 'message/rfc822' ? 'wiadomosc.eml' : `zalacznik-${part}`),
+                contentType: type || 'application/octet-stream',
+                size: node.size ?? 0,
+                inline: disposition === 'inline' || (!disposition && !!cid),
+                ...(cid ? { cid } : {}),
+            });
+        }
+    };
+    if (root) walk(root, false);
+    return summary;
+}
+
+const MAX_ATTACHMENTS_JSON = 200_000;
+
+/** JSON zalączników: nigdy ucięty w środku - zbyt długą listę skraca się o całe pozycje, z `truncated:true`. */
+export function attachmentsJson(attachments: AttachmentMeta[]): string | null {
+    if (!attachments.length) return null;
+    const full = JSON.stringify(attachments);
+    if (full.length <= MAX_ATTACHMENTS_JSON) return full;
+    let kept = attachments.slice();
+    while (kept.length > 1 && JSON.stringify([...kept, { truncated: true }]).length > MAX_ATTACHMENTS_JSON) kept = kept.slice(0, Math.floor(kept.length * 0.8));
+    return JSON.stringify([...kept, { truncated: true }]);
+}
+
+const ENTITIES: Record<string, string> = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+
+/** shortcut: regex, nie parser HTML; do wyszukiwania wystarczy. Zamienić na parser, gdy tekst ma trafiać na ekran. */
+export function htmlToSearchText(html: string): string {
+    return html
+        .replace(/<(script|style|head)[\s\S]*?<\/\1>/gi, ' ')
+        .replace(/<br\s*\/?>|<\/(p|div|tr|li|h[1-6])>/gi, '\n')
+        .replace(/<[^>]*>/g, ' ')
+        .replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (match, code: string) => {
+            if (code[0] === '#') {
+                const n = code[1].toLowerCase() === 'x' ? parseInt(code.slice(2), 16) : parseInt(code.slice(1), 10);
+                return Number.isFinite(n) && n > 0 && n < 0x110000 ? String.fromCodePoint(n) : ' ';
+            }
+            return ENTITIES[code.toLowerCase()] ?? match;
+        })
+        .replace(/[ \t\f\v ]+/g, ' ')
+        .replace(/ *\n */g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+}
+
+/** `Imię <adres>, adres2` jako jeden tekst do kolumn From/To/Cc. */
+export function formatAddresses(list?: Array<{ name?: string; address?: string }>): string {
+    return (list ?? [])
+        .map((a) => (a.name && a.address ? `${a.name} <${a.address}>` : a.address ?? a.name ?? ''))
+        .filter(Boolean)
+        .join(', ');
+}
+
+/** Przycina do długości kolumny (pusty sql_mode ucina po cichu) - tu jawnie. */
+export const clip = (value: string | null | undefined, max: number): string => (value ?? '').slice(0, max);
+
+/** Wartość nagłówka z surowych nagłówków (rozwija zawinięte linie); pierwsze wystąpienie. */
+export function extractHeader(headers: Buffer | string | undefined | null, name: string): string | null {
+    if (!headers) return null;
+    const text = headers.toString('utf8').replace(/\r?\n[ \t]+/g, ' ');
+    const match = text.match(new RegExp(`^${name}:[ \\t]*(.*)$`, 'im'));
+    return match ? match[1].trim() : null;
+}

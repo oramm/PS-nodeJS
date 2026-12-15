@@ -109,3 +109,39 @@ test('błąd inny niż duplikat klucza nie udaje pominięcia', async () => {
         IncomingMailsController.register(makeMail(), USER)
     ).rejects.toThrow('Connection lost');
 });
+
+describe('wiersz założony przez synchronizację poczty (AgentRegisteredAt NULL)', () => {
+    const syncRow = (agentRegisteredAt: string | null, lettersCount = 0) => ({
+        Id: 77, MessageId: MESSAGE_ID, Account: 'envi', Subject: 'Zapytanie', Body: '', From: 'a@b.pl', To: 'c@d.pl',
+        Date: '2026-07-31 09:15:00', EditorId: null, AgentRegisteredAt: agentRegisteredAt, LettersCount: lettersCount,
+    });
+
+    beforeEach(() => {
+        (ToolsDb.addInDb as jest.Mock).mockRejectedValue(duplicateEntryError());
+    });
+
+    test('pierwszy register przejmuje wiersz i widzi mail jako nowy', async () => {
+        (ToolsDb.getQueryCallbackAsync as jest.Mock)
+            .mockResolvedValueOnce([syncRow(null)])
+            .mockResolvedValueOnce({ affectedRows: 1 });
+        const result = await IncomingMailsController.register(makeMail(), USER);
+        expect(result.isNew).toBe(true);
+        expect((ToolsDb.getQueryCallbackAsync as jest.Mock).mock.calls[1][0]).toMatch(/AgentRegisteredAt IS NULL/);
+    });
+
+    test('drugi register (przejęcie przegrane) widzi mail jako przerobiony', async () => {
+        (ToolsDb.getQueryCallbackAsync as jest.Mock)
+            .mockResolvedValueOnce([syncRow(null)])
+            .mockResolvedValueOnce({ affectedRows: 0 });
+        expect((await IncomingMailsController.register(makeMail(), USER)).isNew).toBe(false);
+    });
+
+    test('mail z pismem albo już przejęty nie jest nowy i nie dotyka bazy zapisem', async () => {
+        (ToolsDb.getQueryCallbackAsync as jest.Mock).mockClear();
+        (ToolsDb.getQueryCallbackAsync as jest.Mock).mockResolvedValueOnce([syncRow(null, 1)]);
+        expect((await IncomingMailsController.register(makeMail(), USER)).isNew).toBe(false);
+        (ToolsDb.getQueryCallbackAsync as jest.Mock).mockResolvedValueOnce([syncRow('2026-07-31 10:00:00')]);
+        expect((await IncomingMailsController.register(makeMail(), USER)).isNew).toBe(false);
+        expect((ToolsDb.getQueryCallbackAsync as jest.Mock)).toHaveBeenCalledTimes(2);
+    });
+});

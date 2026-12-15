@@ -58,6 +58,7 @@ export default class IncomingMailsController extends BaseController<
         );
         mail._editor = _editor;
         mail.editorId = _editor.id;
+        mail.agentRegisteredAt = IncomingMail.toSqlDateTime(new Date());
 
         try {
             await instance.repository.addInDb(mail);
@@ -74,6 +75,15 @@ export default class IncomingMailsController extends BaseController<
                 { messageId: mail.messageId },
             ]);
             if (!existing) throw error;
+
+            // Wiersz założyła synchronizacja poczty (AgentRegisteredAt NULL): dla skilla to nowy mail,
+            // dopóki nie ma pisma. Przejęcie jest atomowe - wygrywa jedno wywołanie.
+            if (
+                !existing.agentRegisteredAt &&
+                !existing._lettersCount &&
+                (await instance.repository.claimForAgent(existing.id!, _editor.id!))
+            )
+                return { isNew: true, mail: existing };
 
             return { isNew: false, mail: existing };
         }

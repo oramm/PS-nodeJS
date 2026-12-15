@@ -344,6 +344,7 @@ export const AGENT_ROUTE_TABLE: readonly AgentRouteRow[] = [
     ['DELETE', '/letter/:id', 'zamkniete', 'Usuwa pismo z bazy i z Dysku.'],
     ['POST', '/letters/analyze', 'odczyt', 'Analizuje wgrany plik pisma i podpowiada dane, bez zapisu.'],
     ['POST', '/incomingMail', 'zapis', 'Rejestruje maila przychodzącego jako kopertę dla pisma.'],
+    ['POST', '/correspondence/sync', 'zapis', 'Pobiera pocztę skrzynek projektów do PS (czyta serwer poczty, zapisuje kopię w PS).'],
     ['GET', '/mailScan', 'odczyt', 'Pokazuje, do kiedy przeskanowano skrzynkę.'],
     ['POST', '/mailScan', 'zapis', 'Przesuwa znacznik ostatniego skanu skrzynki.'],
     ['GET', '/letter/:id/signableFiles', 'odczyt', 'Pokazuje pliki pisma, które można podpisać.'],

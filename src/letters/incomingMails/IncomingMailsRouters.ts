@@ -3,6 +3,7 @@ import { app } from '../../index';
 import IncomingMail from './IncomingMail';
 import IncomingMailsController from './IncomingMailsController';
 import MailScansController from './MailScansController';
+import CorrespondenceController from './CorrespondenceController';
 
 /**
  * Rejestruje kopertę (mail przychodzący) albo oddaje tę, która już jest.
@@ -58,6 +59,20 @@ app.post('/mailScan', async (req: Request, res: Response, next) => {
             req.session.userData
         );
         res.send({ scan });
+    } catch (error) {
+        next(error);
+    }
+});
+
+/**
+ * Synchronizacja poczty projektów (POCZTA_PROJEKTU-2): token agenta (globalne agentTokenAuth) albo sesja.
+ * Osoba synchronizuje tylko skrzynki, które wolno jej czytać. Odpowiedź z `remaining` > 0 znaczy,
+ * że budżet czasu się skończył i można wywołać ponownie.
+ */
+app.post('/correspondence/sync', async (req: Request, res: Response, next) => {
+    try {
+        if (!req.session.userData) throw new Error('Użytkownik niezalogowany');
+        res.send(await CorrespondenceController.sync(req.session.userData, req.parsedBody));
     } catch (error) {
         next(error);
     }
