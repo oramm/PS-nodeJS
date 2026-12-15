@@ -4,6 +4,25 @@ import { MailboxAssigneeRow, mailboxAssigneeRows, MailboxOwnerRow } from './mail
 import ProjectAssignmentRepository from '../persons/projectAssignments/ProjectAssignmentRepository';
 import SbAccessValidator from '../sbAccess/SbAccessValidator';
 
+export type AddressChangeStatus = 'IN_PROGRESS' | 'UNCLEAR' | 'DONE';
+
+/** Jedna zmiana adresu skrzynki (historia adresów). */
+export interface AddressChange {
+    id: number;
+    mailboxId: number;
+    oldAddress: string;
+    newAddress: string;
+    statusCode: AddressChangeStatus;
+    detail: string | null;
+    requestedByPersonId: number | null;
+    startedAt: Date;
+    updatedAt: Date;
+    finishedAt: Date | null;
+}
+
+const CHANGE_COLUMNS = `Id AS id, MailboxId AS mailboxId, OldAddress AS oldAddress, NewAddress AS newAddress, StatusCode AS statusCode,
+    Detail AS detail, RequestedByPersonId AS requestedByPersonId, StartedAt AS startedAt, UpdatedAt AS updatedAt, FinishedAt AS finishedAt`;
+
 export type AgentCopyStatus = 'PENDING' | 'SET' | 'NONE';
 
 /** Posiadacz hasła zarządzanego z faktami do reguły dostępu (bez haseł). */
@@ -181,5 +200,56 @@ export default class MailboxRepository {
 
     async moveToProject(id: number, projectId: number, conn: mysql.PoolConnection): Promise<void> {
         await ToolsDb.executeSQL('UPDATE Mailboxes SET ContractId = NULL, ProjectId = ? WHERE Id = ?', [projectId, id], conn);
+    }
+
+    /** Adres zajęty: aktualny, poprzedni (historia) albo nowy w trwającej zmianie innej skrzynki. */
+    async addressTaken(address: string, exceptMailboxId: number): Promise<boolean> {
+        const rows = await ToolsDb.getQueryCallbackAsync(
+            `SELECT Id FROM Mailboxes WHERE Address = ?
+             UNION ALL SELECT Id FROM MailboxAddressChanges WHERE OldAddress = ?
+             UNION ALL SELECT Id FROM MailboxAddressChanges WHERE NewAddress = ? AND StatusCode <> 'DONE' AND MailboxId <> ?`,
+            undefined, [address, address, address, exceptMailboxId],
+        ) as any[];
+        return rows.length > 0;
+    }
+
+    async openChange(mailboxId: number): Promise<AddressChange | undefined> {
+        const rows = await ToolsDb.getQueryCallbackAsync(
+            `SELECT ${CHANGE_COLUMNS} FROM MailboxAddressChanges WHERE MailboxId = ? AND StatusCode <> 'DONE' ORDER BY Id DESC LIMIT 1`,
+            undefined, [mailboxId]) as AddressChange[];
+        return rows[0];
+    }
+
+    async change(id: number): Promise<AddressChange | undefined> {
+        const rows = await ToolsDb.getQueryCallbackAsync(
+            `SELECT ${CHANGE_COLUMNS} FROM MailboxAddressChanges WHERE Id = ?`, undefined, [id]) as AddressChange[];
+        return rows[0];
+    }
+
+    async history(mailboxId: number): Promise<AddressChange[]> {
+        return await ToolsDb.getQueryCallbackAsync(
+            `SELECT ${CHANGE_COLUMNS} FROM MailboxAddressChanges WHERE MailboxId = ? ORDER BY Id DESC`, undefined, [mailboxId]) as AddressChange[];
+    }
+
+    async startChange(mailboxId: number, oldAddress: string, newAddress: string, personId: number | null): Promise<number> {
+        const result = await ToolsDb.executeSQL(
+            `INSERT INTO MailboxAddressChanges (MailboxId, OldAddress, NewAddress, RequestedByPersonId) VALUES (?, ?, ?, ?)`,
+            [mailboxId, oldAddress, newAddress, personId]);
+        return result.insertId;
+    }
+
+    /** Zapis stanu zmiany; zmiana adresu w bieżącej chwili nie jest tu dotykana (to robi finishChange). */
+    async setChangeState(id: number, status: AddressChangeStatus, detail: string | null): Promise<void> {
+        await ToolsDb.executeSQL('UPDATE MailboxAddressChanges SET StatusCode = ?, Detail = ? WHERE Id = ?', [status, detail, id]);
+    }
+
+    /** Jedna transakcja: nowy adres skrzynki (Id, Code i wersja hasła bez zmian), brak kopii dla agenta, zmiana DONE. */
+    async finishChange(change: AddressChange): Promise<void> {
+        await ToolsDb.transaction(async (conn) => {
+            await ToolsDb.executeSQL(`UPDATE Mailboxes SET Address = ?, AgentCopyStatus = 'NONE', AgentCopyLastError = NULL WHERE Id = ?`,
+                [change.newAddress, change.mailboxId], conn);
+            await ToolsDb.executeSQL(`UPDATE MailboxAddressChanges SET StatusCode = 'DONE', Detail = NULL, FinishedAt = NOW() WHERE Id = ?`,
+                [change.id], conn);
+        });
     }
 }

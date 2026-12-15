@@ -203,4 +203,31 @@ describe('DirectAdminGateway (wyłącznie atrapa sieci)', () => {
         expect(log).not.toHaveBeenCalled();
     });
 
+
+    it('usunięcie konta kasuje też jego zawartość; pojemność z listy kont; wynik niejasny nie jest sukcesem', async () => {
+        await DirectAdminGateway.deleteAccount(address);
+        expect(Object.fromEntries(new URLSearchParams(fetchMock.mock.calls[0][1].body))).toEqual(
+            { action: 'delete', domain: 'envi.com.pl', user: 'projekt.ik.01', contents: 'yes' });
+        fetchMock.mockResolvedValue({ ok: true, text: async () => `projekt.ik.01=${encodeURIComponent('quota=100&limit=1000')}` });
+        await expect(DirectAdminGateway.accountQuota(address)).resolves.toBe('100');
+        await expect(DirectAdminGateway.accountQuota('brak@envi.com.pl')).resolves.toBeUndefined();
+    });
+
+    it('przekierowanie starego adresu: tworzy, gdy go nie ma; zdejmuje kopię agenta i dopisuje nowy adres, gdy jest', async () => {
+        fetchMock.mockResolvedValueOnce({ ok: true, text: async () => 'inny=x%40envi.com.pl' })
+            .mockResolvedValueOnce({ ok: true, text: async () => 'error=0' });
+        await DirectAdminGateway.redirectTo(address, 'nowy@envi.com.pl');
+        expect(Object.fromEntries(new URLSearchParams(fetchMock.mock.calls[1][1].body))).toMatchObject(
+            { action: 'create', user: 'projekt.ik.01', email: 'nowy@envi.com.pl' });
+        fetchMock.mockClear();
+        fetchMock.mockResolvedValueOnce({ ok: true, text: async () => `projekt.ik.01=${encodeURIComponent('sb-agent@envi.com.pl,obcy@x.pl')}` })
+            .mockResolvedValueOnce({ ok: true, text: async () => 'error=0' });
+        await DirectAdminGateway.redirectTo(address, 'nowy@envi.com.pl');
+        expect(Object.fromEntries(new URLSearchParams(fetchMock.mock.calls[1][1].body))).toMatchObject(
+            { action: 'modify', email: 'obcy@x.pl,nowy@envi.com.pl' });
+        fetchMock.mockClear();
+        fetchMock.mockResolvedValueOnce({ ok: true, text: async () => `projekt.ik.01=${encodeURIComponent('nowy@envi.com.pl')}` });
+        await DirectAdminGateway.redirectTo(address, 'nowy@envi.com.pl');
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
 });

@@ -1,3 +1,9 @@
+## 2026-12-16 – zmiana adresu skrzynki projektu (POCZTA_PROJEKTU-1)
+
+- Migracja `src/mailboxes/migrations/005_mailbox_address_changes.sql` (nowa tabela `MailboxAddressChanges`, cofnięcie `_down`). Przed wydaniem: kopia bazy, `migrate:list`, zastosowanie przez `migrate:apply`, `migrate:verify`. Lokalna baza deweloperska miała 38 migracji oczekujących, więc 005 sprawdzono w osobnej, tymczasowej bazie (góra i dół), nie w niej. Bez nowych zmiennych (opcjonalnie `MAILBOX_IMAP_HOST/PORT/SECURE`, domyślnie `mail.envi.com.pl:993` SSL) i bez nowych zależności.
+- Zmiana adresu to nowe konto, kopia poczty przez IMAP, usunięcie starego konta i przekierowanie. Po wdrożeniu nie zmieniaj produkcyjnej skrzynki Nysy bez decyzji właściciela (bramka G-POCZTA_PROJEKTU-1): `nysa.ik@` już istnieje na serwerze. Zmiana trwa w tle; stan i poprzednie adresy: `GET /mailboxes/:id/addressHistory`. Komputery biorą nowy adres przy najbliższym pobraniu dostępów.
+- Cofnięcie: poprzednia rewizja backendu; tabelę `MailboxAddressChanges` usuwa `_down` dopiero po zapisaniu wykonanych zmian adresów. Przekierowań i kont założonych na serwerze poczty cofnięcie kodu nie usuwa.
+
 ## 2026-12-15 – Second Brain 0.32.10
 
 - Instalator i alarmy listy aktywnych dostępów. Przy każdym wydaniu ustawić SB_CORE_RELEASE według czasu publikacji manifestu. Po 24 h sprawdzić potwierdzenie sbVersion i brakujące raporty. Pauzy sprawdzać od razu. Przy braku raportu API zwraca healthAlerts, dotychczasowy klient pokazuje brak raportu.

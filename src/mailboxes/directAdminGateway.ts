@@ -17,8 +17,45 @@ function rejectionMessage(details: string): string {
 }
 
 export default class DirectAdminGateway {
-    static async create(address: string, password: string): Promise<void> {
-        await this.request('create', address, password);
+    static async create(address: string, password: string, quotaMb?: string): Promise<void> {
+        await this.request('create', address, password, quotaMb);
+    }
+
+    /** Pojemność konta w MB jako tekst (np. "2048" albo "unlimited"); undefined = konta nie ma na liście. */
+    static async accountQuota(address: string): Promise<string | undefined> {
+        const result = await this.send('CMD_API_POP', new URLSearchParams({ action: 'full_list', domain: 'envi.com.pl' }), true);
+        const row = result.get(address.split('@')[0]);
+        return row === null ? undefined : new URLSearchParams(row).get('quota') ?? undefined;
+    }
+
+    /** Usuwa konto razem z pocztą - wolno dopiero po zweryfikowanej kopii (MailboxAddressService). */
+    static async deleteAccount(address: string): Promise<void> {
+        await this.send('CMD_API_POP', new URLSearchParams({
+            action: 'delete', domain: 'envi.com.pl', user: address.split('@')[0], contents: 'yes',
+        }));
+    }
+
+    /**
+     * Stary adres jako samo przekierowanie na nowy (nie przechowuje poczty). Istniejące przekierowanie o tej nazwie:
+     * kopia dla agenta znika (nowa skrzynka jej nie ma), obce adresy zostają, nowy dochodzi.
+     */
+    static async redirectTo(oldAddress: string, newAddress: string): Promise<void> {
+        const user = oldAddress.split('@')[0];
+        const list = await this.send('CMD_API_EMAIL_FORWARDERS', new URLSearchParams({ action: 'list', domain: 'envi.com.pl' }), true);
+        const existing = list.get(user);
+        const copy = process.env.DIRECTADMIN_AGENT_COPY_ADDRESS?.trim().toLowerCase();
+        const recipients = (existing === null ? [] : existing.split(',')).map(r => r.trim()).filter(r => r && r.toLowerCase() !== copy);
+        if (existing !== null && recipients.includes(newAddress) && recipients.length === existing.split(',').length) return;
+        if (!recipients.includes(newAddress)) recipients.push(newAddress);
+        await this.send('CMD_API_EMAIL_FORWARDERS', new URLSearchParams({
+            action: existing === null ? 'create' : 'modify', domain: 'envi.com.pl', user, email: recipients.join(','),
+        }));
+    }
+
+    /** Czy nazwa jest już przekierowaniem (taki adres nie może zostać nową skrzynką). */
+    static async forwarderExists(address: string): Promise<boolean> {
+        const list = await this.send('CMD_API_EMAIL_FORWARDERS', new URLSearchParams({ action: 'list', domain: 'envi.com.pl' }), true);
+        return list.get(address.split('@')[0]) !== null;
     }
 
     static async changePassword(address: string, password: string): Promise<void> {
@@ -26,13 +63,13 @@ export default class DirectAdminGateway {
         await this.request('modify', address, password);
     }
 
-    private static async request(action: 'create' | 'modify', address: string, password: string): Promise<void> {
+    private static async request(action: 'create' | 'modify', address: string, password: string, quotaMb?: string): Promise<void> {
         const body = new URLSearchParams({
             action, domain: 'envi.com.pl', user: address.split('@')[0],
             passwd: password, passwd2: password,
         });
         if (action === 'create') {
-            const quota = process.env.DIRECTADMIN_MAILBOX_QUOTA_MB?.trim() || '2048';
+            const quota = quotaMb || process.env.DIRECTADMIN_MAILBOX_QUOTA_MB?.trim() || '2048';
             if (!/^\d+$/.test(quota) || !Number.isSafeInteger(Number(quota)) || Number(quota) <= 0)
                 throw new Error(NOT_CONFIGURED);
             body.set('quota', quota);

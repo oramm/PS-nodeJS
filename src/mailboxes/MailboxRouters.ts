@@ -3,6 +3,8 @@ import MailboxController, { MailboxError, mailboxAddress, validateMailboxAddress
 import ProjectScopeGuard from '../persons/projectAssignments/ProjectScopeGuard';
 import SbAccessController from '../sbAccess/SbAccessController';
 import MailboxPasswordService from './MailboxPasswordService';
+import MailboxAddressService from './MailboxAddressService';
+import MailboxRepository from './MailboxRepository';
 
 function id(value: unknown): number {
     if (typeof value !== 'string' || !/^[1-9][0-9]*$/.test(value) || !Number.isSafeInteger(Number(value)))
@@ -102,5 +104,25 @@ app.post('/mailboxes/:id/project', async (req, res, next) => {
         const mailboxId = id(req.params.id);
         await MailboxController.assertAccess(mailboxId, req.session?.userData);
         res.send(await MailboxController.moveToProject(mailboxId));
+    } catch (error) { next(error); }
+});
+
+/** Zmiana adresu: odpowiedź od razu (zlecenie zapisane), przenoszenie poczty trwa w tle; stan w addressHistory. */
+app.post('/mailboxes/:id/address', async (req, res, next) => {
+    try {
+        const mailboxId = id(req.params.id);
+        await MailboxController.assertAccess(mailboxId, req.session?.userData);
+        const service = new MailboxAddressService();
+        const change = await service.start(mailboxId, req.parsedBody?.address, req.session?.userData?.enviId ?? null);
+        res.send(change);
+        void service.run(change.id).catch(error => console.error('[MBX] Zmiana adresu przerwana:', error instanceof Error ? error.message : 'błąd'));
+    } catch (error) { next(error); }
+});
+
+app.get('/mailboxes/:id/addressHistory', async (req, res, next) => {
+    try {
+        const mailboxId = id(req.params.id);
+        await MailboxController.assertAccess(mailboxId, req.session?.userData);
+        res.send({ changes: await new MailboxRepository().history(mailboxId) });
     } catch (error) { next(error); }
 });
