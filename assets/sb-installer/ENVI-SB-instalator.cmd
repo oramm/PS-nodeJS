@@ -1,11 +1,11 @@
 @echo off
-REM ENVI Second Brain - instalator, wersja 0.32.9. Dwuklik: wypakowuje instalator do
+REM ENVI Second Brain - instalator, wersja 0.32.10. Dwuklik: wypakowuje instalator do
 REM %USERPROFILE%\.envi\instalator i uruchamia go. Log: tam, bootstrap.log.
 setlocal
 set "SB_INSTALATOR=%~f0"
 set "SB_INSTALATOR_DIR=%USERPROFILE%\.envi\instalator"
 set "SB_INSTALATOR_KONIEC=%SB_INSTALATOR_DIR%\bootstrap.koniec"
-set "SB_INSTALATOR_WERSJA=0.32.9"
+set "SB_INSTALATOR_WERSJA=0.32.10"
 set "PSModulePath="
 set "SB_TU=%~dp0"
 if defined CODEX_THREAD_ID goto :agent
@@ -67,7 +67,7 @@ echo  3. Jesli to sie powtorzy, sprawdz Kwarantanne antywirusa i wyslij wlascici
 pause
 exit /b 1
 :SB-LADUNEK
-#SB-PLIK bootstrap.ps1 195076
+#SB-PLIK bootstrap.ps1 195005
 #Requires -Version 5.1
 <#
   ENVI.SB canon bootstrap - two roles, resolved from server state, never asked as a
@@ -2004,22 +2004,21 @@ function Invoke-StepN3b {
     Log "[N3b] launcher zapisany: $SyncRunLauncher"
   }
 
-  # Periodic sync: schtasks.exe HOURLY trigger, WITHOUT -Manual (D4) - the scheduled/automatic
-  # path the engine itself gates on mass-change and contact-data checks. Non-elevated, /f =
-  # idempotent overwrite, same mechanism as N3's own periodic task above.
+  # Zwykle zadanie tworzymy raz. Ponowne /create /f zgubiloby godzine, wlasne zmiany i kopie.
   $syncLauncherArgs = '-WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File "{0}"' -f $SyncRunLauncher
   $syncTrCmd = "powershell.exe $syncLauncherArgs"
-  $syncAction = "schtasks /create /tn $SyncTaskName /tr <hidden -File sync launcher> /sc HOURLY /mo $SyncEveryHours /f"
-  if ($PSCmdlet.ShouldProcess($SyncTaskName, $syncAction)) {
-    Log "[N3b] rejestruje zadanie cykliczne '$SyncTaskName' (co ${SyncEveryHours}h, bez okna, kontekst uzytkownika, bez -Manual)"
-    Log (Get-ZapowiedzAntywirusa -Krok 'N3b')
-    $zad = Register-ZadanieCogodzinne -Nazwa $SyncTaskName -Polecenie $syncTrCmd -CoGodzin $SyncEveryHours
-    if ($zad.Kod -ne 0) {
-      Log "[N3b] ERROR: schtasks /create dla '$SyncTaskName' nie powiodlo sie (exit $($zad.Kod)): $($zad.Wyjscie)"
-    } else {
-      Log "[N3b] zadanie '$SyncTaskName' zarejestrowane/zaktualizowane (idempotentnie, /f)"
-      Set-ZadanieChodziNaBaterii -Nazwa $SyncTaskName
-    }
+  $syncAction = "start bez okna dla $SyncTaskName przy logowaniu i co $SyncEveryHours godzine"
+  if (!$script:SbVault.Stop -and $PSCmdlet.ShouldProcess($SyncTaskName, $syncAction)) {
+    try {
+      $istnieje = @(Get-ScheduledTask -TaskPath '\' -ErrorAction Stop | Where-Object { $_.TaskName -eq $SyncTaskName })
+      if (!$istnieje) {
+        Log (Get-ZapowiedzAntywirusa -Krok 'N3b')
+        $zad = Register-ZadanieCogodzinne -Nazwa $SyncTaskName -Polecenie $syncTrCmd -CoGodzin $SyncEveryHours
+        if ($zad.Kod -ne 0) { throw "schtasks /create ($($zad.Kod)): $($zad.Wyjscie)" }
+      }
+      # Ten sam mechanizm jak po samoaktualizacji. Bez zastapienia niestandardowego zadania.
+      Update-ZadaniaBezOkna $enviDir 'team' @($SyncTaskName) (Join-Path $enviDir 'sb-raport-zdrowia.log')
+    } catch { Log "[N3b] nie potwierdzono zadania '$SyncTaskName': $_" }
   }
 
   # "Synchronizuj teraz" shortcut: targets powershell.exe + the SAME launcher directly, WITH

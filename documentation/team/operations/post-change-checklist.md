@@ -1,3 +1,8 @@
+## 2026-12-15 – Second Brain 0.32.10
+
+- Instalator i alarmy listy aktywnych dostępów. Przy każdym wydaniu ustawić SB_CORE_RELEASE według czasu publikacji manifestu. Po 24 h sprawdzić potwierdzenie sbVersion i brakujące raporty. Pauzy sprawdzać od razu. Przy braku raportu API zwraca healthAlerts, dotychczasowy klient pokazuje brak raportu.
+- Bez zmian schematu, zmiennych, zależności i klienta. Sprawdzić testy sbAccess i sbInstaller, kompilację i weryfikację migracji. Po wdrożeniu porównać aktywną rewizję Heroku. Poprzedni kod 918c2cda, konfiguracja v713. Manifest rdzenia jest publikowany oddzielnie.
+
 ## 2026-12-15 – Second Brain 0.32.9
 
 - Instalator ENVI-SB-instalator.cmd, SHA256 c506bab63c2f48e72d812bb6f7ce62a15f20bd045529eeae92f99a54c5866018. Po wdrożeniu sprawdź wersję przez GET /sbInstaller/info i aktywną rewizję Heroku. Pobieranie pakietu zmienia token urządzenia.

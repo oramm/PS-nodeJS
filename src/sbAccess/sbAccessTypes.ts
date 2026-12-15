@@ -83,6 +83,8 @@ export interface SbAccessRecord {
     secretsGiven?: string[];
     /** Tylko w liście rejestru: podsumowanie ostatniego raportu instalatora (SBD-4a); null = nie było raportu. */
     health?: SbHealthSummary | null;
+    /** Alarmy PS również przed pierwszym raportem, bez tworzenia fikcyjnej daty. */
+    healthAlerts?: SbHealthTool[];
     healthRefreshRequestedAt?: Date | null;
 }
 

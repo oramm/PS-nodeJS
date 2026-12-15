@@ -90,17 +90,53 @@ export function isHealthStale(reportedAt: Date, now: Date = new Date()): boolean
     return now.getTime() - reportedAt.getTime() > SB_HEALTH_STALE_DAYS * DAY_MS;
 }
 
+/** Czas udostępnienia rdzenia na stanowiskach, niezależny od późniejszych wdrożeń PS. */
+export const SB_CORE_RELEASE = { version: '0.32.10', publishedAt: Date.parse('2026-12-15T17:53:35+01:00') };
+
+function confirmsCore(version: string | null): boolean {
+    if (!version || !/^\d{1,9}\.\d{1,9}\.\d{1,9}$/.test(version)) return false;
+    const actual = version.split('.').map(Number);
+    const required = SB_CORE_RELEASE.version.split('.').map(Number);
+    const difference = actual.findIndex((part, i) => part !== required[i]);
+    return difference === -1 || actual[difference] > required[difference];
+}
+
+/** Wyłącznie dla listy PS. Zapisany raport pozostaje świadectwem tego, co przesłał komputer. */
+export function healthAlerts(report: SbHealthReport | null, reportedAt: Date | null, now: Date): SbHealthTool[] {
+    const alerts: SbHealthTool[] = [];
+    // Starszy instalator łączył kanon i projekty. Samo odroczenie lub błąd nie oznacza pauzy.
+    if (report?.tools.some(tool => !tool.ok &&
+        (tool.name === 'synchronizacja' || tool.name === 'synchronizacja-projektow') &&
+        /synchronizacja (?:projekt[oó]w )?wstrzymana\b/i.test(tool.error ?? ''))) {
+        alerts.push({ name: 'pauza-projektow', ok: false,
+            error: 'Ostatni raport wskazuje wstrzymanie synchronizacji projektów. Sprawdź przyczynę przed wznowieniem.' });
+    }
+    const { version, publishedAt } = SB_CORE_RELEASE;
+    if (now.getTime() >= publishedAt + DAY_MS &&
+        (!report || !reportedAt || reportedAt.getTime() < publishedAt || !confirmsCore(report.sbVersion))) {
+        const reason = !report || !reportedAt ? 'Brak raportu z komputera.'
+            : reportedAt.getTime() < publishedAt ? 'Ostatni raport pochodzi sprzed wydania.'
+            : 'Raport nie potwierdza wymaganej wersji rdzenia.';
+        alerts.push({ name: 'aktualizacja-sb', ok: false,
+            error: 'Minęły 24 godziny od wydania SB ' + version + '. ' + reason + ' Poproś o świeży raport.' });
+    }
+    return alerts;
+}
+
 /** Podsumowanie do listy: stan ok/fail z narzędzi, szarość z wieku, prośba oczekująca. */
 export function summarizeHealth(
     report: SbHealthReport,
     reportedAt: Date,
     refreshRequestedAt: Date | null,
     now: Date = new Date(),
+    alerts: SbHealthTool[] = [],
 ): SbHealthSummary {
+    const tools = [...alerts, ...report.tools.filter(tool => !alerts.some(alert => alert.name === tool.name))];
     return {
         ...report,
         reportedAt,
-        state: report.tools.every((tool) => tool.ok) ? 'ok' : 'fail',
+        tools,
+        state: tools.every((tool) => tool.ok) ? 'ok' : 'fail',
         stale: isHealthStale(reportedAt, now),
         refreshRequested: !!refreshRequestedAt,
     };

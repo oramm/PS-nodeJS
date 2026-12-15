@@ -21,6 +21,8 @@ import SbAccessSecretRepository from '../SbAccessSecretRepository';
 import { SbAccessError } from '../sbAccessPolicy';
 import {
     SB_HEALTH_STALE_DAYS,
+    SB_CORE_RELEASE,
+    healthAlerts,
     healthReportFileName,
     isHealthStale,
     parseHealthReport,
@@ -39,6 +41,49 @@ const record = (extra: any = {}) =>
         publicKeyJwk: null, createdAt: new Date(), updatedAt: new Date(), ...extra,
     }) as any;
 const BASE64_SECRET = Buffer.alloc(60, 7).toString('base64'); // 80 znaków
+
+describe('Alarmy PS na liście stanowisk', () => {
+    const published = new Date(SB_CORE_RELEASE.publishedAt);
+    const due = new Date(published.getTime() + 24 * HOUR);
+    const previous = new Date(published.getTime() - 1);
+    const current = parseHealthReport({ sbVersion: '0.32.10', installerVersion: '0.32.5', tools: [] });
+    const old = { ...current, sbVersion: '0.32.9', installerVersion: '0.32.10' };
+
+    it('po dokładnie 24 h ocenia rdzeń, nie instalator, i przyjmuje nowszy rdzeń', () => {
+        expect(healthAlerts(old, published, new Date(due.getTime() - 1))).toEqual([]);
+        expect(healthAlerts(old, published, due)).toMatchObject([{ name: 'aktualizacja-sb', ok: false }]);
+        expect(healthAlerts(current, published, due)).toEqual([]);
+        for (const sbVersion of ['0.32.11', '0.33.0', '1.0.0']) {
+            expect(healthAlerts({ ...current, sbVersion }, published, due)).toEqual([]);
+        }
+    });
+
+    it('brak danych, raport sprzed wydania i błędna wersja nie potwierdzają aktualizacji', () => {
+        expect(healthAlerts(null, null, due)[0].error).toContain('Brak raportu');
+        expect(healthAlerts(current, previous, due)[0].error).toContain('sprzed wydania');
+        for (const sbVersion of [null, '0.32.10-beta', '0.32.X', '0.32.1']) {
+            expect(healthAlerts({ ...current, sbVersion }, due, due)).toHaveLength(1);
+        }
+    });
+
+    it.each([
+        ['synchronizacja', 'kanon nie pobierany; synchronizacja projektow zatrzymana: Synchronizacja wstrzymana od 2026-12-09'],
+        ['synchronizacja-projektow', 'synchronizacja projektow wstrzymana, sprawdz ikone SB'],
+        ['synchronizacja-projektow', 'synchronizacja projektów wstrzymana od 2026-12-09 - konflikt plikow'],
+    ])('pauza %s widoczna natychmiast, również po potwierdzeniu wersji', (name, error) => {
+        const tools = [{ name, error, ok: false }];
+        expect(healthAlerts({ ...old, tools }, previous, published)).toMatchObject([{ name: 'pauza-projektow' }]);
+        expect(healthAlerts({ ...current, tools }, due, due)).toMatchObject([{ name: 'pauza-projektow' }]);
+        expect(healthAlerts({ ...old, tools }, due, due).map(t => t.name)).toEqual(['pauza-projektow', 'aktualizacja-sb']);
+    });
+
+    it('samo odroczenie, zatrzymanie i dawny wpis w zdarzeniach nie oznaczają pauzy', () => {
+        for (const error of ['synchronizacja projektow odroczona', 'synchronizacja projektow zatrzymana, sprawdz ikone SB']) {
+            const tools = [{ name: 'synchronizacja-projektow', error, ok: false }];
+            expect(healthAlerts({ ...current, tools, events: ['Synchronizacja wstrzymana'] }, due, due)).toEqual([]);
+        }
+    });
+});
 
 describe('Raport zdrowia - biała lista', () => {
     it('migracja 005: trzy kolumny w SbAccess (idempotentnie) i akcja prośby; bez zmian danych', () => {
@@ -272,6 +317,24 @@ describe('Raport zdrowia - kontroler i repozytorium', () => {
         expect(await SbAccessController.isOwnHealthRequested(writer)).toEqual({ refreshRequested: false });
     });
 
+    it('alarm bez raportu nie tworzy raportu, a alarm wersji zmienia stan listy bez zmiany oryginału', async () => {
+        const now = new Date(SB_CORE_RELEASE.publishedAt + 24 * HOUR);
+        const healthReport = { sbVersion: '0.32.9', installerVersion: '0.32.10', tools: [], events: [] };
+        jest.spyOn(ToolsDb, 'getQueryCallbackAsync').mockResolvedValue([
+            { ...record(), healthReport, healthReportedAt: now },
+            { ...record(), healthReport: null, healthReportedAt: null },
+            { ...record({ statusCode: 'REVOKED' }), healthReport, healthReportedAt: now },
+        ] as any);
+        const [old, missing, revoked] = await new SbAccessRepository().list(now);
+        expect(old.health).toMatchObject({ state: 'fail', tools: [{ name: 'aktualizacja-sb', ok: false }] });
+        expect(healthReport.tools).toEqual([]);
+        expect(missing.health).toBeNull();
+        expect(missing.healthAlerts?.[0].error).toContain('Brak raportu');
+        expect(missing.healthRefreshRequestedAt).toBeNull();
+        expect(revoked.healthAlerts).toBeUndefined();
+        expect(revoked.health?.state).toBe('ok');
+    });
+
     it('lista rejestru niesie podsumowanie raportu: stan, wersje, narzędzia, zdarzenia, prośbę i szarość', async () => {
         jest.spyOn(ToolsDb, 'getQueryCallbackAsync').mockResolvedValue([
             { ...record(), healthReport: JSON.stringify({ sbVersion: '1.14', installerVersion: '0.16.0', tools: [{ name: 'baza-ps', ok: false, error: 'x' }], events: ['linia'] }),
@@ -282,7 +345,7 @@ describe('Raport zdrowia - kontroler i repozytorium', () => {
         const [first, second] = await SbAccessController.list();
         expect(first.health).toMatchObject({
             sbVersion: '1.14', installerVersion: '0.16.0', state: 'fail', stale: true, refreshRequested: true,
-            tools: [{ name: 'baza-ps', ok: false, error: 'x' }], events: ['linia'],
+            tools: expect.arrayContaining([{ name: 'baza-ps', ok: false, error: 'x' }]), events: ['linia'],
         });
         expect(second.health).toBeNull();
         expect(second.healthRefreshRequestedAt).toEqual(new Date(123456));

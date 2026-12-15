@@ -2,7 +2,7 @@ import mysql from 'mysql2/promise';
 import ToolsDb from '../tools/ToolsDb';
 import SbAccessValidator from './SbAccessValidator';
 import { parsePublicKeyJwk } from './sbSecretsPolicy';
-import { healthReportFromDb, summarizeHealth } from './sbHealthPolicy';
+import { healthAlerts, healthReportFromDb, summarizeHealth } from './sbHealthPolicy';
 import {
     SbAccessLevels,
     SbPublicKeyJwk,
@@ -224,11 +224,13 @@ export default class SbAccessRepository {
         })[];
         return rows.map(({ healthReport, healthReportedAt, healthRefreshRequestedAt, ...row }) => {
             const report = healthReportedAt ? healthReportFromDb(healthReport) : null;
+            const alerts = row.statusCode === 'ACTIVE' ? healthAlerts(report, healthReportedAt ?? null, now) : [];
             return {
                 ...mapState(row),
                 healthRefreshRequestedAt: healthRefreshRequestedAt ?? null,
+                ...(alerts.length && { healthAlerts: alerts }),
                 health: report
-                    ? summarizeHealth(report, healthReportedAt!, healthRefreshRequestedAt ?? null, now)
+                    ? summarizeHealth(report, healthReportedAt!, healthRefreshRequestedAt ?? null, now, alerts)
                     : null,
             };
         });
