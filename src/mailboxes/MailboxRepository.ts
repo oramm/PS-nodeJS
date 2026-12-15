@@ -5,6 +5,9 @@ import ProjectAssignmentRepository from '../persons/projectAssignments/ProjectAs
 import SbAccessValidator from '../sbAccess/SbAccessValidator';
 
 export type AddressChangeStatus = 'IN_PROGRESS' | 'UNCLEAR' | 'DONE';
+/** Ostatni zakończony krok zmiany adresu (kolejność = kolejność wykonania). */
+export const ADDRESS_CHANGE_STEPS = ['REQUESTED', 'CREATING', 'ACCOUNT_CREATED', 'REDIRECTED', 'COPIED', 'VERIFIED', 'OLD_DELETED'] as const;
+export type AddressChangeStep = typeof ADDRESS_CHANGE_STEPS[number];
 
 /** Jedna zmiana adresu skrzynki (historia adresów). */
 export interface AddressChange {
@@ -13,6 +16,11 @@ export interface AddressChange {
     oldAddress: string;
     newAddress: string;
     statusCode: AddressChangeStatus;
+    step: AddressChangeStep;
+    /** Wersja hasła zarządzanego w chwili zlecenia; zmiana w trakcie = do wyjaśnienia. */
+    passwordVersion: number | null;
+    /** JSON: UIDVALIDITY folderów starego konta z chwili kopiowania. */
+    copyState: string | null;
     detail: string | null;
     requestedByPersonId: number | null;
     startedAt: Date;
@@ -21,7 +29,7 @@ export interface AddressChange {
 }
 
 const CHANGE_COLUMNS = `Id AS id, MailboxId AS mailboxId, OldAddress AS oldAddress, NewAddress AS newAddress, StatusCode AS statusCode,
-    Detail AS detail, RequestedByPersonId AS requestedByPersonId, StartedAt AS startedAt, UpdatedAt AS updatedAt, FinishedAt AS finishedAt`;
+    Step AS step, PasswordVersion AS passwordVersion, CopyState AS copyState, Detail AS detail, RequestedByPersonId AS requestedByPersonId, StartedAt AS startedAt, UpdatedAt AS updatedAt, FinishedAt AS finishedAt`;
 
 export type AgentCopyStatus = 'PENDING' | 'SET' | 'NONE';
 
@@ -108,9 +116,12 @@ export default class MailboxRepository {
         return rows[0] && record(rows[0]);
     }
 
-    async addressExists(address: string, code: string): Promise<boolean> {
+    /** Jedna reguła zajętości adresu: aktualny adres, kod (gdy podany), dawne i oczekujące adresy ze zmian adresu. */
+    async addressExists(address: string, code: string | null, conn?: mysql.PoolConnection): Promise<boolean> {
         const rows = await ToolsDb.getQueryCallbackAsync(
-            'SELECT Id FROM Mailboxes WHERE Address = ? OR Code = ?', undefined, [address, code],
+            `SELECT Id FROM Mailboxes WHERE Address = ? OR Code = ?
+             UNION ALL SELECT Id FROM MailboxAddressChanges WHERE OldAddress = ? OR NewAddress = ?`,
+            conn, [address, code ?? '', address, address],
         ) as any[];
         return rows.length > 0;
     }
@@ -202,27 +213,16 @@ export default class MailboxRepository {
         await ToolsDb.executeSQL('UPDATE Mailboxes SET ContractId = NULL, ProjectId = ? WHERE Id = ?', [projectId, id], conn);
     }
 
-    /** Adres zajęty: aktualny, poprzedni (historia) albo nowy w trwającej zmianie innej skrzynki. */
-    async addressTaken(address: string, exceptMailboxId: number): Promise<boolean> {
-        const rows = await ToolsDb.getQueryCallbackAsync(
-            `SELECT Id FROM Mailboxes WHERE Address = ?
-             UNION ALL SELECT Id FROM MailboxAddressChanges WHERE OldAddress = ?
-             UNION ALL SELECT Id FROM MailboxAddressChanges WHERE NewAddress = ? AND StatusCode <> 'DONE' AND MailboxId <> ?`,
-            undefined, [address, address, address, exceptMailboxId],
-        ) as any[];
-        return rows.length > 0;
-    }
-
-    async openChange(mailboxId: number): Promise<AddressChange | undefined> {
+    async openChange(mailboxId: number, conn?: mysql.PoolConnection): Promise<AddressChange | undefined> {
         const rows = await ToolsDb.getQueryCallbackAsync(
             `SELECT ${CHANGE_COLUMNS} FROM MailboxAddressChanges WHERE MailboxId = ? AND StatusCode <> 'DONE' ORDER BY Id DESC LIMIT 1`,
-            undefined, [mailboxId]) as AddressChange[];
+            conn, [mailboxId]) as AddressChange[];
         return rows[0];
     }
 
-    async change(id: number): Promise<AddressChange | undefined> {
+    async change(id: number, conn?: mysql.PoolConnection): Promise<AddressChange | undefined> {
         const rows = await ToolsDb.getQueryCallbackAsync(
-            `SELECT ${CHANGE_COLUMNS} FROM MailboxAddressChanges WHERE Id = ?`, undefined, [id]) as AddressChange[];
+            `SELECT ${CHANGE_COLUMNS} FROM MailboxAddressChanges WHERE Id = ?`, conn, [id]) as AddressChange[];
         return rows[0];
     }
 
@@ -231,25 +231,60 @@ export default class MailboxRepository {
             `SELECT ${CHANGE_COLUMNS} FROM MailboxAddressChanges WHERE MailboxId = ? ORDER BY Id DESC`, undefined, [mailboxId]) as AddressChange[];
     }
 
-    async startChange(mailboxId: number, oldAddress: string, newAddress: string, personId: number | null): Promise<number> {
+    /** Unikalny indeks na NewAddress rezerwuje adres docelowy; kolizja = ER_DUP_ENTRY. */
+    async insertChange(mailboxId: number, oldAddress: string, newAddress: string, personId: number | null,
+        passwordVersion: number | null, conn: mysql.PoolConnection): Promise<number> {
         const result = await ToolsDb.executeSQL(
-            `INSERT INTO MailboxAddressChanges (MailboxId, OldAddress, NewAddress, RequestedByPersonId) VALUES (?, ?, ?, ?)`,
-            [mailboxId, oldAddress, newAddress, personId]);
+            `INSERT INTO MailboxAddressChanges (MailboxId, OldAddress, NewAddress, RequestedByPersonId, PasswordVersion) VALUES (?, ?, ?, ?, ?)`,
+            [mailboxId, oldAddress, newAddress, personId, passwordVersion], conn);
         return result.insertId;
     }
 
-    /** Zapis stanu zmiany; zmiana adresu w bieżącej chwili nie jest tu dotykana (to robi finishChange). */
-    async setChangeState(id: number, status: AddressChangeStatus, detail: string | null): Promise<void> {
-        await ToolsDb.executeSQL('UPDATE MailboxAddressChanges SET StatusCode = ?, Detail = ? WHERE Id = ?', [status, detail, id]);
+    /** Zapis kroku, stanu, opisu albo stanu kopii; każdy zapis odnawia czas postępu. */
+    async updateChange(id: number, patch: { step?: AddressChangeStep; statusCode?: AddressChangeStatus; detail?: string | null;
+        copyState?: string | null; finished?: boolean }, conn?: mysql.PoolConnection): Promise<void> {
+        const sets = ['UpdatedAt = NOW()'];
+        const values: any[] = [];
+        for (const [column, value] of [['Step', patch.step], ['StatusCode', patch.statusCode], ['Detail', patch.detail], ['CopyState', patch.copyState]] as const)
+            if (value !== undefined) { sets.push(`${column} = ?`); values.push(value); }
+        if (patch.finished) sets.push('FinishedAt = NOW()');
+        await ToolsDb.executeSQL(`UPDATE MailboxAddressChanges SET ${sets.join(', ')} WHERE Id = ?`, [...values, id], conn);
     }
 
-    /** Jedna transakcja: nowy adres skrzynki (Id, Code i wersja hasła bez zmian), brak kopii dla agenta, zmiana DONE. */
-    async finishChange(change: AddressChange): Promise<void> {
-        await ToolsDb.transaction(async (conn) => {
-            await ToolsDb.executeSQL(`UPDATE Mailboxes SET Address = ?, AgentCopyStatus = 'NONE', AgentCopyLastError = NULL WHERE Id = ?`,
-                [change.newAddress, change.mailboxId], conn);
-            await ToolsDb.executeSQL(`UPDATE MailboxAddressChanges SET StatusCode = 'DONE', Detail = NULL, FinishedAt = NOW() WHERE Id = ?`,
-                [change.id], conn);
-        });
+    /** Nowy adres skrzynki; Id, Code i wersja hasła bez zmian; skrzynka zarządzana nie ma kopii dla agenta. */
+    async setAddress(id: number, address: string, conn: mysql.PoolConnection): Promise<void> {
+        await ToolsDb.executeSQL(`UPDATE Mailboxes SET Address = ?, AgentCopyStatus = 'NONE', AgentCopyLastError = NULL WHERE Id = ?`,
+            [address, id], conn);
+    }
+
+    /** Blokada nazwana `mailbox-address:<id>` trzymana na osobnym połączeniu do czasu releaseRunLock (albo jego zerwania). */
+    async acquireRunLock(mailboxId: number): Promise<mysql.PoolConnection | null> {
+        const conn = await ToolsDb.pool.getConnection();
+        try {
+            const [rows] = await conn.query('SELECT GET_LOCK(?, 0) AS got', [`mailbox-address:${mailboxId}`]) as any;
+            if (rows[0].got === 1) return conn;
+        } catch (error) { conn.release(); throw error; }
+        conn.release();
+        return null;
+    }
+
+    async releaseRunLock(conn: mysql.PoolConnection, mailboxId: number): Promise<void> {
+        try { await conn.query('SELECT RELEASE_LOCK(?)', [`mailbox-address:${mailboxId}`]); }
+        finally { conn.release(); }
+    }
+
+    async isRunning(mailboxId: number): Promise<boolean> {
+        const rows = await ToolsDb.getQueryCallbackAsync('SELECT IS_USED_LOCK(?) AS used', undefined, [`mailbox-address:${mailboxId}`]) as any[];
+        return rows[0].used !== null;
+    }
+
+    /** Świadomy wybór "kontrakt bez własnej skrzynki". */
+    async optOutContract(contractId: number, personId: number | null): Promise<void> {
+        await ToolsDb.executeSQL('INSERT IGNORE INTO ContractMailboxOptOuts (ContractId, PersonId) VALUES (?, ?)', [contractId, personId]);
+    }
+
+    async contractOptedOut(contractId: number): Promise<boolean> {
+        const rows = await ToolsDb.getQueryCallbackAsync('SELECT ContractId FROM ContractMailboxOptOuts WHERE ContractId = ?', undefined, [contractId]) as any[];
+        return rows.length > 0;
     }
 }

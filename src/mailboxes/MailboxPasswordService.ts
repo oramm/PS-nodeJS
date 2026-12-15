@@ -120,6 +120,8 @@ export default class MailboxPasswordService {
             if (!mailbox) throw new MailboxError('Nie znaleziono skrzynki.', 404);
             if (mailbox.statusCode !== 'ACTIVE') throw new MailboxError('Najpierw załóż skrzynkę przyciskiem „Ponów”.', 409);
             if (expectedVersion !== undefined && (mailbox.passwordVersion ?? null) !== expectedVersion) return null;
+            // Zmiana adresu przenosi pocztę hasłem ze zlecenia: w trakcie zmiany hasła się nie zmienia.
+            if (await this.repository.openChange(mailboxId, conn)) throw new MailboxError('Trwa zmiana adresu tej skrzynki. Zmień hasło po jej zakończeniu.', 409);
             const version = (mailbox.passwordVersion ?? 0) + 1;
             // Hasło wynika z wersji: gdy zapis niżej padnie po zmianie na serwerze, ponowienie ustawi to samo hasło.
             await DirectAdminGateway.changePassword(mailbox.address, mailboxPassword(mailbox.code, version));

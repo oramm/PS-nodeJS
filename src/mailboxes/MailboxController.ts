@@ -84,7 +84,7 @@ export default class MailboxController {
 
     static async afterContract(id: number, selection: MailboxSelection, createdByPersonId: number | null): Promise<MailboxCreationResult> {
         return this.afterCreation(async () => {
-            if (selection.mode === 'none') return {};
+            if (selection.mode === 'none') { await this.repository.optOutContract(id, createdByPersonId); return {}; }
             const info = await this.repository.contract(id);
             if (!info) throw new MailboxError('Nie znaleziono kontraktu.', 404);
             return selection.mode === 'project'
@@ -283,6 +283,9 @@ export default class MailboxController {
     }
 
     /** Rola ograniczona widzi tylko skrzynki, które daje jej ta sama reguła co hasło i akcje (assertAccess). */
+    /** Czy przy kontrakcie zapisano świadomy wybór "bez własnej skrzynki". */
+    static contractOptedOut(contractId: number): Promise<boolean> { return this.repository.contractOptedOut(contractId); }
+
     static async list(projectId?: number, contractId?: number, user?: UserData): Promise<MailboxRecord[]> {
         let all = await this.repository.find();
         if (user && PROJECT_SCOPED_ROLES.includes(user.systemRoleName)) {

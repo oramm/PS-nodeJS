@@ -23,7 +23,7 @@ jest.mock('../directAdminGateway', () => ({ ...jest.requireActual('../directAdmi
 } }));
 jest.mock('../MailboxRepository', () => ({ __esModule: true, default: jest.fn(() => ({
     find: jest.fn(), get: jest.fn(), forOwner: jest.fn(), addressExists: jest.fn(), reserve: jest.fn(),
-    setState: jest.fn(), setAgentCopyState: jest.fn(), project: jest.fn(), contract: jest.fn(), moveToProject: jest.fn(), findWithAssignees: jest.fn(),
+    setState: jest.fn(), setAgentCopyState: jest.fn(), project: jest.fn(), contract: jest.fn(), moveToProject: jest.fn(), findWithAssignees: jest.fn(), optOutContract: jest.fn(), contractOptedOut: jest.fn(),
 })) }));
 jest.mock('../../contracts/ContractsController', () => ({ __esModule: true, default: {
     find: jest.fn(), createContractFromDto: jest.fn(), addWithAuth: jest.fn(), editWithAuth: jest.fn(), deleteWithAuth: jest.fn(),
@@ -251,6 +251,8 @@ describe('MBX-3 rejestracja i trasy (prawdziwy kontroler i TaskStore, atrapy DB 
         expect(result.next).not.toHaveBeenCalled();
         expect(savedContracts).toEqual([21]);
         expect(DirectAdminGateway.create).not.toHaveBeenCalled();
+        // Świadomy wybór "bez skrzynki" jest zapamiętany przy kontrakcie.
+        expect((MailboxController as any).repository.optOutContract).toHaveBeenCalledWith(21, expect.anything());
     });
 
     it.each(['password', 'provision', 'project', 'agentCopy'])('nieaktywny zakładający nie może wykonać %s', async action => {

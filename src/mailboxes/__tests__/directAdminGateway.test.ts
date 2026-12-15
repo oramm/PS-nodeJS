@@ -230,4 +230,13 @@ describe('DirectAdminGateway (wyłącznie atrapa sieci)', () => {
         await DirectAdminGateway.redirectTo(address, 'nowy@envi.com.pl');
         expect(fetchMock).toHaveBeenCalledTimes(1);
     });
+
+    it('konto bez limitu: quota=0 przy zakładaniu; adresy przekierowania z listy', async () => {
+        await DirectAdminGateway.create(address, password, '0');
+        expect(new URLSearchParams(fetchMock.mock.calls[0][1].body).get('quota')).toBe('0');
+        await expect(DirectAdminGateway.create(address, password, '-1')).rejects.toThrow();
+        fetchMock.mockResolvedValue({ ok: true, text: async () => `projekt.ik.01=${encodeURIComponent('A@envi.com.pl, b@x.pl')}` });
+        await expect(DirectAdminGateway.forwarderTargets(address)).resolves.toEqual(['a@envi.com.pl', 'b@x.pl']);
+        await expect(DirectAdminGateway.forwarderTargets('brak@envi.com.pl')).resolves.toEqual([]);
+    });
 });

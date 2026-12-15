@@ -3,8 +3,7 @@ import MailboxController, { MailboxError, mailboxAddress, validateMailboxAddress
 import ProjectScopeGuard from '../persons/projectAssignments/ProjectScopeGuard';
 import SbAccessController from '../sbAccess/SbAccessController';
 import MailboxPasswordService from './MailboxPasswordService';
-import MailboxAddressService from './MailboxAddressService';
-import MailboxRepository from './MailboxRepository';
+import MailboxAddressController from './MailboxAddressController';
 
 function id(value: unknown): number {
     if (typeof value !== 'string' || !/^[1-9][0-9]*$/.test(value) || !Number.isSafeInteger(Number(value)))
@@ -70,7 +69,8 @@ app.get('/mailboxes', async (req, res, next) => {
         // Współpracownik (rola zakresowa z pocztą) widzi tylko przypisane projekty i tylko swoje skrzynki.
         if (contractId) await ProjectScopeGuard.assertContractInScope(contractId, req.projectScope);
         else await ProjectScopeGuard.assertProjectInScope(projectId, req.projectScope);
-        res.send({ mailboxes: await MailboxController.list(projectId, contractId, req.session?.userData) });
+        const mailboxes = await MailboxController.list(projectId, contractId, req.session?.userData);
+        res.send(contractId ? { mailboxes, contractOptedOut: await MailboxController.contractOptedOut(contractId) } : { mailboxes });
     } catch (error) { next(error); }
 });
 
@@ -112,10 +112,10 @@ app.post('/mailboxes/:id/address', async (req, res, next) => {
     try {
         const mailboxId = id(req.params.id);
         await MailboxController.assertAccess(mailboxId, req.session?.userData);
-        const service = new MailboxAddressService();
-        const change = await service.start(mailboxId, req.parsedBody?.address, req.session?.userData?.enviId ?? null);
+        const controller = new MailboxAddressController();
+        const change = await controller.request(mailboxId, req.parsedBody?.address, req.session?.userData);
         res.send(change);
-        void service.run(change.id).catch(error => console.error('[MBX] Zmiana adresu przerwana:', error instanceof Error ? error.message : 'błąd'));
+        void controller.run(change.id).catch(() => console.error('[MBX] Wykonawca zmiany adresu przerwany.'));
     } catch (error) { next(error); }
 });
 
@@ -123,6 +123,7 @@ app.get('/mailboxes/:id/addressHistory', async (req, res, next) => {
     try {
         const mailboxId = id(req.params.id);
         await MailboxController.assertAccess(mailboxId, req.session?.userData);
-        res.send({ changes: await new MailboxRepository().history(mailboxId) });
+        res.setHeader('Cache-Control', 'no-store');
+        res.send(await new MailboxAddressController().history(mailboxId));
     } catch (error) { next(error); }
 });

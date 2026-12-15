@@ -1,10 +1,18 @@
 import { ImapFlow } from 'imapflow';
+import { MailItem, messageKey, uidValidityChanged, uncovered } from './mailCompare';
 
 export type MailLogin = { address: string; password: string };
-export type FolderReport = { folder: string; sourceCount: number; sourceBytes: number; targetCount: number; targetBytes: number; copied: number };
-export type TransferResult = { ok: boolean; folders: FolderReport[]; detail?: string };
+/** Stan numeracji UID folderów w chwili kopiowania (nazwa folderu -> UIDVALIDITY). */
+export type UidValidityMap = Record<string, string>;
+export type CopyResult = { ok: boolean; copied: number; uidValidity: UidValidityMap; detail?: string };
+export type VerifyResult = { ok: boolean; detail?: string };
 
-type Meta = { uid: number; size: number; key: string; flags: Set<string>; date: Date };
+/** Operacje na poczcie, których używa zmiana adresu (do podmiany w testach). */
+export interface MailOps {
+    copyMissing(from: MailLogin, to: MailLogin, progress?: () => Promise<void>): Promise<CopyResult>;
+    verifyCopied(from: MailLogin, to: MailLogin, uidValidity: UidValidityMap): Promise<VerifyResult>;
+    canLogin(login: MailLogin): Promise<boolean>;
+}
 
 const client = (login: MailLogin) => new ImapFlow({
     host: process.env.MAILBOX_IMAP_HOST?.trim() || 'mail.envi.com.pl',
@@ -14,68 +22,113 @@ const client = (login: MailLogin) => new ImapFlow({
     logger: false,
 });
 
-/** Klucz wiadomości: Message-ID + rozmiar; bez Message-ID data + rozmiar. Wystarcza do wykrycia już skopiowanych. */
-async function metas(c: ImapFlow, folder: string, readOnly: boolean): Promise<Meta[]> {
-    const lock = await c.getMailboxLock(folder, { readOnly });
+/** Własne komunikaty: tekst wyjątku IMAP nie trafia do historii ani logów (może zawierać dane logowania). */
+const connectionProblem = 'Nie udało się połączyć z serwerem poczty (IMAP) albo logowanie zostało odrzucone.';
+
+async function withClients<T>(logins: MailLogin[], work: (clients: ImapFlow[]) => Promise<T>): Promise<T> {
+    const clients = logins.map(client);
     try {
-        if (!c.mailbox || c.mailbox.exists === 0) return [];
-        const list: Meta[] = [];
-        for await (const m of c.fetch('1:*', { uid: true, flags: true, internalDate: true, size: true, envelope: true }, { uid: true })) {
-            const date = new Date(m.internalDate as any);
-            list.push({ uid: m.uid, size: m.size ?? 0, flags: m.flags ?? new Set(), date,
-                key: `${m.envelope?.messageId || date.toISOString()}|${m.size}` });
-        }
-        return list;
+        for (const c of clients) await c.connect();
+        return await work(clients);
+    } finally {
+        for (const c of clients) await c.logout().catch(() => undefined);
+    }
+}
+
+async function folderPaths(c: ImapFlow): Promise<string[]> {
+    return (await c.list()).filter(f => !f.flags.has('\\Noselect') && !f.flags.has('\\NonExistent')).map(f => f.path);
+}
+
+/** Klucze wszystkich wiadomości folderu (czyta całą treść, po UID) i UIDVALIDITY. Folder pusty lub brak = []. */
+async function scanFolder(c: ImapFlow, path: string): Promise<{ items: MailItem[]; uidValidity: string }> {
+    const lock = await c.getMailboxLock(path, { readOnly: true });
+    try {
+        const uidValidity = String(c.mailbox ? c.mailbox.uidValidity : '');
+        const items: MailItem[] = [];
+        if (c.mailbox && c.mailbox.exists > 0)
+            for await (const m of c.fetch('1:*', { uid: true, source: true }, { uid: true }))
+                if (m.source) items.push({ uid: m.uid, key: messageKey(m.source) });
+        return { items, uidValidity };
     } finally { lock.release(); }
 }
 
-const total = (list: Meta[]) => list.reduce((sum, m) => sum + m.size, 0);
-
-/**
- * Kopiuje całą pocztę konta `from` do `to` (foldery o tych samych nazwach, po UID, z flagami i datą przyjęcia).
- * Powtórzenie nie dubluje: wiadomość już obecna w celu (ten sam klucz) jest pomijana. Niczego nie kasuje.
- * Zgodność = ta sama liczba i suma rozmiarów w każdym folderze.
- */
-export async function transferMail(from: MailLogin, to: MailLogin): Promise<TransferResult> {
-    const src = client(from);
-    const dst = client(to);
-    const folders: FolderReport[] = [];
-    try {
-        await src.connect();
-        await dst.connect();
-        const existing = new Set((await dst.list()).map(f => f.path));
-        for (const folder of await src.list()) {
-            if (folder.flags.has('\\Noselect') || folder.flags.has('\\NonExistent')) continue;
-            if (!existing.has(folder.path)) { await dst.mailboxCreate(folder.path); existing.add(folder.path); }
-            const source = await metas(src, folder.path, true);
-            const have = new Map<string, number>();
-            for (const m of await metas(dst, folder.path, true)) have.set(m.key, (have.get(m.key) ?? 0) + 1);
-            let copied = 0;
-            for (const m of source) {
-                const left = have.get(m.key) ?? 0;
-                if (left > 0) { have.set(m.key, left - 1); continue; }
-                const lock = await src.getMailboxLock(folder.path, { readOnly: true });
-                const chunks: Buffer[] = [];
-                try {
-                    const { content } = await src.download(String(m.uid), undefined, { uid: true });
-                    for await (const chunk of content) chunks.push(chunk as Buffer);
-                } finally { lock.release(); }
-                await dst.append(folder.path, Buffer.concat(chunks), [...m.flags].filter(f => f !== '\\Recent'), m.date);
-                copied++;
-            }
-            const target = await metas(dst, folder.path, true);
-            folders.push({ folder: folder.path, sourceCount: source.length, sourceBytes: total(source),
-                targetCount: target.length, targetBytes: total(target), copied });
+export const mailOps: MailOps = {
+    /** Logowanie z kilkoma próbami: świeżo założone konto bywa przez chwilę niedostępne dla IMAP. */
+    async canLogin(login) {
+        for (let attempt = 0; attempt < 4; attempt++) {
+            if (attempt) await new Promise(resolve => setTimeout(resolve, 1500));
+            const c = client(login);
+            try { await c.connect(); return true; } catch { /* kolejna próba */ }
+            finally { await c.logout().catch(() => undefined); }
         }
-    } catch (error) {
-        // Komunikat klienta IMAP nie niesie hasła; bez wiadomości zostaje sam opis kroku.
-        return { ok: false, folders, detail: `Kopiowanie poczty przerwane: ${error instanceof Error ? error.message : 'błąd połączenia'}` };
-    } finally {
-        await src.logout().catch(() => undefined);
-        await dst.logout().catch(() => undefined);
-    }
-    const bad = folders.filter(f => f.sourceCount !== f.targetCount || f.sourceBytes !== f.targetBytes);
-    return bad.length
-        ? { ok: false, folders, detail: `Niezgodność po kopiowaniu w folderach: ${bad.map(f => `${f.folder} (${f.sourceCount}/${f.sourceBytes} B -> ${f.targetCount}/${f.targetBytes} B)`).join(', ')}.` }
-        : { ok: true, folders };
-}
+        return false;
+    },
+
+    /**
+     * Kopiuje do `to` wiadomości z `from`, których tam jeszcze nie ma (klucz Message-ID + SHA-256 treści, z krotnością),
+     * po UID, z flagami i datą przyjęcia. Niczego nie kasuje; powtórzenie nie dubluje.
+     */
+    async copyMissing(from, to, progress) {
+        const uidValidity: UidValidityMap = {};
+        let copied = 0;
+        try {
+            await withClients([from, to], async ([src, dst]) => {
+                const existing = new Set(await folderPaths(dst));
+                for (const path of await folderPaths(src)) {
+                    if (!existing.has(path)) { await dst.mailboxCreate(path); existing.add(path); }
+                    const source = await scanFolder(src, path);
+                    uidValidity[path] = source.uidValidity;
+                    const target = await scanFolder(dst, path);
+                    for (const item of uncovered(source.items, target.items)) {
+                        const lock = await src.getMailboxLock(path, { readOnly: true });
+                        const chunks: Buffer[] = [];
+                        let meta: { flags?: Set<string>; internalDate?: Date | string } | false = false;
+                        try {
+                            meta = await src.fetchOne(String(item.uid), { flags: true, internalDate: true }, { uid: true });
+                            const { content } = await src.download(String(item.uid), undefined, { uid: true });
+                            for await (const chunk of content) chunks.push(chunk as Buffer);
+                        } finally { lock.release(); }
+                        const body = Buffer.concat(chunks);
+                        // Treść pobrana drugi raz musi dać ten sam klucz, inaczej źródło zmieniło się w trakcie.
+                        if (messageKey(body) !== item.key) throw new Error('source-changed');
+                        await dst.append(path, body, [...(meta ? meta.flags ?? [] : [])].filter(f => f !== '\\Recent'),
+                            meta && meta.internalDate ? new Date(meta.internalDate) : undefined);
+                        copied++;
+                        if (progress) await progress();
+                    }
+                }
+            });
+        } catch (error) {
+            const detail = error instanceof Error && error.message === 'source-changed'
+                ? 'Wiadomość na starym koncie zmieniła się w trakcie kopiowania.' : connectionProblem;
+            return { ok: false, copied, uidValidity, detail };
+        }
+        return { ok: true, copied, uidValidity };
+    },
+
+    /**
+     * Kontrola przed usunięciem źródła: UIDVALIDITY folderów bez zmian od kopii, a każda wiadomość starego konta ma
+     * w nowym odpowiednik (klucz, z krotnością). Sama liczba i suma rozmiarów nie wystarczają.
+     */
+    async verifyCopied(from, to, uidValidity) {
+        try {
+            return await withClients([from, to], async ([src, dst]) => {
+                const now: UidValidityMap = {};
+                const missing: string[] = [];
+                const targetPaths = new Set(await folderPaths(dst));
+                for (const path of await folderPaths(src)) {
+                    const source = await scanFolder(src, path);
+                    now[path] = source.uidValidity;
+                    if (!targetPaths.has(path)) { if (source.items.length) missing.push(`${path} (brak folderu)`); continue; }
+                    const lacking = uncovered(source.items, (await scanFolder(dst, path)).items);
+                    if (lacking.length) missing.push(`${path} (brakuje ${lacking.length})`);
+                }
+                const changed = uidValidityChanged(uidValidity, now);
+                if (changed.length) return { ok: false, detail: `Zmieniła się numeracja wiadomości w folderach: ${changed.join(', ')}.` };
+                return missing.length
+                    ? { ok: false, detail: `W nowym koncie brakuje wiadomości ze starego: ${missing.join(', ')}.` }
+                    : { ok: true };
+            });
+        } catch { return { ok: false, detail: connectionProblem }; }
+    },
+};

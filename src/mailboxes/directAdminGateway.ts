@@ -52,6 +52,13 @@ export default class DirectAdminGateway {
         }));
     }
 
+    /** Adresy, na które przekierowuje nazwa (pusta lista = brak przekierowania). */
+    static async forwarderTargets(address: string): Promise<string[]> {
+        const list = await this.send('CMD_API_EMAIL_FORWARDERS', new URLSearchParams({ action: 'list', domain: 'envi.com.pl' }), true);
+        const row = list.get(address.split('@')[0]);
+        return row === null ? [] : row.split(',').map(target => target.trim().toLowerCase()).filter(Boolean);
+    }
+
     /** Czy nazwa jest już przekierowaniem (taki adres nie może zostać nową skrzynką). */
     static async forwarderExists(address: string): Promise<boolean> {
         const list = await this.send('CMD_API_EMAIL_FORWARDERS', new URLSearchParams({ action: 'list', domain: 'envi.com.pl' }), true);
@@ -69,8 +76,9 @@ export default class DirectAdminGateway {
             passwd: password, passwd2: password,
         });
         if (action === 'create') {
-            const quota = quotaMb || process.env.DIRECTADMIN_MAILBOX_QUOTA_MB?.trim() || '2048';
-            if (!/^\d+$/.test(quota) || !Number.isSafeInteger(Number(quota)) || Number(quota) <= 0)
+            // quotaMb '0' = bez limitu (DirectAdmin: quota=0, lista kont pokazuje "unlimited"); sprawdzone na serwerze 2026-12-16.
+            const quota = quotaMb ?? (process.env.DIRECTADMIN_MAILBOX_QUOTA_MB?.trim() || '2048');
+            if (!/^\d+$/.test(quota) || !Number.isSafeInteger(Number(quota)) || (Number(quota) <= 0 && quotaMb !== '0'))
                 throw new Error(NOT_CONFIGURED);
             body.set('quota', quota);
             body.set('limit', '10000');
