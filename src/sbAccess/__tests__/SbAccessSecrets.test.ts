@@ -336,7 +336,7 @@ describe('Hasła SB - kontroler', () => {
         jest.spyOn(SbAccessRepository.prototype, 'list').mockResolvedValue([person, record({ personId: 8, levels })]);
         jest.spyOn(SbAccessRepository.prototype, 'setLevels').mockResolvedValue(true);
         jest.spyOn(SbAccessRepository.prototype, 'upsertState').mockResolvedValue(undefined);
-        jest.spyOn(SbAccessController as any, 'enqueueFinRefresh').mockResolvedValue(undefined);
+        jest.spyOn(SbAccessController as any, 'enqueueFinRefresh').mockResolvedValue([]);
         const rows = [{ code: 'projekt', address: 'projekt@envi.com.pl', personId: null as number | null }];
         const assignees = jest.spyOn(MailboxRepository.prototype, 'findWithAssignees').mockImplementation(async () => rows);
         const ciphertext = await encryptLikeBrowser(A.jwk, 'SekretKontaTechnicznego123');

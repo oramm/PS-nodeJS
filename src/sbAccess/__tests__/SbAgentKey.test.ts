@@ -341,6 +341,8 @@ describe('SBZ-1: PUT /sbAccess/me/agentKey', () => {
         expect(append).toHaveBeenCalledWith({} as any, expect.objectContaining({ personId: 140, actionCode: 'SET_AGENT_KEY' }));
         // PE6: nowy klucz idzie też do FIN, w tej samej transakcji (konto osoby z aktualnym skrótem).
         expect(enqueueFinUserRefresh).toHaveBeenCalledWith({} as any, 140, expect.any(Function));
+        // EAG_FIN-5: rotacja klucza dociera też do FIDmana.
+        expect(enqueueFinUserRefresh).toHaveBeenCalledWith({} as any, 140, expect.any(Function), 'fidman');
 
         getHash.mockResolvedValue(KEY_HASH);
         append.mockClear();

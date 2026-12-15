@@ -83,6 +83,8 @@ describe('SbAccessController', () => {
         expect(saved).toEqual(['stan', 'zdarzenie']);
         // PE6: zmiana stanu SB dosyła do FIN konto z aktualnym skrótem klucza, w tej samej transakcji.
         expect(enqueueFinUserRefresh).toHaveBeenCalledWith(conn, 17, expect.any(Function));
+        // EAG_FIN-5: ten sam stan idzie do FIDmana, w tej samej transakcji.
+        expect(enqueueFinUserRefresh).toHaveBeenCalledWith(conn, 17, expect.any(Function), 'fidman');
         expect(conn.beginTransaction).toHaveBeenCalledTimes(1);
         expect(conn.commit).toHaveBeenCalledTimes(1);
         expect(conn.rollback).not.toHaveBeenCalled();

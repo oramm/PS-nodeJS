@@ -217,15 +217,15 @@ export default class SbAccessController {
         )
             throw new Error('Niepoprawny identyfikator zlecającego');
 
-        let finOutboxId: number | undefined;
+        let finOutboxIds: number[] = [];
         await ToolsDb.transaction<void>(async (conn) => {
             if (input.state) {
                 await this.repository.upsertState(conn, {
                     ...input.state,
                     personId: input.personId,
                 });
-                // PE6: stan SB decyduje, czy klucz agenta działa też w FIN - FIN dostaje aktualny skrót (albo null).
-                finOutboxId = await this.enqueueFinRefresh(conn, input.personId);
+                // PE6 / EAG_FIN-5: stan SB decyduje, czy klucz agenta działa też w FIN i FIDmanie - dostają aktualny skrót (albo null).
+                finOutboxIds = await this.enqueueFinRefresh(conn, input.personId);
             }
             await this.events.append(conn, {
                 personId: input.personId,
@@ -248,7 +248,7 @@ export default class SbAccessController {
                     });
             }
         });
-        await this.deliverFinRefresh(finOutboxId);
+        await this.deliverFinRefresh(finOutboxIds);
         this.reconcileMailboxPasswords();
     }
 
@@ -260,15 +260,21 @@ export default class SbAccessController {
         void MailboxPasswordService.reconcile().catch((error) => console.error('[SKO] uzgodnienie haseł skrzynek:', error?.message));
     }
 
-    private static enqueueFinRefresh(conn: Parameters<typeof enqueueFinUserRefresh>[0], personId: number) {
+    /** PE6 (FIN) i EAG_FIN-5 (FIDman): konto osoby z aktualnym skrótem klucza agenta do każdego odbiorcy, u którego ma dostęp. */
+    private static async enqueueFinRefresh(conn: Parameters<typeof enqueueFinUserRefresh>[0], personId: number): Promise<number[]> {
         const persons = new PersonRepository();
-        return enqueueFinUserRefresh(conn, personId, (c, id) => persons.getFidmanUserSourceInConn(c, id));
+        const load = (c: typeof conn, id: number) => persons.getFidmanUserSourceInConn(c, id);
+        const ids = [
+            await enqueueFinUserRefresh(conn, personId, load),
+            await enqueueFinUserRefresh(conn, personId, load, 'fidman'),
+        ];
+        return ids.filter((id): id is number => id !== undefined);
     }
 
-    /** Dostawa do FIN po commicie nigdy nie wywraca zmiany w Dostępach SB (ponowi ją kolejka). */
-    private static async deliverFinRefresh(outboxId: number | undefined): Promise<void> {
-        if (outboxId !== undefined)
-            await tryDeliverAfterCommit(outboxId).catch((err) => console.error('[FIN] post-commit (Dostępy SB):', err));
+    /** Dostawa po commicie nigdy nie wywraca zmiany w Dostępach SB (ponowi ją kolejka); awaria jednego odbiorcy nie blokuje drugiego. */
+    private static async deliverFinRefresh(outboxIds: number[]): Promise<void> {
+        for (const outboxId of outboxIds)
+            await tryDeliverAfterCommit(outboxId).catch((err) => console.error('[FIN/FIDman] post-commit (Dostępy SB):', err));
     }
 
     /** Opis poziomów do historii: po ludzku, bez sekretów. */
@@ -454,11 +460,11 @@ export default class SbAccessController {
      */
     static async setOwnAgentKey(record: SbAccessRecord, hash: string): Promise<{ changed: boolean }> {
         if ((await this.repository.getAgentKeyHash(record.personId)) === hash) return { changed: false };
-        let finOutboxId: number | undefined;
+        let finOutboxIds: number[] = [];
         await ToolsDb.transaction<void>(async (conn) => {
             if (!(await this.repository.setAgentKeyHash(conn, record.personId, hash)))
                 throw new SbAccessError(409, 'Ten klucz agenta jest już zarejestrowany. Wylosuj nowy.');
-            finOutboxId = await this.enqueueFinRefresh(conn, record.personId);
+            finOutboxIds = await this.enqueueFinRefresh(conn, record.personId);
             await this.events.append(conn, {
                 personId: record.personId,
                 actionCode: 'SET_AGENT_KEY',
@@ -467,7 +473,7 @@ export default class SbAccessController {
                 note: 'Nowy klucz agenta z komputera osoby, poprzedni unieważniony.',
             });
         });
-        await this.deliverFinRefresh(finOutboxId);
+        await this.deliverFinRefresh(finOutboxIds);
         return { changed: true };
     }
 

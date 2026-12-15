@@ -123,13 +123,13 @@ describe('PE6: skrót klucza agenta z Dostępów SB w koncie dla FIN', () => {
     const HASH = 'ab'.repeat(32);
     const sent = (fetchMock: jest.Mock) => fetchMock.mock.calls.map((call: any[]) => JSON.parse(call[1].body).payload);
     // Stan bazy PS czytany przy dostawie: dostęp do FIN (PersonAccounts) i skrót klucza (SbAccess ACTIVE).
-    const ps = (stan: { fin?: number | null; active?: number; hash?: string | null }) =>
+    const ps = (stan: { fin?: number | null; fidman?: number; active?: number; hash?: string | null }) =>
         (ToolsDb.getQueryCallbackAsync as jest.Mock).mockImplementation(async (sql: string) =>
-            sql.includes('FROM PersonAccounts') ? (stan.fin == null ? [] : [{ fin: stan.fin, active: stan.active ?? 1 }])
+            sql.includes('FROM PersonAccounts') ? (stan.fin == null ? [] : [{ fin: stan.fin, fidman: stan.fidman ?? 1, active: stan.active ?? 1, flag: 1 }])
                 : sql.includes('FROM SbAccess') ? (stan.hash ? [{ hash: stan.hash }] : []) : undefined);
     const ok = () => jest.fn().mockResolvedValue({ status: 200, json: async () => ({}) });
 
-    it('FIN dostaje aktualny skrót (tylko wpis ACTIVE), FIDman nie dostaje pola', async () => {
+    it('FIN i FIDman (EAG_FIN-5) dostają aktualny skrót - tylko wpis ACTIVE', async () => {
         const fetchMock = ok();
         global.fetch = fetchMock as any;
         ps({ fin: 1, hash: HASH });
@@ -137,8 +137,51 @@ describe('PE6: skrót klucza agenta z Dostępów SB w koncie dla FIN', () => {
         expect(await deliverOutboxRow(row(false))).toBe('SENT');
         const [fin, fidman] = sent(fetchMock);
         expect(fin).toMatchObject({ enabled: true, sbAgentKeyHash: HASH });
-        expect(fidman).not.toHaveProperty('sbAgentKeyHash');
+        expect(fidman).toMatchObject({ enabled: true, sbAgentKeyHash: HASH });
         expect(ToolsDb.getQueryCallbackAsync).toHaveBeenCalledWith(expect.stringContaining("StatusCode = 'ACTIVE'"), undefined, [42]);
+    });
+
+    it('EAG_FIN-5 FIDman: konto wyłączone we wpisie, bez dostępu do FIDmana albo nieaktywne w PS = null; enabled zostaje z wpisu', async () => {
+        const fetchMock = ok();
+        global.fetch = fetchMock as any;
+        const disabled = { ...row(false), Payload: buildUserUpsert(source, false).payload };
+        ps({ fin: 1, fidman: 1, hash: HASH });
+        await deliverOutboxRow(disabled);
+        ps({ fin: 1, fidman: 0, hash: HASH });
+        await deliverOutboxRow(row(false));
+        ps({ fin: 1, fidman: 1, active: 0, hash: HASH });
+        await deliverOutboxRow(row(false));
+        ps({ fin: 1, fidman: 1, hash: null });
+        await deliverOutboxRow(row(false));
+        ps({ fin: null, hash: HASH }); // Usunięte konto PS, w kolejce wciąż włączone.
+        await deliverOutboxRow(row(false));
+        expect(sent(fetchMock).map((p: any) => [p.enabled, p.sbAgentKeyHash])).toEqual([[false, null], [true, null], [true, null], [true, null], [true, null]]);
+    });
+
+    it('EAG_FIN-5 FIDman: rotacja w trakcie dostawy - FIDman dostaje jeszcze bieżący skrót', async () => {
+        const NEW = 'cd'.repeat(32);
+        let rotated = false;
+        const fetchMock = jest.fn(async () => { rotated = true; return { status: 200, json: async () => ({}) }; });
+        global.fetch = fetchMock as any;
+        (ToolsDb.getQueryCallbackAsync as jest.Mock).mockImplementation(async (sql: string) =>
+            sql.includes('FROM PersonAccounts') ? [{ fidman: 1, active: 1 }] : sql.includes('FROM SbAccess') ? [{ hash: rotated ? NEW : HASH }] : undefined);
+        expect(await deliverOutboxRow(row(false))).toBe('SENT');
+        expect(sent(fetchMock).map((p: any) => p.sbAgentKeyHash)).toEqual([HASH, NEW]);
+    });
+
+    it('EAG_FIN-5: zmiana w Dostępach SB kolejkuje konto do FIDmana tylko przy dostępie do FIDmana i aktywnym koncie', async () => {
+        const conn = { execute: jest.fn().mockResolvedValue([{ insertId: 9 }]) } as any;
+        const load = jest.fn().mockResolvedValue({ ...source, entityId: 5 });
+        ps({ fin: null });
+        expect(await enqueueFinUserRefresh(conn, 42, load, 'fidman')).toBeUndefined();
+        expect(ToolsDb.getQueryCallbackAsync).toHaveBeenCalledWith(expect.stringContaining('FidmanEnabled = 1 AND IsActive = 1'), conn, [42]);
+        expect(conn.execute).not.toHaveBeenCalled();
+        ps({ fin: 1, hash: HASH });
+        expect(await enqueueFinUserRefresh(conn, 42, load, 'fidman')).toBe(9);
+        const payload = JSON.parse(conn.execute.mock.calls[0][1][2]);
+        expect(payload).toMatchObject({ enabled: true, legacyPersonId: 42, legacyEntityId: 5 });
+        expect(payload).not.toHaveProperty('_recipient');
+        expect(payload).not.toHaveProperty('sbAgentKeyHash');
     });
 
     it('brak wpisu ACTIVE = null; dostęp do FIN wyłączony w PS = enabled false i null, choć stary wpis mówi „włączony”', async () => {

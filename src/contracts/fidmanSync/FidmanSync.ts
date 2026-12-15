@@ -130,6 +130,8 @@ export type FidmanUserPayload = {
     phone?: string;
     systemRole: SystemRoleName | '';
     enabled: boolean;
+    /** EAG_FIN-5 / PE6: skrót osobistego klucza agenta SB; dokładany przy dostawie (withCurrentUserState), nie w kolejce. */
+    sbAgentKeyHash?: string | null;
 };
 
 export type FidmanEnvelope =
@@ -1130,9 +1132,9 @@ async function deliverUnlockedOutboxRow(row: OutboxRow, conn?: mysql.PoolConnect
         if (recipient === 'fin' && !token) throw new Error('FIN_SYNC_TOKEN nie ustawione');
 
         let payload = wirePayload;
-        // PE6: dostęp do FIN i skrót klucza agenta czytane w chwili dostawy, nie przy kolejkowaniu - ponowienie
-        // starego wiersza nie przywróci dostępu ani klucza odebranego później.
-        if (recipient === 'fin' && row.Kind === 'user.upsert') payload = await withCurrentFinState(payload, row.RefId, conn);
+        // PE6 / EAG_FIN-5: skrót klucza agenta (a w FIN także dostęp) czytany w chwili dostawy, nie przy kolejkowaniu -
+        // ponowienie starego wiersza nie przywróci dostępu ani klucza odebranego później. Tak samo do FIN i do FIDmana.
+        if (row.Kind === 'user.upsert') payload = await withCurrentUserState(recipient, payload, row.RefId, conn);
         // SRM-2b: także ponowienie i drenaż; stare migawki nie mają pola albo mają je z obiektu żądania.
         if (row.Kind === 'contract.upsert') {
             const settlementMethod = await readContractSettlementMethodForFidman(row.RefId, conn);
@@ -1172,9 +1174,9 @@ async function deliverUnlockedOutboxRow(row: OutboxRow, conn?: mysql.PoolConnect
         });
         const response = await post(payload);
         // PE6: dwie dostawy tej samej osoby mogą się wyprzedzić (stary skrót dojdzie po odebraniu). Po przyjęciu
-        // czytamy stan jeszcze raz i dosyłamy bieżący, gdy zmienił się w trakcie - FIN kończy na stanie z bazy PS.
-        for (let i = 0; recipient === 'fin' && row.Kind === 'user.upsert' && response.status === 200 && i < 3; i++) {
-            const now = await withCurrentFinState(payload, row.RefId, conn);
+        // czytamy stan jeszcze raz i dosyłamy bieżący, gdy zmienił się w trakcie - odbiorca kończy na stanie z bazy PS.
+        for (let i = 0; row.Kind === 'user.upsert' && response.status === 200 && i < 3; i++) {
+            const now = await withCurrentUserState(recipient, payload, row.RefId, conn);
             if (now.enabled === payload.enabled && now.sbAgentKeyHash === payload.sbAgentKeyHash) break;
             payload = now;
             const again = await post(payload);
@@ -1268,24 +1270,54 @@ async function withCurrentFinState(payload: any, personId: number, conn?: mysql.
 }
 
 /**
- * PE6 (FIN): zmiana w Dostępach SB (klucz agenta, blokada, odebranie, odblokowanie) dosyła do FIN konto osoby
- * z aktualnym skrótem klucza - tylko gdy osoba ma dostęp do FIN (PersonAccounts.FinEnabled). Ta sama transakcja
- * co zmiana SB (L8); dostawa po commicie. Dane, których FIN nie przyjmie, nie blokują zmiany SB - ślad w logu.
+ * EAG_FIN-5 (FIDman): skrót klucza tylko przy koncie włączonym we wpisie i w bieżącym stanie PS (FidmanEnabled przy
+ * aktywnym koncie). `enabled` zostaje z wpisu - dotychczasowa droga włączania/wyłączania konta FIDmana bez zmian.
+ */
+async function withCurrentFidmanKey(payload: any, personId: number, conn?: mysql.PoolConnection) {
+    const rows = (await ToolsDb.getQueryCallbackAsync(
+        'SELECT FidmanEnabled AS fidman, IsActive AS active FROM PersonAccounts WHERE PersonId = ?',
+        conn,
+        [personId]
+    )) as { fidman: number; active: number }[];
+    const allowed = payload.enabled === true && Number(rows?.[0]?.fidman) === 1 && Number(rows?.[0]?.active) === 1;
+    return { ...payload, sbAgentKeyHash: allowed ? await currentSbAgentKeyHash(personId, conn) : null };
+}
+
+/** Jedno miejsce bieżącego stanu konta przy dostawie `user.upsert` - do FIN i do FIDmana. */
+function withCurrentUserState(recipient: UserSyncRecipient, payload: any, personId: number, conn?: mysql.PoolConnection) {
+    return recipient === 'fin'
+        ? withCurrentFinState(payload, personId, conn)
+        : withCurrentFidmanKey(payload, personId, conn);
+}
+
+/** Flaga dostępu odbiorcy w PersonAccounts; FIDman wymaga też aktywnego konta (jak PersonsController). */
+const USER_REFRESH_GATE: Record<UserSyncRecipient, string> = {
+    fin: 'FinEnabled = 1',
+    fidman: 'FidmanEnabled = 1 AND IsActive = 1',
+};
+
+/**
+ * PE6 (FIN) / EAG_FIN-5 (FIDman): zmiana w Dostępach SB (klucz agenta, blokada, odebranie, odblokowanie) dosyła
+ * odbiorcy konto osoby z aktualnym skrótem klucza - tylko gdy osoba ma u niego dostęp (PersonAccounts.FinEnabled /
+ * FidmanEnabled). Ta sama transakcja co zmiana SB (L8); dostawa po commicie. Dane, których odbiorca nie przyjmie,
+ * nie blokują zmiany SB - ślad w logu.
  */
 export async function enqueueFinUserRefresh(
     conn: mysql.PoolConnection,
     personId: number,
     loadSource: (conn: mysql.PoolConnection, personId: number) => Promise<FidmanUserSource | undefined>,
+    recipient: UserSyncRecipient = 'fin',
 ): Promise<number | undefined> {
     const rows = (await ToolsDb.getQueryCallbackAsync(
-        'SELECT 1 AS fin FROM PersonAccounts WHERE PersonId = ? AND FinEnabled = 1',
+        `SELECT 1 AS flag FROM PersonAccounts WHERE PersonId = ? AND ${USER_REFRESH_GATE[recipient]}`,
         conn,
         [personId]
-    )) as { fin: number }[];
+    )) as { flag: number }[];
     if (!rows?.length) return undefined;
     const source = await loadSource(conn, personId);
     if (!source) return undefined;
-    if (validateFidmanUserSource(source, 'fin').length) {
+    const tag = recipient.toUpperCase();
+    if (validateFidmanUserSource(source, recipient).length) {
         // Odebranie klucza nie może utknąć na danych osoby (np. za długie nazwisko po zmianie w PS): przy braku
         // aktywnego klucza wysyłamy imię i nazwisko przycięte do limitów FIN. Nowego klucza z takimi danymi nie wysyłamy.
         const clipped = {
@@ -1294,13 +1326,13 @@ export async function enqueueFinUserRefresh(
             surname: source.surname?.slice(0, FIDMAN_USER_LIMITS.surname),
         };
         const revoking = (await currentSbAgentKeyHash(personId, conn)) === null;
-        if (!revoking || validateFidmanUserSource(clipped, 'fin').length) {
-            console.error(`[FIN] nie wysłano zmiany klucza agenta dla PersonId=${personId}: dane osoby nie spełniają kontraktu FIN.${revoking ? ' Klucz w FIN trzeba odebrać ręcznie.' : ''}`);
+        if (!revoking || validateFidmanUserSource(clipped, recipient).length) {
+            console.error(`[${tag}] nie wysłano zmiany klucza agenta dla PersonId=${personId}: dane osoby nie spełniają kontraktu ${tag}.${revoking ? ` Klucz w ${tag} trzeba odebrać ręcznie.` : ''}`);
             return undefined;
         }
-        return enqueueFidmanUserPush(clipped, true, conn, 'fin');
+        return enqueueFidmanUserPush(clipped, true, conn, recipient);
     }
-    return enqueueFidmanUserPush(source, true, conn, 'fin');
+    return enqueueFidmanUserPush(source, true, conn, recipient);
 }
 
 export async function tryDeliverAfterCommit(outboxId: number): Promise<void> {
