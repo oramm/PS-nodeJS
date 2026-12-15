@@ -1,3 +1,9 @@
+## 2026-12-15 – Second Brain 0.32.9
+
+- Instalator ENVI-SB-instalator.cmd, SHA256 c506bab63c2f48e72d812bb6f7ce62a15f20bd045529eeae92f99a54c5866018. Po wdrożeniu sprawdź wersję przez GET /sbInstaller/info i aktywną rewizję Heroku. Pobieranie pakietu zmienia token urządzenia.
+- Uprawniony komputer osoby z prawem zapisu może otrzymać jej dane autora Git w odpowiedzi na pytanie o raport. Imię, nazwisko i służbowy adres trafiają do historii przy zapisie. Brak danych nie wstrzymuje raportu. Sprawdź raport po aktualizacji i osobno wynik synchronizacji projektów oraz pobrania zasad.
+- Bez zmian schematu, zmiennych środowiska, zależności, klienta PS i Pages. Weryfikacja produkcyjna 113 migracji, 0 oczekujących, 0 rozbieżności. Kontrola typów, kompilacja, testy dostępu 328/328 i instalatora 35/35 na Node 22.23.3. Wysyłka na main uruchamia wdrożenie Heroku z kontrolą migracji. W razie regresji poprzednia wersja PS to v711 f99784f6. Wydanie rdzenia ma oddzielny manifest.
+
 ## 2026-12-14 – podpis plików z podpisem zaufanym i z Acrobata
 
 - PS przyjmuje do kolejnego podpisu PDF-y z podpisem zaufanym gov.pl oraz pliki podpisane w Acrobacie z nieaktualną tablicą podpowiedzi linearyzacji. Zmienione i uszkodzone pliki nadal odrzuca. Bez zmian bazy, zmiennych Heroku, zależności, klienta PS i programu Windows.

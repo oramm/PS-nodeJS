@@ -567,8 +567,26 @@ export default class SbAccessController {
     }
 
     /** Lekkie pytanie instalatora: czy admin prosi o świeży raport. */
-    static async isOwnHealthRequested(record: SbAccessRecord): Promise<{ refreshRequested: boolean }> {
-        return { refreshRequested: await this.repository.isHealthRefreshRequested(record.personId) };
+    static async isOwnHealthRequested(record: SbAccessRecord) {
+        const refreshRequested = await this.repository.isHealthRefreshRequested(record.personId);
+        if (record.statusCode === 'ACTIVE' && record.levels.repos === 'write' && record.githubLogin) {
+            // Błąd opcjonalnej identyfikacji autora nie może zatrzymać raportowania stanu.
+            const account = await this.repository.getPersonAccount(record.personId).catch(() => {
+                console.warn('[SB] Nie udało się odczytać autora Git. Przekazuję sam stan prośby o raport.');
+                return null;
+            });
+            const email = account?.systemEmail?.trim();
+            const name = account?.name?.trim();
+            const surname = account?.surname?.trim();
+            if (account?.isActive && account.personId === record.personId && name && surname &&
+                email && !sameText(email, AGENT_SYSTEM_EMAIL)) {
+                return {
+                    refreshRequested,
+                    gitAuthor: { login: record.githubLogin, name: `${name} ${surname}`, email },
+                };
+            }
+        }
+        return { refreshRequested };
     }
 
     /** Admin prosi o świeży raport; powtórna prośba, gdy jedna już czeka, nie dubluje zdarzenia. */

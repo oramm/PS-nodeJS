@@ -1,11 +1,11 @@
 @echo off
-REM ENVI Second Brain - instalator, wersja 0.32.7. Dwuklik: wypakowuje instalator do
+REM ENVI Second Brain - instalator, wersja 0.32.9. Dwuklik: wypakowuje instalator do
 REM %USERPROFILE%\.envi\instalator i uruchamia go. Log: tam, bootstrap.log.
 setlocal
 set "SB_INSTALATOR=%~f0"
 set "SB_INSTALATOR_DIR=%USERPROFILE%\.envi\instalator"
 set "SB_INSTALATOR_KONIEC=%SB_INSTALATOR_DIR%\bootstrap.koniec"
-set "SB_INSTALATOR_WERSJA=0.32.7"
+set "SB_INSTALATOR_WERSJA=0.32.9"
 set "PSModulePath="
 set "SB_TU=%~dp0"
 if defined CODEX_THREAD_ID goto :agent
@@ -67,7 +67,7 @@ echo  3. Jesli to sie powtorzy, sprawdz Kwarantanne antywirusa i wyslij wlascici
 pause
 exit /b 1
 :SB-LADUNEK
-#SB-PLIK bootstrap.ps1 189673
+#SB-PLIK bootstrap.ps1 195076
 #Requires -Version 5.1
 <#
   ENVI.SB canon bootstrap - two roles, resolved from server state, never asked as a
@@ -145,7 +145,7 @@ $ProjectsClonePath = Join-Path $VaultPath '20_projects'   # repo B (team project
 # before anything here is deleted. Left as a literal (not derived from $VaultPath) because
 # it names a PAST location, not the current one.
 $LegacyOwnVaultPath = "$env:USERPROFILE\Documents\ENVI-vault"
-$PullEveryHours   = 4
+$PullEveryHours   = 1
 $TaskName         = 'ENVI-Kanon-Pull'
 # T6: role is resolved from server-reported state, never asked as a question - see
 # Resolve-InstallRole (D2). 'auto' lets the installer decide; override to 'consumer' or
@@ -932,18 +932,83 @@ function Invoke-PobierzKanon {
   param([string]$Vault)
   $ErrorActionPreference = 'Continue'   # PS 5.1: stderr gita przy 'Stop' staje sie wyjatkiem
   $linie = New-Object Collections.ArrayList
-  $pull = { [void]$linie.AddRange(@(git -C $Vault pull --ff-only 2>&1 | ForEach-Object { "$_" })); $LASTEXITCODE }
-  $kod = & $pull
+  # Bez autoStash, takze gdy wlacza go prywatna konfiguracja Git.
+  [void]$linie.AddRange(@(git -C $Vault pull --no-rebase --ff-only --no-autostash 2>&1 | ForEach-Object { "$_" }))
+  $kod = $LASTEXITCODE
   $przywrocone = @()
   if ($kod -ne 0) {
-    foreach ($p in @(git -C $Vault -c core.quotepath=false diff --name-only HEAD 2>$null)) {
-      if (-not $p -or @(git -C $Vault diff --ignore-cr-at-eol HEAD -- $p 2>$null).Count) { continue }
-      git -C $Vault checkout HEAD -- $p 2>$null
-      if ($LASTEXITCODE -eq 0) { $przywrocone += $p }
-    }
-    if ($przywrocone) {
-      [void]$linie.Add('przywrocone pliki rozniace sie tylko koncami linii: ' + ($przywrocone -join ', '))
-      $kod = & $pull
+    # Jedyny cel ponowienia to pobrany commit. Nie ruszaj indeksu przygotowanego przez osobe.
+    $cel = git -C $Vault rev-parse --verify '@{u}' 2>$null
+    $pobrany = git -C $Vault rev-parse --verify FETCH_HEAD 2>$null
+    $baza = git -C $Vault rev-parse --verify HEAD 2>$null
+    if ($cel -and $baza -and $cel -eq $pobrany -and $cel -ne $baza) {
+      git -C $Vault merge-base --is-ancestor $baza $cel 2>$null
+      if ($LASTEXITCODE -eq 0) {
+        $zmiany = @(git -C $Vault status --porcelain --untracked-files=normal 2>$null)
+        $ok = $LASTEXITCODE -eq 0 -and $zmiany.Count -gt 0
+        $konce = @(); $zgodne = @()
+        foreach ($z in $zmiany) {
+          # Tylko zwykle pliki ze zmiana w katalogu roboczym. Nie interpretuj wzorcow ani nazw cytowanych.
+          if ($z -cnotmatch '^ M ([a-zA-Z0-9._ /()-]+)$') { $ok = $false; break }
+          $p = $Matches[1]
+          $wpis = git --literal-pathspecs -C $Vault ls-tree $cel -- $p 2>$null
+          if ($LASTEXITCODE -ne 0 -or $wpis -cnotmatch '^100644 blob ([0-9a-f]{40,64})\t') { $ok = $false; break }
+          $blob = $Matches[1]
+          $pierwotny = git --literal-pathspecs -C $Vault ls-tree $baza -- $p 2>$null
+          if ($LASTEXITCODE -ne 0 -or $pierwotny -cnotmatch '^100644 blob ' -or $pierwotny -ceq $wpis) { $ok = $false; break }
+          $plik = Get-Item -LiteralPath (Join-Path $Vault $p) -Force -ErrorAction SilentlyContinue
+          if (!$plik -or $plik.Attributes -band [IO.FileAttributes]::ReparsePoint) { $ok = $false; break }
+          $hash = git -C $Vault hash-object --no-filters -- $p 2>$null
+          if ($LASTEXITCODE -ne 0) { $ok = $false; break }
+          $zgodny = $hash -eq $blob
+          if (!$zgodny) {
+            # Zapis LF z Git i CRLF w Windows: tylko zwykla normalizacja, bez filtrow kodowania.
+            $attr = @(git -C $Vault check-attr filter working-tree-encoding ident -- $p 2>$null)
+            if ($LASTEXITCODE -eq 0 -and $attr.Count -eq 3 -and !($attr -notmatch ': (unspecified|unset)$')) {
+              # Stary indeks z CRLF powstrzymuje autocrlf przed normalizacja az do zmiany wpisu.
+              $autocrlf = git -C $Vault config --bool core.autocrlf 2>$null
+              if ($autocrlf -eq 'true') {
+                git --literal-pathspecs -C $Vault diff --quiet --no-ext-diff --no-textconv --ignore-cr-at-eol $cel -- $p 2>$null
+              } else {
+                git --literal-pathspecs -C $Vault diff --quiet --no-ext-diff --no-textconv $cel -- $p 2>$null
+              }
+              $zgodny = $LASTEXITCODE -eq 0
+            }
+          }
+          if ($zgodny) {
+            # Zapisujemy w indeksie wylacznie znany obiekt z serwera, bez git add i bez zapisu pliku.
+            $zgodne += @('--cacheinfo', "100644,$blob,$p")
+          } else {
+            git --literal-pathspecs -C $Vault diff --no-ext-diff --no-textconv --quiet --ignore-cr-at-eol $baza -- $p 2>$null
+            if ($LASTEXITCODE -ne 0) { $ok = $false; break }
+            $konce += $p
+          }
+        }
+        if ($ok) {
+          git -C $Vault diff --cached --quiet $baza -- 2>$null
+          $ok = $LASTEXITCODE -eq 0 -and (git -C $Vault rev-parse HEAD 2>$null) -eq $baza
+        }
+        if ($ok -and $konce) {
+          git --literal-pathspecs -C $Vault diff --quiet --no-ext-diff --no-textconv --ignore-cr-at-eol $baza -- @konce 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            git --literal-pathspecs -C $Vault restore --worktree --source=$baza -- @konce 2>$null
+            if ($LASTEXITCODE -eq 0) {
+              $przywrocone = $konce
+              [void]$linie.Add('przywrocone pliki rozniace sie tylko koncami linii: ' + ($konce -join ', '))
+            }
+          }
+          $ok = $LASTEXITCODE -eq 0
+        }
+        if ($ok -and $zgodne) {
+          git -C $Vault update-index @zgodne 2>$null
+          $ok = $LASTEXITCODE -eq 0
+          if ($ok) { [void]$linie.Add("indeks zgodny z pobranymi plikami: $($zgodne.Count / 2), bez zapisu ich tresci") }
+        }
+        if ($ok) {
+          [void]$linie.AddRange(@(git -C $Vault merge --ff-only --no-autostash $cel 2>&1 | ForEach-Object { "$_" }))
+          $kod = $LASTEXITCODE
+        }
+      }
     }
   }
   $za = 0
@@ -1409,6 +1474,12 @@ function Install-SbDesktopShortcuts {
         }
       }
     } catch { Log "[Ikony] nie udalo sie zalozyc ikony $($app.Name): $($_.Exception.Message)" }
+  }
+  if (!$PSBoundParameters.ContainsKey('Desktop') -and !$WhatIfPreference -and (Test-Path -LiteralPath "$env:USERPROFILE\.envi\poczta-lib.ps1")) {
+    try {
+      . "$env:USERPROFILE\.envi\poczta-lib.ps1"
+      Update-SkrotyBezOkna "$env:USERPROFILE\.envi" "$env:USERPROFILE\.envi\sb-raport-zdrowia.log"
+    } catch { Log '[SBD] Nie potwierdzono skrotow bez konsoli, raport ponowi sprawdzenie.' }
   }
 }
 
@@ -1914,6 +1985,16 @@ function Invoke-StepN3b {
     Log "[N3b] rola: konsument - rdzen jest na dysku (N5 wola go po skille), ale zadanie w tle, skroty, rezydent ikony i przebieg silnika nie dotycza tej roli"
     Log "[N3b] rdzen z Dysku i synchronizacja obszaru projektowego - koniec"
     return
+  }
+
+  if (!$WhatIfPreference -and !$script:SbVault.Stop -and (Test-Path -LiteralPath "$enviDir\poczta-lib.ps1")) {
+    try {
+      . "$enviDir\poczta-lib.ps1"
+      $token = Unprotect-TekstDpapi $TokenUrzadzeniaPath
+      $konto = if ($token) { Invoke-PsUrzadzenie -Metoda GET -Sciezka '/sbAccess/me/healthRequest' -Token $token }
+      $brak = Get-AutorProjektow $ProjectsClonePath $konto.gitAuthor
+      if ($brak) { Log "[N3b] Autor Git: $brak" } else { Log '[N3b] Git potwierdzil autora zapisu' }
+    } catch { Log '[N3b] Nie potwierdzono autora, raport zdrowia ponowi sprawdzenie.' }
   }
 
   if ($script:SbVault -and $script:SbVault.Stop) {
@@ -2961,6 +3042,14 @@ function Install-RaportZdrowia {
     } else {
       Log "[SBD] zadanie '$ZdrowieTaskName' zarejestrowane/zaktualizowane (idempotentnie, /f)"
       Set-ZadanieChodziNaBaterii -Nazwa $ZdrowieTaskName
+      try {
+        . $lib
+        Update-ZadaniaBezOkna (Split-Path $ZdrowieLauncher -Parent) $rola @($TaskName,$SyncTaskName,$ZdrowieTaskName) (Join-Path (Split-Path $ZdrowieLauncher -Parent) 'sb-raport-zdrowia.log')
+      } catch { Log '[SBD] Nie potwierdzono startu bez okna, raport ponowi sprawdzenie.' }
+      try {
+        Start-ScheduledTask -TaskPath '\' -TaskName $ZdrowieTaskName -ErrorAction Stop
+        Log '[SBD] Uruchomiono sprawdzanie synchronizacji, autora Git i modelu. Wynik w Dostepach SB.'
+      } catch { Log '[SBD] Nie udalo sie uruchomic raportu, sprawdz zadanie raportu zdrowia.' }
     }
   }
 }
@@ -2998,7 +3087,6 @@ function Invoke-StepN5 {
   # skrzynek wspolnych, config.json bazy). Zmiana = drugi przebieg, ktory je rejestruje.
   Invoke-N5Sekrety
   if ($script:SekretyZmiana) { Invoke-N5PocztaSync }
-  Install-RaportZdrowia
   Install-N5NodeJs
   Invoke-N5AgentInstalls
   Set-N5LocalBinPath
@@ -3006,6 +3094,7 @@ function Invoke-StepN5 {
   Invoke-N5PocztaPoAplikacjach
   Set-N5GoogleInstructions
   Invoke-N5Google
+  Install-RaportZdrowia
   Invoke-N5ChannelSeparationGuard
   Log "[N5] agent runtime + skills sync step done"
 }

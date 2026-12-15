@@ -235,6 +235,43 @@ describe('Raport zdrowia - kontroler i repozytorium', () => {
         expect(asked).toHaveBeenCalledWith(131);
     });
 
+    it('autor tylko dla aktywnego powiazania z zapisem i adresem z PS', async () => {
+        jest.spyOn(SbAccessRepository.prototype, 'isHealthRefreshRequested').mockResolvedValue(false);
+        const account = jest.spyOn(SbAccessRepository.prototype, 'getPersonAccount').mockResolvedValue({
+            personId: 131, name: 'Test', surname: 'SB', systemEmail: 'test@example.invalid', isActive: true,
+        } as any);
+        const writer = record({ githubLogin: 'sb-test', levels: { ...record().levels, repos: 'write' } });
+        expect(await SbAccessController.isOwnHealthRequested(writer)).toEqual({
+            refreshRequested: false, gitAuthor: { login: 'sb-test', name: 'Test SB', email: 'test@example.invalid' },
+        });
+        expect(await SbAccessController.isOwnHealthRequested(record({ githubLogin: 'sb-test' }))).toEqual({ refreshRequested: false });
+        account.mockResolvedValue(null);
+        expect(await SbAccessController.isOwnHealthRequested(writer)).toEqual({ refreshRequested: false });
+    });
+
+    it('awaria odczytu autora nie ukrywa oczekującej prośby o raport', async () => {
+        jest.spyOn(SbAccessRepository.prototype, 'isHealthRefreshRequested').mockResolvedValue(true);
+        jest.spyOn(SbAccessRepository.prototype, 'getPersonAccount').mockRejectedValue(new Error('offline'));
+        jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const writer = record({ githubLogin: 'sb-test', levels: { ...record().levels, repos: 'write' } });
+        expect(await SbAccessController.isOwnHealthRequested(writer)).toEqual({ refreshRequested: true });
+    });
+
+    it.each([
+        { personId: 132 },
+        { isActive: false },
+        { systemEmail: ' AGENT@ps.envi.com.pl ' },
+        { name: ' ' },
+    ])('pomija niepotwierdzonego autora %j', async (override) => {
+        jest.spyOn(SbAccessRepository.prototype, 'isHealthRefreshRequested').mockResolvedValue(false);
+        jest.spyOn(SbAccessRepository.prototype, 'getPersonAccount').mockResolvedValue({
+            personId: 131, name: 'Test', surname: 'SB', systemEmail: 'test@example.invalid',
+            isActive: true, systemRoleName: null, ...override,
+        });
+        const writer = record({ githubLogin: 'sb-test', levels: { ...record().levels, repos: 'write' } });
+        expect(await SbAccessController.isOwnHealthRequested(writer)).toEqual({ refreshRequested: false });
+    });
+
     it('lista rejestru niesie podsumowanie raportu: stan, wersje, narzędzia, zdarzenia, prośbę i szarość', async () => {
         jest.spyOn(ToolsDb, 'getQueryCallbackAsync').mockResolvedValue([
             { ...record(), healthReport: JSON.stringify({ sbVersion: '1.14', installerVersion: '0.16.0', tools: [{ name: 'baza-ps', ok: false, error: 'x' }], events: ['linia'] }),
