@@ -935,6 +935,7 @@ export interface IncomingMailData extends RepositoryDataItem {
     _lastUpdated?: string;
     /** liczba pism zarejestrowanych z tej koperty; 0 = mail „do decyzji” (G-PRZ-5) */
     _lettersCount?: number;
+    _locationsCount?: number;
 }
 
 /** Znacznik ostatniego skanu skrzynki; jeden na (Account, Mailbox), wspólny dla wszystkich operatorów */

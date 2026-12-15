@@ -17,6 +17,7 @@ import {
 } from './letterWriteGuards';
 import multer from 'multer';
 import ProjectScopeGuard from '../persons/projectAssignments/ProjectScopeGuard';
+import CorrespondenceController from './incomingMails/CorrespondenceController';
 
 // Middleware do parsowania plików
 const uploadLetters = multer({ storage: multer.memoryStorage() });
@@ -176,6 +177,10 @@ app.post(
                 initParamsFromClient,
                 req.projectScope,
             );
+            await CorrespondenceController.assertMailLinkAllowed(
+                req.session.userData,
+                initParamsFromClient.incomingMailId,
+            );
             await pinProjectFromDb(
                 initParamsFromClient._project,
                 req.projectScope,
@@ -251,6 +256,11 @@ app.put(
             await assertTargetCasesInScope(
                 initParamsFromClient._cases,
                 req.projectScope,
+            );
+            await CorrespondenceController.assertLetterMailLinkAllowed(
+                req.session.userData,
+                Number(initParamsFromClient.id),
+                initParamsFromClient.incomingMailId,
             );
             await pinProjectFromDb(
                 initParamsFromClient._project,

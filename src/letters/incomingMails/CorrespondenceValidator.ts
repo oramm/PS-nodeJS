@@ -1,4 +1,5 @@
 import { BadRequestError } from '../../persons/projectAssignments/ProjectScopeGuard';
+import { CorrespondenceFolder, ListCriteria } from './CorrespondenceRepository';
 
 /** Walidacja wejścia tras korespondencji (osobna klasa wg architektury). Nic nie naprawia: błędne dane to 400. */
 export default class CorrespondenceValidator {
@@ -14,5 +15,60 @@ export default class CorrespondenceValidator {
         if (mailboxIds === undefined) return {};
         if (!Array.isArray(mailboxIds) || mailboxIds.length > 200) throw new BadRequestError('mailboxIds ma być listą numerów skrzynek.');
         return { mailboxIds: mailboxIds.map((id) => this.positiveInt(id, 'mailboxIds')) };
+    }
+
+    /** Zamknięty zbiór pól: liczby jako liczby, daty jako daty, fraza do 200 znaków. Nic nie jest naprawiane po cichu. */
+    static listRequest(body: unknown): ListCriteria[] {
+        const groups = (body as any)?.orConditions;
+        if (!Array.isArray(groups) || groups.length < 1 || groups.length > 10) throw new BadRequestError('orConditions ma być listą od 1 do 10 grup kryteriów.');
+        return groups.map((g) => this.criteria(g));
+    }
+
+    private static criteria(raw: any): ListCriteria {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new BadRequestError('Kryteria mają być obiektem.');
+        if (!['INBOX', 'SENT', 'ATTENTION'].includes(raw.folder)) throw new BadRequestError('folder ma być jednym z: INBOX, SENT, ATTENTION.');
+        const c: ListCriteria = { folder: raw.folder as CorrespondenceFolder };
+        const has = (v: unknown) => v !== undefined && v !== null && v !== '';
+        if (has(raw.mailboxId)) c.mailboxId = this.positiveInt(raw.mailboxId, 'mailboxId');
+        if (has(raw.contractId)) c.contractId = this.positiveInt(raw.contractId, 'contractId');
+        if (has(raw.caseId)) c.caseId = this.positiveInt(raw.caseId, 'caseId');
+        if (has(raw.projectOurId)) {
+            if (typeof raw.projectOurId !== 'string' || !/^[A-Za-z0-9._-]{1,40}$/.test(raw.projectOurId)) throw new BadRequestError('Nieprawidłowe oznaczenie projektu.');
+            c.projectOurId = raw.projectOurId;
+        }
+        if (has(raw.searchText)) {
+            if (typeof raw.searchText !== 'string' || raw.searchText.length > 200) throw new BadRequestError('searchText ma być tekstem do 200 znaków.');
+            if (raw.searchText.trim()) c.searchText = raw.searchText.trim();
+        }
+        for (const key of ['dateFrom', 'dateTo'] as const) {
+            if (!has(raw[key])) continue;
+            const day = typeof raw[key] === 'string' ? raw[key].slice(0, 10) : '';
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(Date.parse(`${day}T00:00:00Z`))) throw new BadRequestError(`${key} ma być datą RRRR-MM-DD.`);
+            c[key] = day;
+        }
+        if (raw.toReview !== undefined && raw.toReview !== null && typeof raw.toReview !== 'boolean') throw new BadRequestError('toReview ma być wartością logiczną.');
+        if (raw.toReview) c.toReview = true;
+        return c;
+    }
+
+    /** Numer części MIME załącznika: tylko cyfry i kropki. */
+    static attachmentPart(value: unknown): string {
+        if (typeof value !== 'string' || !/^\d+(\.\d+)*$/.test(value)) throw new BadRequestError('Nieprawidłowy numer załącznika.');
+        return value;
+    }
+
+    static caseRequest(body: unknown): { caseId: number | null } {
+        const caseId = (body as any)?.caseId;
+        return { caseId: caseId === null ? null : this.positiveInt(caseId, 'caseId') };
+    }
+
+    static letterRequest(body: unknown): { letterId: number; unlink: boolean } {
+        const b = body as any;
+        if (b?.unlink !== undefined && typeof b.unlink !== 'boolean') throw new BadRequestError('unlink ma być wartością logiczną.');
+        return { letterId: this.positiveInt(b?.letterId, 'letterId'), unlink: b?.unlink === true };
+    }
+
+    static confirmRequest(body: unknown): { letterId: number } {
+        return { letterId: this.positiveInt((body as any)?.letterId, 'letterId') };
     }
 }

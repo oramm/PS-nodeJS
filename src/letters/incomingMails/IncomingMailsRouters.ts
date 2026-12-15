@@ -3,7 +3,9 @@ import { app } from '../../index';
 import IncomingMail from './IncomingMail';
 import IncomingMailsController from './IncomingMailsController';
 import MailScansController from './MailScansController';
+import { pipeline } from 'stream/promises';
 import CorrespondenceController from './CorrespondenceController';
+import CorrespondenceValidator from './CorrespondenceValidator';
 
 /**
  * Rejestruje kopertę (mail przychodzący) albo oddaje tę, która już jest.
@@ -73,6 +75,77 @@ app.post('/correspondence/sync', async (req: Request, res: Response, next) => {
     try {
         if (!req.session.userData) throw new Error('Użytkownik niezalogowany');
         res.send(await CorrespondenceController.sync(req.session.userData, req.parsedBody));
+    } catch (error) {
+        next(error);
+    }
+});
+
+const messageId = (req: Request) => CorrespondenceValidator.positiveInt(req.params.id, 'id');
+const user = (req: Request) => {
+    if (!req.session.userData) throw new Error('Użytkownik niezalogowany');
+    return req.session.userData;
+};
+
+/** Lista wątków wybranego folderu (Odebrane, Wysłane, Wymagające reakcji) z kryteriami w `orConditions`. */
+app.post('/correspondenceMessages', async (req: Request, res: Response, next) => {
+    try {
+        res.send(await CorrespondenceController.list(user(req), req.projectScope, req.parsedBody));
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.get('/correspondenceMessages/:id', async (req: Request, res: Response, next) => {
+    try {
+        res.send(await CorrespondenceController.thread(user(req), req.projectScope, messageId(req)));
+    } catch (error) {
+        next(error);
+    }
+});
+
+/**
+ * Załącznik strumieniem z serwera poczty (nic nie leży w bazie). PDF i obrazy wolno pokazać w przeglądarce
+ * (`inline`) tylko gdy bajty zgadzają się z typem; reszta zawsze jako pobranie. Odpowiedź nigdy nie jest HTML-em.
+ */
+app.get('/correspondenceMessages/:id/attachments/:part', async (req: Request, res: Response, next) => {
+    let stream: Awaited<ReturnType<typeof CorrespondenceController.openAttachment>> | undefined;
+    try {
+        stream = await CorrespondenceController.openAttachment(user(req), messageId(req), req.params.part);
+        const download = req.query.download === '1';
+        const ascii = stream.filename.replace(/[^\x20-\x7e]|["\\]/g, '_');
+        res.setHeader('Content-Type', stream.contentType);
+        res.setHeader('Content-Disposition', `${download || !stream.inline ? 'attachment' : 'inline'}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(stream.filename)}`);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Cache-Control', 'no-store');
+        res.on('close', () => void stream?.close());
+        await pipeline(stream.content, res);
+    } catch (error) {
+        if (res.headersSent) res.destroy();
+        else next(error);
+    } finally {
+        await stream?.close();
+    }
+});
+
+app.put('/correspondenceMessages/:id/case', async (req: Request, res: Response, next) => {
+    try {
+        res.send(await CorrespondenceController.setCase(user(req), req.projectScope, messageId(req), req.parsedBody));
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.put('/correspondenceMessages/:id/letter', async (req: Request, res: Response, next) => {
+    try {
+        res.send(await CorrespondenceController.setLetter(user(req), req.projectScope, messageId(req), req.parsedBody));
+    } catch (error) {
+        next(error);
+    }
+});
+
+app.post('/correspondenceMessages/:id/confirmSent', async (req: Request, res: Response, next) => {
+    try {
+        res.send(await CorrespondenceController.confirmSent(user(req), req.projectScope, messageId(req), req.parsedBody));
     } catch (error) {
         next(error);
     }

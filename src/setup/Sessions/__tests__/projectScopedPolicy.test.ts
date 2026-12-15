@@ -225,6 +225,13 @@ describe('projectScopedPolicy', () => {
             ['POST', '/mailboxes/5/provision'],
             ['POST', '/mailboxes/5/agentCopy'],
             ['POST', '/mailboxes/5/project'],
+            ['POST', '/correspondence/sync'],
+            ['POST', '/correspondenceMessages'],
+            ['GET', '/correspondenceMessages/7'],
+            ['GET', '/correspondenceMessages/7/attachments/2.1'],
+            ['PUT', '/correspondenceMessages/7/case'],
+            ['PUT', '/correspondenceMessages/7/letter'],
+            ['POST', '/correspondenceMessages/7/confirmSent'],
         ];
 
         it.each(MAIL)('współpracownik dostaje %s %s', (method, path) => {

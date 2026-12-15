@@ -27,6 +27,8 @@ export default class IncomingMail
     _editor?: PersonData;
     _lastUpdated?: string;
     _lettersCount?: number;
+    /** Ile położeń na serwerze poczty ma ta wiadomość (synchronizacja poczty); 0 = stara koperta skilla. */
+    _locationsCount?: number;
 
     constructor(initParamObject: IncomingMailData) {
         super({ ...initParamObject, _dbTableName: 'IncomingMails' });
@@ -55,6 +57,7 @@ export default class IncomingMail
             this.agentRegisteredAt = initParamObject.agentRegisteredAt;
         this._lastUpdated = initParamObject._lastUpdated;
         this._lettersCount = initParamObject._lettersCount;
+        this._locationsCount = initParamObject._locationsCount;
     }
 
     /**

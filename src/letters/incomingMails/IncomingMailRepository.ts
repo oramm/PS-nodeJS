@@ -28,7 +28,8 @@ export default class IncomingMailRepository extends BaseRepository<IncomingMail>
             IncomingMails.EditorId,
             IncomingMails.AgentRegisteredAt,
             IncomingMails.LastUpdated,
-            (SELECT COUNT(*) FROM Letters WHERE Letters.IncomingMailId = IncomingMails.Id) AS LettersCount
+            (SELECT COUNT(*) FROM Letters WHERE Letters.IncomingMailId = IncomingMails.Id) AS LettersCount,
+            (SELECT COUNT(*) FROM MailboxMessages WHERE MailboxMessages.IncomingMailId = IncomingMails.Id) AS LocationsCount
         FROM IncomingMails
         WHERE ${this.makeOrGroupsConditions(
             orConditions,
@@ -92,6 +93,7 @@ export default class IncomingMailRepository extends BaseRepository<IncomingMail>
             agentRegisteredAt: row.AgentRegisteredAt ?? undefined,
             _lastUpdated: row.LastUpdated,
             _lettersCount: Number(row.LettersCount ?? 0),
+            _locationsCount: Number(row.LocationsCount ?? 0),
         });
     }
 }
