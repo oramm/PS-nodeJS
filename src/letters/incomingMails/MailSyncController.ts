@@ -1,5 +1,4 @@
 import mysql from 'mysql2/promise';
-import ToolsDb from '../../tools/ToolsDb';
 import { connectMailbox, MailGateway, MailGatewayFactory, RawMeta } from './ImapMailboxGateway';
 import MailboxMessageRepository, { lockName, MailboxStatus, SyncedMessage, SyncMailbox } from './MailboxMessageRepository';
 import {
@@ -9,17 +8,21 @@ import {
     collisionMessageId,
     computeThreadKey,
     contentHash,
+    envelopeAddresses,
     formatAddresses,
     htmlToSearchText,
     normalizeMessageId,
     parseReferences,
     syntheticMessageId,
 } from './mailHeaders';
+import { safeCursor, validDate } from './mailSyncRules';
 
 const BATCH = 20;
 const PARTIAL_RETRY = 20;
 const MAX_PART_BYTES = 1024 * 1024;
 const INBOX = 'INBOX';
+/** Data zastępcza, gdy ani koperta, ani serwer nie podają prawidłowej daty: stała, więc klucz syntetyczny się nie zmienia. */
+const NO_DATE = new Date(0);
 
 export type MailSyncStore = Pick<
     MailboxMessageRepository,
@@ -31,6 +34,7 @@ export type MailSyncStore = Pick<
     | 'recordRun'
     | 'statuses'
     | 'partialUids'
+    | 'markRetried'
     | 'liveUids'
     | 'markDeleted'
     | 'parentThreadKey'
@@ -41,7 +45,8 @@ export type MailSyncStore = Pick<
 export type MailSyncDeps = {
     store: MailSyncStore;
     connect: MailGatewayFactory;
-    transaction: <T>(work: (conn: mysql.PoolConnection) => Promise<T>) => Promise<T>;
+    /** Transakcja na podanym połączeniu (połączenie blokady folderu). */
+    transaction: <T>(conn: mysql.PoolConnection, work: (conn: mysql.PoolConnection) => Promise<T>) => Promise<T>;
     now: () => number;
 };
 
@@ -49,11 +54,24 @@ export type MailSyncMailboxReport = { id: number; address: string; lastRunAt: Da
 export type MailSyncReport = { mailboxes: MailSyncMailboxReport[]; remaining: number };
 
 type FolderOutcome = { done: boolean; busy: boolean };
+type FolderContext = { gateway: MailGateway; mailbox: SyncMailbox; folder: string; direction: 'IN' | 'OUT'; uidValidity: string; conn: mysql.PoolConnection };
+
+async function onConnection<T>(conn: mysql.PoolConnection, work: (conn: mysql.PoolConnection) => Promise<T>): Promise<T> {
+    await conn.beginTransaction();
+    try {
+        const result = await work(conn);
+        await conn.commit();
+        return result;
+    } catch (error) {
+        await conn.rollback().catch(() => undefined);
+        throw error;
+    }
+}
 
 const defaultDeps = (): MailSyncDeps => ({
     store: new MailboxMessageRepository(),
     connect: connectMailbox,
-    transaction: (work) => ToolsDb.transaction(work),
+    transaction: onConnection,
     now: Date.now,
 });
 
@@ -67,7 +85,8 @@ function describeError(error: unknown): string {
 /**
  * Synchronizacja poczty projektów: kopiuje do PS koperty i treść wiadomości z INBOX i folderu Sent
  * skrzynek zarządzanych przez PS. IMAP wyłącznie do odczytu (patrz ImapMailboxGateway). Jeden przebieg
- * na (skrzynka, folder) naraz - blokada nazwana w MariaDB, także między dynami.
+ * na (skrzynka, folder) naraz - blokada nazwana w MariaDB, także między dynami; wszystkie zapisy folderu
+ * idą połączeniem tej blokady (jedno połączenie z puli na przebieg, a jego utrata przerywa zapisy).
  */
 export default class MailSyncController {
     constructor(private readonly deps: MailSyncDeps = defaultDeps()) {}
@@ -116,7 +135,7 @@ export default class MailSyncController {
         } catch (error) {
             const message = describeError(error);
             console.error(`[MAILSYNC] ${mailbox.code}: logowanie nieudane: ${message}`);
-            await this.deps.store.recordRun(mailbox.id, INBOX, message);
+            await this.deps.store.recordRun(undefined, mailbox.id, INBOX, message);
             return { done: true, busy: false };
         }
         let done = true;
@@ -138,37 +157,45 @@ export default class MailSyncController {
         const { store } = this.deps;
         const lock = await store.tryLock(lockName(mailbox.id, folder));
         if (!lock) return { done: false, busy: true };
+        const conn = lock.conn;
         try {
             const opened = await gateway.openReadOnly(folder);
-            let state = await store.getState(mailbox.id, folder);
+            let state = await store.getState(conn, mailbox.id, folder);
             if (!state || state.uidValidity !== opened.uidValidity) {
-                await this.deps.transaction((conn) => store.resetFolder(conn, mailbox.id, folder, opened.uidValidity));
+                await this.deps.transaction(conn, (c) => store.resetFolder(c, mailbox.id, folder, opened.uidValidity));
                 state = { uidValidity: opened.uidValidity, lastUid: 0 };
             }
-            const ctx = { gateway, mailbox, folder, direction, uidValidity: opened.uidValidity };
+            const ctx: FolderContext = { gateway, mailbox, folder, direction, uidValidity: opened.uidValidity, conn };
 
-            for (const uid of await store.partialUids(mailbox.id, folder, opened.uidValidity, PARTIAL_RETRY)) {
-                if (this.deps.now() >= deadline) return this.stopOnBudget(mailbox, folder);
-                await this.processUids(ctx, [uid], false);
+            for (const uid of await store.partialUids(conn, mailbox.id, folder, opened.uidValidity, PARTIAL_RETRY)) {
+                if (this.deps.now() >= deadline) return this.stopOnBudget(conn, mailbox, folder);
+                await store.markRetried(conn, mailbox.id, folder, opened.uidValidity, uid);
+                await this.processUids(ctx, [uid], false, deadline);
             }
 
             // Wykrywanie usuniętych liczy się tylko z listy UID pobranej w tym samym przebiegu, pod blokadą.
             const uids = (await gateway.searchUidsFrom(state.lastUid + 1)).filter((uid) => uid > state!.lastUid);
+            let cursor = state.lastUid;
+            let held: string | null = null;
             for (let i = 0; i < uids.length; i += BATCH) {
-                if (this.deps.now() >= deadline) return this.stopOnBudget(mailbox, folder);
-                const batch = uids.slice(i, i + BATCH);
-                await this.processUids(ctx, batch, true);
+                const result = await this.processUids(ctx, uids.slice(i, i + BATCH), true, deadline, cursor);
+                cursor = result.cursor;
+                if (result.held) {
+                    held = result.held;
+                    break; // kursor stoi przed nierozliczonym UID - dalsze partie i tak nie przesuną go dalej
+                }
+                if (result.outOfTime) return this.stopOnBudget(conn, mailbox, folder);
             }
 
             const present = new Set(await gateway.searchAllUids());
-            const gone = (await store.liveUids(mailbox.id, folder, opened.uidValidity)).filter((uid) => !present.has(uid));
-            if (gone.length) await store.markDeleted(mailbox.id, folder, opened.uidValidity, gone);
-            await store.recordRun(mailbox.id, folder, null);
+            const gone = (await store.liveUids(conn, mailbox.id, folder, opened.uidValidity)).filter((uid) => !present.has(uid));
+            if (gone.length) await store.markDeleted(conn, mailbox.id, folder, opened.uidValidity, gone);
+            await store.recordRun(conn, mailbox.id, folder, held);
             return { done: true, busy: false };
         } catch (error) {
             const message = describeError(error);
             console.error(`[MAILSYNC] ${mailbox.code}/${folder}: ${message}`);
-            await store.recordRun(mailbox.id, folder, message).catch(() => undefined);
+            await store.recordRun(conn, mailbox.id, folder, message).catch(() => undefined);
             return { done: true, busy: false };
         } finally {
             await lock.release().catch(() => undefined);
@@ -176,100 +203,159 @@ export default class MailSyncController {
     }
 
     /** Budżet wyczerpany: kursor jest zapisany, następny przebieg dokończy; LastRunAt przesuwa skrzynkę w kolejce. */
-    private async stopOnBudget(mailbox: SyncMailbox, folder: string): Promise<FolderOutcome> {
-        await this.deps.store.recordRun(mailbox.id, folder, null);
+    private async stopOnBudget(conn: mysql.PoolConnection, mailbox: SyncMailbox, folder: string): Promise<FolderOutcome> {
+        await this.deps.store.recordRun(conn, mailbox.id, folder, null);
         return { done: false, busy: false };
     }
 
-    /** Kursor idzie do najwyższego UID, przed którym wszystkie wiadomości są zapisane; błąd zapisu zatrzymuje folder. */
-    private async processUids(
-        ctx: { gateway: MailGateway; mailbox: SyncMailbox; folder: string; direction: 'IN' | 'OUT'; uidValidity: string },
-        uids: number[],
-        advance: boolean,
-    ): Promise<void> {
+    /**
+     * Zapisuje partię i przesuwa kursor tylko do najwyższego UID, przed którym wszystko jest zapisane albo
+     * potwierdzone jako usunięte. UID, którego FETCH nie zwrócił, jest sprawdzany ponownym UID SEARCH pod tą
+     * samą blokadą: nadal istnieje -> kursor zostaje przed nim (`held`), wiadomość wróci w następnym przebiegu.
+     * Budżet czasu sprawdzany przed każdą wiadomością.
+     */
+    private async processUids(ctx: FolderContext, uids: number[], advance: boolean, deadline: number, cursor = 0) {
         const metas = await ctx.gateway.fetchMeta(uids);
+        const settled = new Set<number>();
+        let outOfTime = false;
         for (const meta of metas) {
+            if (this.deps.now() >= deadline) {
+                outOfTime = true;
+                break;
+            }
             await this.storeOne(ctx, meta);
-            if (advance) await this.deps.store.advanceCursor(undefined, ctx.mailbox.id, ctx.folder, ctx.uidValidity, meta.uid);
+            settled.add(meta.uid);
         }
-        // UID-y, których serwer już nie zwrócił (usunięte w trakcie), nie blokują kursora.
-        if (advance && uids.length) await this.deps.store.advanceCursor(undefined, ctx.mailbox.id, ctx.folder, ctx.uidValidity, uids[uids.length - 1]);
+        let held: string | null = null;
+        if (!outOfTime) {
+            const missing = uids.filter((uid) => !metas.some((m) => m.uid === uid));
+            const stillThere = new Set(await ctx.gateway.searchExisting(missing));
+            for (const uid of missing) if (!stillThere.has(uid)) settled.add(uid);
+            if (stillThere.size) {
+                held = `Serwer nie oddał wiadomości UID ${[...stillThere].join(', ')}; ponowienie w następnym przebiegu.`;
+                console.error(`[MAILSYNC] ${ctx.mailbox.code}/${ctx.folder}: ${held}`);
+            }
+        }
+        const next = safeCursor(uids, settled, cursor);
+        if (advance && next > cursor) await this.deps.store.advanceCursor(ctx.conn, ctx.mailbox.id, ctx.folder, ctx.uidValidity, next);
+        return { cursor: next, held, outOfTime };
     }
 
-    private async storeOne(
-        ctx: { gateway: MailGateway; mailbox: SyncMailbox; folder: string; direction: 'IN' | 'OUT'; uidValidity: string },
-        meta: RawMeta,
-    ): Promise<void> {
-        const { store } = this.deps;
-        const envelope = meta.envelope ?? {};
-        const from = formatAddresses(envelope.from);
-        const subject = envelope.subject ?? '';
-        const date = envelope.date ?? meta.internalDate ?? new Date(0);
-        const messageId =
-            normalizeMessageId(envelope.messageId) ??
-            syntheticMessageId({ date, from, subject, size: meta.size, mailboxId: ctx.mailbox.id, folder: ctx.folder, uidValidity: ctx.uidValidity, uid: meta.uid });
-        const inReplyTo = normalizeMessageId(envelope.inReplyTo);
-        const references = parseReferences(meta.referencesHeader);
+    /**
+     * Jedna wiadomość, zabezpieczona w całości: błąd pobrania lub odczytu koperty daje zapis samej koperty
+     * jako PARTIAL (do ponowienia), a nie przerwanie folderu. Dopiero gdy nie da się zapisać nawet koperty,
+     * błąd zatrzymuje folder i kursor zostaje przed tą wiadomością.
+     */
+    private async storeOne(ctx: FolderContext, meta: RawMeta): Promise<void> {
+        let message: SyncedMessage;
+        try {
+            message = await this.readMessage(ctx, meta);
+        } catch (error) {
+            console.error(`[MAILSYNC] ${ctx.mailbox.code}/${ctx.folder} UID ${meta.uid}: koperta nieczytelna: ${describeError(error)}`);
+            message = this.envelopeOnly(ctx, meta);
+        }
+        try {
+            await this.save(ctx, meta, message);
+        } catch (error) {
+            if (message.status === 'PARTIAL') throw error;
+            console.error(`[MAILSYNC] ${ctx.mailbox.code}/${ctx.folder} UID ${meta.uid}: zapis nieudany, zapisuję samą kopertę: ${describeError(error)}`);
+            await this.save(ctx, meta, this.envelopeOnly(ctx, meta));
+        }
+    }
 
-        // Pobieranie z IMAP przed transakcją SQL: transakcja nie czeka na sieć.
+    private async save(ctx: FolderContext, meta: RawMeta, message: SyncedMessage): Promise<void> {
+        const { store } = this.deps;
+        const location = { mailboxId: ctx.mailbox.id, folder: ctx.folder, direction: ctx.direction, uidValidity: ctx.uidValidity, uid: meta.uid, internalDate: validDate(meta.internalDate) };
+        const collisionId = (id: string) => {
+            console.error(`[MAILSYNC] Kolizja Message-ID ${id}: ta sama wartość u różnych wiadomości, zapis pod kluczem pochodnym.`);
+            return collisionMessageId(id, ctx.mailbox.id, ctx.uidValidity, meta.uid);
+        };
+        for (let attempt = 1; ; attempt++) {
+            try {
+                await this.deps.transaction(ctx.conn, async (conn) => {
+                    // Wątek liczony przy każdym zapisie: rodzic (In-Reply-To, potem References od początku) mógł przyjść później.
+                    const references = message.referencesHeader ? message.referencesHeader.split(' ') : [];
+                    const parent = await store.parentThreadKey(conn, [message.inReplyTo, ...references].filter((id): id is string => !!id && id !== message.messageId));
+                    const threadKey = clip(computeThreadKey({ messageId: message.messageId, inReplyTo: message.inReplyTo, references, parentThreadKey: parent }), 255);
+                    const stored = await store.storeMessage(conn, { ...message, threadKey }, location, collisionId);
+                    await store.adoptChildren(conn, stored.messageId, stored.threadKey);
+                });
+                return;
+            } catch (error: any) {
+                // Ten sam mail zapisywany równolegle z innej skrzynki: ponowienie trafi już w istniejący wiersz.
+                if (attempt < 3 && ['ER_DUP_ENTRY', 'ER_LOCK_DEADLOCK'].includes(error?.code)) continue;
+                throw error;
+            }
+        }
+    }
+
+    /** Koperta i treść z IMAP; pobieranie przed transakcją SQL, więc transakcja nie czeka na sieć. */
+    private async readMessage(ctx: FolderContext, meta: RawMeta): Promise<SyncedMessage> {
+        const message = this.envelopeOnly(ctx, meta);
+        const summary = attachmentsFromBodyStructure(meta.bodyStructure as any);
         let body = '';
         let html: string | null = null;
-        let bodyTruncated = false;
-        let status: SyncedMessage['status'] = 'COMPLETE';
-        const summary = attachmentsFromBodyStructure(meta.bodyStructure as any);
+        let truncated = false;
         try {
             if (summary.textPart) {
-                const got = await ctx.gateway.downloadText(meta.uid, summary.textPart.part, MAX_PART_BYTES, summary.textPart.charset);
+                const got = await ctx.gateway.downloadText(meta.uid, summary.textPart.part, MAX_PART_BYTES);
                 body = got.text;
-                bodyTruncated ||= got.truncated;
+                truncated ||= got.truncated;
             }
             if (summary.htmlPart) {
-                const got = await ctx.gateway.downloadText(meta.uid, summary.htmlPart.part, MAX_PART_BYTES, summary.htmlPart.charset);
+                const got = await ctx.gateway.downloadText(meta.uid, summary.htmlPart.part, MAX_PART_BYTES);
                 html = got.text;
-                bodyTruncated ||= got.truncated;
+                truncated ||= got.truncated;
                 if (!body) body = htmlToSearchText(html);
             }
         } catch (error) {
             // Nic nie ginie po cichu: sama koperta z oznaczeniem PARTIAL, treść wróci przy następnym przebiegu.
             console.error(`[MAILSYNC] ${ctx.mailbox.code}/${ctx.folder} UID ${meta.uid}: treść niepobrana: ${describeError(error)}`);
-            body = '';
-            html = null;
-            status = 'PARTIAL';
+            return { ...message, attachments: attachmentsJson(summary.attachments) };
         }
+        const hash = contentHash({
+            messageId: message.messageId,
+            from: message.from,
+            date: message.date,
+            subject: message.subject,
+            text: body || html || '',
+            attachments: summary.attachments,
+        });
+        return { ...message, body, html, bodyTruncated: truncated, attachments: attachmentsJson(summary.attachments), contentHash: hash, status: 'COMPLETE' };
+    }
 
-        const parent = await store.parentThreadKey(inReplyTo);
-        const threadKey = computeThreadKey({ messageId, inReplyTo, references, parentThreadKey: parent });
-        const message: SyncedMessage = {
+    /** Sama koperta (PARTIAL): z pól, które nie wymagają pobrania treści; każda zła wartość ma zastępczą. */
+    private envelopeOnly(ctx: FolderContext, meta: RawMeta): SyncedMessage {
+        const envelope = meta.envelope ?? ({} as NonNullable<RawMeta['envelope']>);
+        const text = (v: unknown) => (typeof v === 'string' ? v : '');
+        const list = (v: unknown) => (Array.isArray(v) ? v : []);
+        const from = formatAddresses(list(envelope.from));
+        const subject = text(envelope.subject);
+        const date = validDate(envelope.date, meta.internalDate) ?? NO_DATE;
+        const messageId =
+            normalizeMessageId(envelope.messageId) ??
+            syntheticMessageId({ date, from, subject, size: meta.size, mailboxId: ctx.mailbox.id, folder: ctx.folder, uidValidity: ctx.uidValidity, uid: meta.uid });
+        const inReplyTo = normalizeMessageId(envelope.inReplyTo);
+        const references = parseReferences(meta.referencesHeader);
+        return {
             messageId,
             account: ctx.mailbox.code,
             subject: clip(subject, 500),
             from: clip(from, 255),
-            to: clip(formatAddresses(envelope.to), 1000),
-            cc: clip(formatAddresses(envelope.cc), 1000),
-            date: date instanceof Date ? date : new Date(date),
+            to: clip(formatAddresses(list(envelope.to)), 1000),
+            cc: clip(formatAddresses(list(envelope.cc)), 1000),
+            recipientAddresses: envelopeAddresses(list(envelope.to), list(envelope.cc)).join(' '),
+            date,
             inReplyTo: inReplyTo ? clip(inReplyTo, 255) : null,
             referencesHeader: references.length ? clip(references.join(' '), 60000) : null,
-            threadKey: clip(threadKey, 255),
-            body,
-            html,
+            threadKey: clip(computeThreadKey({ messageId, inReplyTo, references }), 255),
+            body: '',
+            html: null,
             size: meta.size,
-            attachments: attachmentsJson(summary.attachments),
-            contentHash: contentHash({ from, date, subject }),
-            bodyTruncated,
-            status,
+            attachments: null,
+            contentHash: null,
+            bodyTruncated: false,
+            status: 'PARTIAL',
         };
-        await this.deps.transaction(async (conn) => {
-            const stored = await store.storeMessage(
-                conn,
-                message,
-                { mailboxId: ctx.mailbox.id, folder: ctx.folder, direction: ctx.direction, uidValidity: ctx.uidValidity, uid: meta.uid, internalDate: meta.internalDate },
-                (id) => {
-                    console.error(`[MAILSYNC] Kolizja Message-ID ${id}: ta sama wartość u różnych wiadomości, zapis pod kluczem pochodnym.`);
-                    return collisionMessageId(id, ctx.mailbox.id, ctx.uidValidity, meta.uid);
-                },
-            );
-            await store.adoptChildren(conn, stored.messageId, message.threadKey);
-            return stored;
-        });
     }
 }

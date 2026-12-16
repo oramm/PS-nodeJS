@@ -67,14 +67,15 @@ export default class IncomingMailRepository extends BaseRepository<IncomingMail>
     }
 
     /**
-     * Skill przejmuje wiersz założony przez synchronizację poczty. Atomowo: wygrywa jedno wywołanie,
-     * więc dwa równoległe skany nie zarejestrują tego samego maila dwa razy.
+     * Skill przejmuje wiersz założony przez synchronizację poczty, dopóki mail nie ma pisma. Atomowo i z warunkiem
+     * braku pisma w tej samej instrukcji: wygrywa jedno wywołanie, a pismo przypisane w międzyczasie blokuje przejęcie.
      */
     async claimForAgent(id: number, editorId: number): Promise<boolean> {
         const result = (await ToolsDb.getQueryCallbackAsync(
-            'UPDATE IncomingMails SET AgentRegisteredAt = NOW(), EditorId = ? WHERE Id = ? AND AgentRegisteredAt IS NULL',
+            `UPDATE IncomingMails SET AgentRegisteredAt = NOW(), EditorId = ?
+             WHERE Id = ? AND AgentRegisteredAt IS NULL AND NOT EXISTS (SELECT 1 FROM Letters WHERE Letters.IncomingMailId = ?)`,
             undefined,
-            [editorId, id]
+            [editorId, id, id]
         )) as any;
         return result.affectedRows === 1;
     }

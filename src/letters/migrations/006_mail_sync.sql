@@ -2,17 +2,37 @@
 -- Nazwa IncomingMails zostaje mimo poczty wyslanej (zmiana zepsulaby skill rejestracji pism): to tozsamosc wiadomosci,
 -- jeden wiersz na Message-ID. Polozenie na serwerze (skrzynka, folder, UIDVALIDITY, UID) lezy w MailboxMessages.
 --
--- Down jest stratny: CONVERT z powrotem na utf8mb3 zamienia znaki 4-bajtowe (emoji) na '?'.
+-- Down (006_mail_sync_down.sql) usuwa indeks poczty i tresci z synchronizacji, ale nie cofa zestawu znakow,
+-- dlugosci `To` ani binarnego MessageId: kazda z tych zmian wstecz moglaby uciac dane albo przerwac migracje.
 
--- 1. Emoji w tematach i tresci; unicode_ci ignoruje akcenty przy szukaniu. MessageId porownujemy binarnie (patrz nizej).
-ALTER TABLE IncomingMails CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-
+-- 1. Emoji w tematach i tresci; unicode_ci ignoruje akcenty przy szukaniu. Kolumny zmieniane jawnie, nie przez
+--    CONVERT TO: MariaDB stosuje CONVERT TO po MODIFY w tej samej instrukcji i nadpisuje binarne porownanie MessageId
+--    (sprawdzone w probie 2026-12-16: unikalny indeks wyszedl utf8mb4_unicode_ci). Tu MessageId od razu binarnie,
+--    bez stanu, w ktorym unikalny indeks uznalby dwa rozne ID za rowne.
+--    Przed wdrozeniem sprawdz kolizje zapytaniem z listy czynnosci (post-change-checklist.md).
 ALTER TABLE IncomingMails
+    DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
     MODIFY COLUMN MessageId varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT 'Naglowek RFC Message-ID (znormalizowany w PS), porownywany binarnie. Klucz idempotencji skanu i synchronizacji.',
-    MODIFY COLUMN `To` varchar(1000) NOT NULL;
+    MODIFY COLUMN Account varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL COMMENT 'Skrzynka, z ktorej wiadomosc pobrano (parametr account MCP mail-imap-search, domyslnie envi).',
+    MODIFY COLUMN Subject varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+    MODIFY COLUMN Body mediumtext CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL COMMENT 'Tresc wiadomosci. mediumtext, bo przy pustym sql_mode text ucinalby dluzsze watki po cichu.',
+    MODIFY COLUMN `From` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+    MODIFY COLUMN `To` varchar(1000) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL;
+
+-- Historyczne Message-ID w postaci normalizeMessageId (mailHeaders.ts: bez bialych znakow, w <>, >255 znakow -> skrot):
+-- skill wysyla surowe ID, a PS szuka po postaci znormalizowanej. IGNORE: jesli znormalizowane ID juz istnieje,
+-- to ten sam mail zapisany dwa razy - wiersz zostaje bez zmian i nadal jest znajdowany przez blizniaka.
+UPDATE IGNORE IncomingMails
+SET MessageId = IF(CHAR_LENGTH(CONCAT('<', REGEXP_REPLACE(REGEXP_REPLACE(MessageId, '\\s+', ''), '^<+|>+$', ''), '>')) > 255,
+        CONCAT('<', SHA1(CONCAT('<', REGEXP_REPLACE(REGEXP_REPLACE(MessageId, '\\s+', ''), '^<+|>+$', ''), '>')), '@ps.long-message-id>'),
+        CONCAT('<', REGEXP_REPLACE(REGEXP_REPLACE(MessageId, '\\s+', ''), '^<+|>+$', ''), '>')),
+    LastUpdated = LastUpdated
+WHERE REGEXP_REPLACE(REGEXP_REPLACE(MessageId, '\\s+', ''), '^<+|>+$', '') <> ''
+  AND MessageId <> CONCAT('<', REGEXP_REPLACE(REGEXP_REPLACE(MessageId, '\\s+', ''), '^<+|>+$', ''), '>');
 
 ALTER TABLE IncomingMails
     ADD COLUMN IF NOT EXISTS Cc varchar(1000) NULL,
+    ADD COLUMN IF NOT EXISTS RecipientAddresses text NULL COMMENT 'Adresy Do i DW z koperty IMAP (male litery, spacja), bez nazw wyswietlanych: dopasowanie pism wyslanych.',
     ADD COLUMN IF NOT EXISTS InReplyTo varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL,
     ADD COLUMN IF NOT EXISTS ReferencesHeader text NULL,
     ADD COLUMN IF NOT EXISTS ThreadKey varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL COMMENT 'Klucz watku; NULL traktowany jako MessageId (zapytania uzywaja COALESCE).',
@@ -20,7 +40,7 @@ ALTER TABLE IncomingMails
     ADD COLUMN IF NOT EXISTS Size int unsigned NULL,
     ADD COLUMN IF NOT EXISTS Attachments mediumtext NULL COMMENT 'JSON [{part, filename, contentType, size, inline, cid?}], tylko metadane; pliki z IMAP na zadanie.',
     ADD COLUMN IF NOT EXISTS CaseId int(11) NULL,
-    ADD COLUMN IF NOT EXISTS ContentHash char(64) NULL COMMENT 'SHA-256 z From, Date, Subject, Size: wykrywa ten sam Message-ID nadany dwom roznym wiadomosciom.',
+    ADD COLUMN IF NOT EXISTS ContentHash char(64) NULL COMMENT 'SHA-256 z Message-ID, From, Date, Subject, tresci tekstowej i listy zalacznikow; NULL przy PARTIAL. Wykrywa ten sam Message-ID u dwoch roznych wiadomosci.',
     ADD COLUMN IF NOT EXISTS AgentRegisteredAt datetime NULL COMMENT 'Kiedy mail przerobil skill rejestracji pism. NULL = wiersz zalozyla synchronizacja, skill jeszcze go nie widzial.',
     ADD COLUMN IF NOT EXISTS SyncStatus enum('COMPLETE','PARTIAL') NULL COMMENT 'PARTIAL = zapisano sama koperte, tresc do ponownego pobrania. NULL = wiersz agenta.',
     ADD COLUMN IF NOT EXISTS BodyTruncated tinyint(1) NOT NULL DEFAULT 0;
@@ -47,6 +67,7 @@ CREATE TABLE IF NOT EXISTS MailboxMessages (
     IncomingMailId int(11) NOT NULL,
     InternalDate datetime NULL,
     DeletedAt datetime NULL COMMENT 'Wiadomosci nie ma juz na serwerze (UID nie wraca w tej samej UIDVALIDITY).',
+    RetriedAt datetime NULL COMMENT 'Ostatnie ponowienie pobrania tresci wiadomosci PARTIAL: kolejka ponowien od najdawniej ponawianych.',
     CreatedAt timestamp NOT NULL DEFAULT current_timestamp(),
     PRIMARY KEY (Id),
     UNIQUE KEY uq_mailbox_messages_location (MailboxId, Folder, UidValidity, Uid),
@@ -69,3 +90,7 @@ CREATE TABLE IF NOT EXISTS MailboxSyncStates (
     UNIQUE KEY uq_mailbox_sync_states_folder (MailboxId, Folder),
     CONSTRAINT fk_mailbox_sync_states_mailbox FOREIGN KEY (MailboxId) REFERENCES Mailboxes (Id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 4. Letters.IncomingMailId wskazuje teraz takze mail wyslany (potwierdzenie wysylki pisma z Wyslanych).
+ALTER TABLE Letters
+    MODIFY COLUMN IncomingMailId int(11) DEFAULT NULL COMMENT 'Mail niosacy pismo: przychodzacy, z ktorego pismo zarejestrowano, albo wyslany, ktorym pismo wyszlo (IncomingMails). NULL przy pismach bez maila.';

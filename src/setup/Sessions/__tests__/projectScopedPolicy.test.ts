@@ -226,6 +226,7 @@ describe('projectScopedPolicy', () => {
             ['POST', '/mailboxes/5/agentCopy'],
             ['POST', '/mailboxes/5/project'],
             ['POST', '/correspondence/sync'],
+            ['POST', '/correspondence/status'],
             ['POST', '/correspondenceMessages'],
             ['GET', '/correspondenceMessages/7'],
             ['GET', '/correspondenceMessages/7/attachments/2.1'],

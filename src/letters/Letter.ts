@@ -46,8 +46,8 @@ export default abstract class Letter
     responseIKNumber?: string | null;
     /** czy pismo jest w rejestrze „Dokumentacja zatwierdzona” (kolumna AddedToApprovedDocumentation) */
     addedToApprovedDocumentation?: boolean;
-    /** koperta: mail przychodzący, z którego pismo zarejestrowano (Letters.IncomingMailId).
-     *  Jeden mail bywa kopertą kilku pism, dlatego klucz obcy stoi po stronie pisma. */
+    /** mail niosący pismo (Letters.IncomingMailId): przychodzący, z którego pismo zarejestrowano, albo wysłany,
+     *  którym pismo wyszło. Jeden mail bywa kopertą kilku pism, dlatego klucz obcy stoi po stronie pisma. */
     incomingMailId?: number;
     /** czy pismo założył agent — liczone ze zdarzenia utworzenia, nie z autora wiersza
      *  (autorstwo przechodzi na człowieka przy zatwierdzeniu) ani z ostatniego zdarzenia */

@@ -80,6 +80,16 @@ app.post('/correspondence/sync', async (req: Request, res: Response, next) => {
     }
 });
 
+/** Stan synchronizacji skrzynek widocznych na ekranie (bez synchronizowania), niezależnie od wyników listy. */
+app.post('/correspondence/status', async (req: Request, res: Response, next) => {
+    try {
+        if (!req.session.userData) throw new Error('Użytkownik niezalogowany');
+        res.send(await CorrespondenceController.status(req.session.userData, req.parsedBody));
+    } catch (error) {
+        next(error);
+    }
+});
+
 const messageId = (req: Request) => CorrespondenceValidator.positiveInt(req.params.id, 'id');
 const user = (req: Request) => {
     if (!req.session.userData) throw new Error('Użytkownik niezalogowany');
@@ -106,11 +116,12 @@ app.get('/correspondenceMessages/:id', async (req: Request, res: Response, next)
 /**
  * Załącznik strumieniem z serwera poczty (nic nie leży w bazie). PDF i obrazy wolno pokazać w przeglądarce
  * (`inline`) tylko gdy bajty zgadzają się z typem; reszta zawsze jako pobranie. Odpowiedź nigdy nie jest HTML-em.
+ * `?preview=1` (podgląd w ekranie): plik niezgodny z PDF albo obrazem dostaje 415 zamiast treści.
  */
 app.get('/correspondenceMessages/:id/attachments/:part', async (req: Request, res: Response, next) => {
     let stream: Awaited<ReturnType<typeof CorrespondenceController.openAttachment>> | undefined;
     try {
-        stream = await CorrespondenceController.openAttachment(user(req), messageId(req), req.params.part);
+        stream = await CorrespondenceController.openAttachment(user(req), messageId(req), req.params.part, req.query.preview === '1');
         const download = req.query.download === '1';
         const ascii = stream.filename.replace(/[^\x20-\x7e]|["\\]/g, '_');
         res.setHeader('Content-Type', stream.contentType);

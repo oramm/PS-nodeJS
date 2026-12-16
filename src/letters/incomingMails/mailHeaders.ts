@@ -54,11 +54,23 @@ export function collisionMessageId(messageId: string, mailboxId: number, uidVali
     return `<${sha('sha1', `${messageId}|${mailboxId}|${uidValidity}|${uid}`)}@ps.collision>`;
 }
 
-/** Odcisk treści koperty: pozwala odróżnić ten sam Message-ID nadany dwóm różnym wiadomościom. */
-export function contentHash(input: { from?: string; date?: Date | string | null; subject?: string; size?: number | null }): string {
+/**
+ * Odcisk treści: odróżnia dwie różne wiadomości z tym samym Message-ID. Bez rozmiaru całej wiadomości
+ * (kopia w Odebranych i w Wysłanych różni się dopisanymi nagłówkami `Received`), za to ze zdekodowaną
+ * treścią tekstową (text/plain, a w braku - text/html) i listą załączników (nazwa i rozmiar).
+ */
+export function contentHash(input: {
+    messageId: string;
+    from?: string;
+    date: Date;
+    subject?: string;
+    text: string;
+    attachments: Array<{ filename: string; size: number }>;
+}): string {
     const norm = (s?: string) => (s ?? '').trim().toLowerCase();
-    const date = input.date ? new Date(input.date).toISOString() : '';
-    return sha('sha256', [norm(input.from), date, norm(input.subject), input.size ?? ''].join('|'));
+    const text = input.text.replace(/\r\n?/g, '\n').trim();
+    const files = input.attachments.map((a) => `${a.filename}:${a.size}`).join('/');
+    return sha('sha256', JSON.stringify([input.messageId, norm(input.from), input.date.toISOString(), norm(input.subject), text, files]));
 }
 
 /**
@@ -103,17 +115,18 @@ type Node = {
 /** Załączniki (część z nazwą albo disposition attachment/inline z cid) oraz części tekstowe treści. */
 export function attachmentsFromBodyStructure(root: Node | undefined): BodyStructureSummary {
     const summary: BodyStructureSummary = { attachments: [] };
-    const walk = (node: Node, insideRfc822: boolean) => {
+    const walk = (node: Node) => {
         const type = (node.type ?? '').toLowerCase();
-        if (node.childNodes?.length) {
-            node.childNodes.forEach((child) => walk(child, insideRfc822));
+        // Załączony mail (.eml) to załącznik: jego treść nie może zostać treścią wiadomości nadrzędnej.
+        if (node.childNodes?.length && type !== 'message/rfc822') {
+            node.childNodes.forEach((child) => walk(child));
             return;
         }
         const part = node.part ?? '1';
         const disposition = (node.disposition ?? '').toLowerCase();
         const filename = node.dispositionParameters?.filename ?? node.dispositionParameters?.['filename*'] ?? node.parameters?.name ?? node.parameters?.['name*'] ?? '';
         const cid = node.id ? node.id.replace(/^<|>$/g, '') : undefined;
-        const isTextBody = (type === 'text/plain' || type === 'text/html') && disposition !== 'attachment' && !filename && !insideRfc822;
+        const isTextBody = (type === 'text/plain' || type === 'text/html') && disposition !== 'attachment' && !filename;
         if (isTextBody) {
             const slot = type === 'text/plain' ? 'textPart' : 'htmlPart';
             if (!summary[slot]) summary[slot] = { part, charset: node.parameters?.charset?.toLowerCase(), size: node.size ?? 0 };
@@ -130,7 +143,7 @@ export function attachmentsFromBodyStructure(root: Node | undefined): BodyStruct
             });
         }
     };
-    if (root) walk(root, false);
+    if (root) walk(root);
     return summary;
 }
 
@@ -173,6 +186,12 @@ export function formatAddresses(list?: Array<{ name?: string; address?: string }
         .map((a) => (a.name && a.address ? `${a.name} <${a.address}>` : a.address ?? a.name ?? ''))
         .filter(Boolean)
         .join(', ');
+}
+
+/** Same adresy e-mail z koperty IMAP (małe litery, bez nazw wyświetlanych) - do dopasowania pism. */
+export function envelopeAddresses(...lists: Array<Array<{ address?: string }> | undefined>): string[] {
+    const all = lists.flatMap((list) => list ?? []).map((a) => (a.address ?? '').trim().toLowerCase()).filter((a) => a.includes('@'));
+    return [...new Set(all)];
 }
 
 /** Przycina do długości kolumny (pusty sql_mode ucina po cichu) - tu jawnie. */

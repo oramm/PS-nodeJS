@@ -77,16 +77,10 @@ export default class IncomingMailsController extends BaseController<
             ]);
             if (!existing) throw error;
 
-            // Wiersz z położeniami na serwerze poczty to cudza korespondencja: bez prawa do czytania
-            // choć jednego położenia wołający dostaje samo `id`, bez koperty i bez przejmowania.
-            if (
-                existing._locationsCount &&
-                !(await CorrespondenceController.canReadMail(userData, existing.id!))
-            )
-                return {
-                    isNew: false,
-                    mail: { id: existing.id, _lettersCount: existing._lettersCount } as IncomingMail,
-                };
+            // Korespondencja skrzynki projektu (reguła CorrespondenceController.canReadMail): bez prawa do czytania
+            // wołający dostaje samo `id` i `isNew:false` - bez koperty, bez liczby pism i bez przejmowania.
+            if (!(await CorrespondenceController.canReadMail(userData, existing.id!)))
+                return { isNew: false, mail: { id: existing.id } as IncomingMail };
 
             // Wiersz założyła synchronizacja poczty (AgentRegisteredAt NULL): dla skilla to nowy mail,
             // dopóki nie ma pisma. Przejęcie jest atomowe - wygrywa jedno wywołanie.

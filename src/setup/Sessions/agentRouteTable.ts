@@ -345,6 +345,7 @@ export const AGENT_ROUTE_TABLE: readonly AgentRouteRow[] = [
     ['POST', '/letters/analyze', 'odczyt', 'Analizuje wgrany plik pisma i podpowiada dane, bez zapisu.'],
     ['POST', '/incomingMail', 'zapis', 'Rejestruje maila przychodzącego jako kopertę dla pisma.'],
     ['POST', '/correspondence/sync', 'zapis', 'Pobiera pocztę skrzynek projektów do PS (czyta serwer poczty, zapisuje kopię w PS).'],
+    ['POST', '/correspondence/status', 'odczyt', 'Pokazuje, kiedy ostatnio pobrano pocztę skrzynek projektów i błędy pobierania.'],
     ['POST', '/correspondenceMessages', 'odczyt', 'Wyszukuje wątki poczty projektów (Odebrane, Wysłane, Wymagające reakcji).'],
     ['GET', '/correspondenceMessages/:id', 'odczyt', 'Pokazuje wątek wiadomości poczty projektu z treścią i listą załączników.'],
     ['GET', '/correspondenceMessages/:id/attachments/:part', 'odczyt', 'Pobiera załącznik wiadomości z serwera poczty.'],

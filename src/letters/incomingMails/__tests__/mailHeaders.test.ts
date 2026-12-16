@@ -1,4 +1,5 @@
 import {
+    envelopeAddresses,
     attachmentsFromBodyStructure,
     attachmentsJson,
     collisionMessageId,
@@ -54,10 +55,14 @@ describe('klucze tozsamosci', () => {
         expect(syntheticMessageId(input)).not.toBe(syntheticMessageId({ ...input, uid: 8 }));
         expect(syntheticMessageId(input)).toMatch(/@ps\.no-message-id>$/);
     });
-    test('odcisk tresci nie zalezy od rozmiaru (kopia w INBOX i Sent rozni sie naglowkami)', () => {
-        const a = contentHash({ from: 'A@x', date: input.date, subject: ' Temat ' });
-        expect(contentHash({ from: 'a@x', date: input.date, subject: 'temat' })).toBe(a);
-        expect(contentHash({ from: 'a@x', date: input.date, subject: 'inny' })).not.toBe(a);
+    test('pkt 1: odcisk tresci - te same naglowki, rozmiary 800 i 1000 bajtow z inna trescia albo zalacznikiem daja rozne odciski', () => {
+        const date = new Date(input.date);
+        const mail = { messageId: '<a@x>', from: 'A@x', date, subject: ' Temat ', text: 'Tresc A', attachments: [{ filename: 'a.pdf', size: 600 }] };
+        const a = contentHash(mail);
+        expect(contentHash({ ...mail, from: 'a@x', subject: 'temat', text: 'Tresc A\r\n' })).toBe(a); // wielkosc liter, spacje, konce linii
+        expect(contentHash({ ...mail, text: 'Tresc B' })).not.toBe(a);
+        expect(contentHash({ ...mail, attachments: [{ filename: 'a.pdf', size: 800 }] })).not.toBe(a);
+        expect(contentHash({ ...mail, messageId: '<b@x>' })).not.toBe(a);
     });
     test('klucz kolizji zalezy od polozenia', () => {
         expect(collisionMessageId('<a>', 1, '5', 7)).not.toBe(collisionMessageId('<a>', 1, '5', 8));
@@ -106,4 +111,24 @@ describe('attachmentsFromBodyStructure', () => {
 
 test('htmlToSearchText usuwa skrypty i znaczniki, dekoduje encje', () => {
     expect(htmlToSearchText('<style>p{}</style><p>Cześć&nbsp;&amp; <b>świat</b></p><script>x()</script>')).toBe('Cześć & świat');
+});
+
+test('pkt 13: zalaczony mail (.eml) jest zalacznikiem - jego tresc nie staje sie trescia wiadomosci nadrzednej', () => {
+    const summary = attachmentsFromBodyStructure({
+        type: 'multipart/mixed',
+        childNodes: [
+            { part: '1', type: 'text/html', parameters: { charset: 'utf-8' }, size: 50 },
+            { part: '2', type: 'message/rfc822', size: 900, childNodes: [{ part: '2.1', type: 'text/plain', size: 40 }] },
+        ],
+    });
+    expect(summary.textPart).toBeUndefined();
+    expect(summary.htmlPart?.part).toBe('1');
+    expect(summary.attachments).toEqual([{ part: '2', filename: 'wiadomosc.eml', contentType: 'message/rfc822', size: 900, inline: false }]);
+});
+
+test('pkt 5: adresy z koperty IMAP, bez nazw wyswietlanych (nazwa "a@example.local" nie jest adresem)', () => {
+    expect(envelopeAddresses([{ name: 'a@example.local', address: 'B@example.local' } as any], undefined, [{ address: 'c@example.local' }, { address: 'b@example.local' }])).toEqual([
+        'b@example.local',
+        'c@example.local',
+    ]);
 });

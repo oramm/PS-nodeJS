@@ -28,8 +28,11 @@ export interface MailGateway {
     /** UID-y >= `from` w otwartym folderze, rosnąco. */
     searchUidsFrom(from: number): Promise<number[]>;
     searchAllUids(): Promise<number[]>;
+    /** Które z podanych UID-ów nadal są w otwartym folderze (UID SEARCH UID ...). */
+    searchExisting(uids: number[]): Promise<number[]>;
     fetchMeta(uids: number[]): Promise<RawMeta[]>;
-    downloadText(uid: number, part: string, maxBytes: number, charset?: string): Promise<{ text: string; truncated: boolean }>;
+    /** Część tekstowa już w UTF-8; `truncated` = treść dłuższa niż `maxBytes`. */
+    downloadText(uid: number, part: string, maxBytes: number): Promise<{ text: string; truncated: boolean }>;
     downloadStream(uid: number, part: string): Promise<DownloadedPart>;
     logout(): Promise<void>;
 }
@@ -82,6 +85,11 @@ export class ImapMailboxGateway implements MailGateway {
         return this.uids(await this.client.search({ all: true }, UID));
     }
 
+    async searchExisting(uids: number[]): Promise<number[]> {
+        if (!uids.length) return [];
+        return this.uids(await this.client.search({ uid: uids.join(',') }, UID));
+    }
+
     /** `false` z imapflow to błąd wyszukiwania, nie pusty folder: pusty wynik wolno uznać tylko za pustą tablicę. */
     private uids(found: number[] | false): number[] {
         if (found === false) throw new Error('Serwer poczty nie zwrócił wyniku wyszukiwania.');
@@ -107,12 +115,18 @@ export class ImapMailboxGateway implements MailGateway {
             .sort((a, b) => a.uid - b.uid);
     }
 
-    async downloadText(uid: number, part: string, maxBytes: number, charset?: string) {
-        const { content, meta } = await this.client.download(String(uid), part, { uid: true, maxBytes });
+    /**
+     * imapflow sam przekodowuje części tekstowe do UTF-8 i wtedy ustawia `meta.charset = 'utf-8'`, więc kodowanie
+     * z BODYSTRUCTURE nie może być użyte drugi raz. `meta.expectedSize` to rozmiar całej wiadomości, nie części:
+     * o ucięciu decyduje liczba bajtów (pobieramy o jeden bajt więcej niż limit).
+     */
+    async downloadText(uid: number, part: string, maxBytes: number) {
+        const { content, meta } = await this.client.download(String(uid), part, { uid: true, maxBytes: maxBytes + 1 });
         const chunks: Buffer[] = [];
         for await (const chunk of content) chunks.push(chunk as Buffer);
         const buffer = Buffer.concat(chunks);
-        return { text: decode(buffer, charset ?? meta.charset), truncated: (meta.expectedSize ?? 0) > maxBytes };
+        const truncated = buffer.length > maxBytes;
+        return { text: decode(truncated ? buffer.subarray(0, maxBytes) : buffer, meta.charset), truncated };
     }
 
     async downloadStream(uid: number, part: string): Promise<DownloadedPart> {

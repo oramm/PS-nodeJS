@@ -53,6 +53,13 @@ describe('MailboxController.readableMailboxIds', () => {
             expect(await MailboxController.readableMailboxIds(user(7, role))).toEqual([]);
         }
     });
+    test('pkt 15: pracownik wykonawcy i klient nie czytaja Korespondencji takze z recznym wyjatkiem (levels.mail)', async () => {
+        manual = ['proj-a', 'proj-b'];
+        for (const role of [SystemRoleName.CONTRACT_WORKER, SystemRoleName.CLIENT]) {
+            account.systemRoleName = role;
+            expect(await MailboxController.readableMailboxIds(user(9, role))).toEqual([]);
+        }
+    });
     test('wyjatek reczny (levels.mail) daje dostep bez przypisania', async () => {
         manual = ['proj-b'];
         expect(await MailboxController.readableMailboxIds(user(9, SystemRoleName.ENVI_COOPERATOR))).toEqual([2]);
@@ -85,7 +92,7 @@ describe('CorrespondenceController', () => {
             attachmentsJson: jest.fn().mockResolvedValue(attachments),
             attachmentTarget: jest.fn().mockResolvedValue(target),
             setCase: jest.fn(), linkLetter: jest.fn().mockResolvedValue(true), unlinkLetter: jest.fn().mockResolvedValue(true),
-            mailHasLocations: jest.fn().mockResolvedValue(true), mailReadable: jest.fn().mockResolvedValue(false),
+            mailProtected: jest.fn().mockResolvedValue(true), mailReadable: jest.fn().mockResolvedValue(false),
             letterIncomingMailId: jest.fn().mockResolvedValue(null),
         };
         gateway = {
@@ -157,7 +164,7 @@ describe('CorrespondenceController', () => {
         await expect(controller.assertMailLinkAllowed(u, 3)).resolves.toBeUndefined();
         repo.mailReadable.mockResolvedValue(false);
         await expect(controller.assertMailLinkAllowed(u, 3, 3)).resolves.toBeUndefined(); // bez zmiany powiazania
-        repo.mailHasLocations.mockResolvedValue(false); // stara koperta skilla
+        repo.mailProtected.mockResolvedValue(false); // stara koperta skilla
         await expect(controller.assertMailLinkAllowed(u, 3)).resolves.toBeUndefined();
         expect(await controller.canReadMail(u, 3)).toBe(true);
     });
@@ -165,7 +172,11 @@ describe('CorrespondenceController', () => {
     test('walidator listy: zamkniety zbior folderow, typy i dlugosc frazy', () => {
         expect(CorrespondenceValidator.listRequest({ orConditions: [{ folder: 'SENT', mailboxId: '4', dateFrom: '2026-12-01T10:00:00Z', searchText: ' ab ' }] }))
             .toEqual([{ folder: 'SENT', mailboxId: 4, dateFrom: '2026-12-01', searchText: 'ab' }]);
-        for (const bad of [{ folder: 'DRAFTS' }, { folder: 'INBOX', mailboxId: 'x' }, { folder: 'INBOX', dateTo: 'wczoraj' }, { folder: 'INBOX', searchText: 'x'.repeat(201) }, { folder: 'INBOX', toReview: 'tak' }])
+        for (const bad of [
+            { folder: 'DRAFTS' }, { folder: 'INBOX', mailboxId: 'x' }, { folder: 'INBOX', dateTo: 'wczoraj' }, { folder: 'INBOX', searchText: 'x'.repeat(201) }, { folder: 'INBOX', toReview: 'tak' },
+            // pkt 20: data kalendarzowa, nie prefiks
+            { folder: 'INBOX', dateFrom: '2026-02-31abc' }, { folder: 'INBOX', dateFrom: '2026-02-31' }, { folder: 'INBOX', dateTo: '2026-13-01' }, { folder: 'INBOX', dateTo: '2026-12-01 ; DROP' },
+        ])
             expect(() => CorrespondenceValidator.listRequest({ orConditions: [bad] })).toThrow();
         expect(() => CorrespondenceValidator.listRequest({})).toThrow();
     });
@@ -177,9 +188,10 @@ describe('CorrespondenceController', () => {
             markLetterSent: jest.fn(),
         });
         await expect(controller.confirmSent(u, undefined, 3, { letterId: 8 })).rejects.toMatchObject({ status: 409 });
+        expect(repo.visibleOutLocation).toHaveBeenCalledWith(undefined, 3, [1], 50); // położenie w skrzynce projektu PISMA
         repo.visibleOutLocation.mockResolvedValue({ mailboxId: 1, projectDbId: 50 });
         Object.assign(repo, {
-            mailForMatch: jest.fn().mockResolvedValue({ id: 3, date: new Date('2026-12-10T10:00:00Z'), subject: 'Pismo 7093', to: 'klient@gmina.pl', cc: null, attachments: null }),
+            mailForMatch: jest.fn().mockResolvedValue({ id: 3, date: new Date('2026-12-10T10:00:00Z'), subject: 'Pismo 7093', recipientAddresses: 'klient@gmina.pl', attachments: null }),
             sentCandidates: jest.fn().mockResolvedValue([{ id: 8, number: '7093', creationDay: '2026-12-05', status: 'Zatwierdzony', incomingMailId: null, entityEmails: ['inny@gmina.pl'] }]),
         });
         await expect(controller.confirmSent(u, undefined, 3, { letterId: 8 })).rejects.toMatchObject({ status: 409 });
@@ -191,5 +203,115 @@ describe('CorrespondenceController', () => {
         repo.lockLetter.mockResolvedValue({ Id: 8, IsOur: 1, Status: 'Wysłany', IncomingMailId: 3, ProjectId: 50, CreationDay: '2026-12-05' });
         expect(await controller.confirmSent(u, undefined, 3, { letterId: 8 })).toMatchObject({ alreadyConfirmed: true });
         expect(repo.markLetterSent).toHaveBeenCalledTimes(1);
+        // pkt 5/7: "już potwierdzone" też wymaga widocznego położenia w Wysłanych skrzynki projektu pisma
+        repo.visibleOutLocation.mockResolvedValue(undefined);
+        await expect(controller.confirmSent(u, undefined, 3, { letterId: 8 })).rejects.toMatchObject({ status: 409 });
+    });
+
+    test('pkt 5: adres w nazwie wyswietlanej ("a@example.local" <b@example.local>) nie daje dopasowania HIGH', async () => {
+        Object.assign(repo, {
+            lockLetter: jest.fn().mockResolvedValue({ Id: 8, IsOur: 1, Status: 'Zatwierdzony', IncomingMailId: null, ProjectId: 50, CreationDay: '2026-12-05' }),
+            visibleOutLocation: jest.fn().mockResolvedValue({ mailboxId: 1, projectDbId: 50 }),
+            // kolumna To ma tekst z nazwą; RecipientAddresses - same adresy z koperty IMAP
+            mailForMatch: jest.fn().mockResolvedValue({ id: 3, date: new Date('2026-12-10T10:00:00Z'), subject: 'Pismo 7093', recipientAddresses: 'b@example.local', attachments: null }),
+            sentCandidates: jest.fn().mockResolvedValue([{ id: 8, number: '7093', creationDay: '2026-12-05', status: 'Zatwierdzony', incomingMailId: null, entityEmails: ['a@example.local'] }]),
+            markLetterSent: jest.fn(),
+        });
+        await expect(controller.confirmSent(u, undefined, 3, { letterId: 8 })).rejects.toMatchObject({ status: 409 });
+        expect(repo.markLetterSent).not.toHaveBeenCalled();
+    });
+
+    test('pkt 4: propozycja pisma (_sentMatch) liczona tylko z pism w zakresie projektow wolajacego', async () => {
+        const scope = { projectOurIds: [] as string[] } as any;
+        Object.assign(repo, {
+            listThreads: jest.fn().mockResolvedValue([{ id: 3, subject: 'Pismo 7093', from: 'p@envi', to: 'k@g.pl', cc: null, recipientAddresses: 'k@g.pl', date: new Date('2026-12-10T10:00:00Z'), caseId: null, attachments: null }]),
+            locations: jest.fn().mockResolvedValue([{ incomingMailId: 3, mailboxId: 1, folder: 'Sent', direction: 'OUT', deletedAt: null }]),
+            mailboxes: jest.fn().mockResolvedValue([{ mailboxId: 1, address: 'p@envi', projectId: 50, projectOurId: 'A', contractId: null, projectDbId: 50 }]),
+            syncStates: jest.fn().mockResolvedValue([]), letters: jest.fn().mockResolvedValue([]), caseIdsOfLetters: jest.fn().mockResolvedValue([]), cases: jest.fn().mockResolvedValue([]),
+            sentCandidates: jest.fn().mockResolvedValue([]),
+        });
+        const [dto] = await controller.list(u, scope, { orConditions: [{ folder: 'SENT' }] });
+        expect(repo.sentCandidates).toHaveBeenCalledWith(50, '2026-12-10', scope);
+        expect(repo.listThreads).toHaveBeenCalledWith([{ folder: 'SENT' }], [1], scope, 200);
+        expect(dto._sentMatch).toMatchObject({ level: 'NONE' });
+        expect(dto._sentMatch?.letterId).toBeUndefined();
+    });
+
+    test('pkt 19: sprawa wynikajaca z pisma jest oznaczona fromLetter (ekran nie proponuje jej odpiecia w mailu)', async () => {
+        Object.assign(repo, {
+            listThreads: jest.fn().mockResolvedValue([
+                { id: 3, subject: 'a', from: '', to: '', cc: null, recipientAddresses: null, date: new Date(), caseId: null, attachments: null },
+                { id: 4, subject: 'b', from: '', to: '', cc: null, recipientAddresses: null, date: new Date(), caseId: 21, attachments: null },
+            ]),
+            locations: jest.fn().mockResolvedValue([]), mailboxes: jest.fn().mockResolvedValue([]), syncStates: jest.fn().mockResolvedValue([]),
+            letters: jest.fn().mockResolvedValue([{ id: 9, number: '1', incomingMailId: 3 }]),
+            caseIdsOfLetters: jest.fn().mockResolvedValue([{ letterId: 9, caseId: 20 }]),
+            cases: jest.fn().mockResolvedValue([20, 21].map((id) => ({ id, name: `S${id}`, typeName: 'T', folderNumber: '01', isUnique: 1 }))),
+        });
+        const dtos = await controller.list(u, undefined, { orConditions: [{ folder: 'INBOX' }] });
+        expect(dtos.map((d) => d._case && [d._case.id, d._case.fromLetter])).toEqual([[20, true], [21, false]]);
+    });
+
+    test('pkt 6: podglad (preview) pliku udajacego PDF konczy sie 415 i wylogowaniem, bez strumienia', async () => {
+        gateway.downloadStream.mockResolvedValue({ content: Readable.from([Buffer.from('<html><script>')]), contentType: 'application/pdf', expectedSize: 14 });
+        await expect(controller.openAttachment(u, 3, '2', true)).rejects.toMatchObject({ status: 415 });
+        expect(gateway.logout).toHaveBeenCalledTimes(1);
+    });
+
+    test('pkt 17: stan synchronizacji z listy skrzynek w zawezeniu, takze bez wiadomosci i z bledem logowania', async () => {
+        Object.assign(repo, {
+            syncableInScope: jest.fn().mockResolvedValue([{ mailboxId: 1, address: 'a@envi.com.pl' }, { mailboxId: 4, address: 'nys@envi.com.pl' }]),
+            syncStates: jest.fn().mockResolvedValue([{ mailboxId: 4, lastRunAt: new Date('2026-12-15T10:00:00Z'), lastError: 'Logowanie odrzucone' }]),
+        });
+        expect(await controller.status(u, { contractId: 7 })).toEqual({
+            mailboxes: [
+                { id: 1, address: 'a@envi.com.pl', lastRunAt: null, error: null },
+                { id: 4, address: 'nys@envi.com.pl', lastRunAt: '2026-12-15T10:00:00.000Z', error: 'Logowanie odrzucone' },
+            ],
+        });
+        expect(repo.syncableInScope).toHaveBeenCalledWith([1], { contractId: 7 });
+    });
+});
+
+describe('CorrespondenceRepository - SQL', () => {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const ToolsDb = require('../../../tools/ToolsDb').default;
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const CorrespondenceRepository = require('../CorrespondenceRepository').default;
+    const repo = new CorrespondenceRepository();
+    const lastSql = () => {
+        const calls = (ToolsDb.getQueryCallbackAsync as jest.Mock).mock.calls;
+        const call = calls[calls.length - 1];
+        // to samo, co zrobi mysql2: format z przekazanymi parametrami (pusta lista nie rusza `?`)
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        return require('mysql2').format(call[0], call[2] ?? []) as string;
+    };
+    beforeEach(() => (ToolsDb.getQueryCallbackAsync as jest.Mock).mockReset().mockResolvedValue([]));
+
+    test('pkt 8: fraza ze znakiem zapytania formatowana raz - LIKE zawiera "Termin?", LIMIT ma wartosc', async () => {
+        await repo.listThreads([{ folder: 'INBOX', searchText: 'Termin?' }], [1, 2], undefined, 200);
+        const sql = lastSql();
+        expect(sql).toContain("LIKE '%Termin?%'");
+        expect(sql).not.toMatch(/Termin200/);
+        expect(sql).toMatch(/LIMIT 200$/);
+    });
+
+    test('pkt 4: wyszukiwanie po numerach pism i nazwach spraw ograniczone zakresem projektow', async () => {
+        await repo.listThreads([{ folder: 'INBOX', searchText: '7093' }], [1], { projectOurIds: ['ABC'] }, 200);
+        const sql = lastSql();
+        expect(sql).toMatch(/sl\.Number LIKE '%7093%' AND EXISTS \(SELECT 1 FROM Letters_Cases lc [\s\S]*sl\.Id AND c\.ProjectOurId IN \('ABC'\)\)/);
+        expect(sql).toMatch(/sc\.MilestoneId AND sk\.ProjectOurId IN \('ABC'\)/);
+        await repo.listThreads([{ folder: 'INBOX', searchText: '7093' }], [1], { projectOurIds: [] }, 200);
+        expect(lastSql()).toMatch(/sl\.Number LIKE '%7093%' AND 0\)/);
+    });
+
+    test('pkt 4: kandydaci propozycji pisma tylko z zakresu (pusty zakres = zadnych)', async () => {
+        await repo.sentCandidates(50, '2026-12-10', { projectOurIds: [] });
+        expect(lastSql()).toMatch(/l\.ProjectId = 50 AND [\s\S]*AND 0 GROUP BY/);
+    });
+
+    test('pkt 4: korespondencja chroniona takze bez polozen, gdy zalozyla ja synchronizacja', async () => {
+        await repo.mailProtected(5);
+        expect(lastSql()).toMatch(/im\.SyncStatus IS NOT NULL OR EXISTS \(SELECT 1 FROM MailboxMessages/);
     });
 });
