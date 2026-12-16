@@ -1,3 +1,8 @@
+## 2026-12-16 – EAG_FIN-7, pilot właściciela przed go-live
+
+- Tylko agent PS osoby 125, aktywny klucz SB i konto FIDman. GET /fidmanPilot/:contractId zwraca id, numer i nazwę wyłącznie Test 0 (186) i Test 1 (188). FIDman weryfikuje rolę, stronę i dokładną tożsamość umowy. Bez zapisów, dokumentów, zmian schematu, instalatora i konfiguracji.
+- Najpierw wydanie FIDmana, potem PS. Kontrola wersji, ps_routes, synchronizacja SB i próba właściciela. Nie sprawdzać na umowach z legacy. Wycofanie w odwrotnej kolejności przez cofnięcie zmian w kodzie i synchronizację mapy. Usunąć wyjątek przed go-live.
+
 ## 2026-12-16 – Second Brain 0.32.11
 
 - Agent w silniku scala niezależne dopiski Markdown w cyklu automatycznym. Istniejąca pauza wymaga czystego katalogu i zgodnych wersji. Sprzeczne wartości, zmiana obu stron tego samego pola, usunięcia i zmiana odcisku wymagają kontroli. PS zgłasza właścicielowi konflikt, bez ujawniania treści.

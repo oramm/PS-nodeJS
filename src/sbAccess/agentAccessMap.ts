@@ -109,7 +109,7 @@ export function agentAccessMap(input: AgentAccessInput): AgentAccessMap {
         ?? (input.hasAgentKey ? null : 'komputer nie zarejestrował jeszcze klucza agenta w PS (uruchom ponownie instalator Second Brain)');
     const psWorks = !psBlocker;
 
-    const routes = agentRoutesFor(psDb === 'rw' ? 'rw' : 'ro').map((r) => ({ ...r, allowed: psWorks && r.allowed }));
+    const routes = agentRoutesFor(psDb === 'rw' ? 'rw' : 'ro', input.fidmanEnabled && psWorks ? input.personId : undefined).map((r) => ({ ...r, allowed: psWorks && r.allowed }));
     const counts = { odczyt: 0, zapis: 0, zamkniete: 0 } as Record<AgentRouteAccess, number>;
     for (const r of routes) counts[r.access]++;
     const allowed = routes.filter((r) => r.allowed).length;
@@ -152,7 +152,11 @@ export function agentAccessMap(input: AgentAccessInput): AgentAccessMap {
                 : sbBlocker || !input.hasAgentKey
                     ? entry('fin', 'FIN', 'nie ma', `Masz konto FIN, ale klucz agenta nie działa: ${sbBlocker ?? 'komputer nie zarejestrował jeszcze klucza agenta (uruchom ponownie instalator Second Brain)'}. ${ask(sbAsk)}`, sbAsk)
                     : entry('fin', 'FIN', 'ma', 'Agent pracuje w FIN tym samym kluczem co w PS (znacznik „Użytkownik FIN”).'),
-            entry('fidman', 'FIDman', 'agent tego nie robi',
+            input.personId === 125 && input.fidmanEnabled && psWorks
+                ? entry('fidman', 'FIDman — pilot odczytu przez PS', 'ma',
+                    'Przez ps_routes i ps_read wolno sprawdzić tylko nazwę i numer umowy Test 0 (186) lub Test 1 (188). FIDman sprawdza uprawnienia przy odczycie. Bez dostępu do plików, zapisów ani czynności w aplikacji.',
+                    [], {hasAccount:true, pilotReadOnly:true})
+                : entry('fidman', 'FIDman', 'agent tego nie robi',
                 'Agent nie ma narzędzia do FIDmana i nie zrobi tam nic za Ciebie; pracujesz w aplikacji FIDman. '
                 + (input.fidmanEnabled ? 'Masz konto FIDmana nadane z PS.' : `Nie masz konta FIDmana nadanego z PS (znacznik „Użytkownik FIDmana”, Personel i uprawnienia). ${ask(accountAsk, 'Personel i uprawnienia')}`),
                 input.fidmanEnabled ? [] : accountAsk, { hasAccount: input.fidmanEnabled }),

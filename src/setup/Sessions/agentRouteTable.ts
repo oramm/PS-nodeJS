@@ -33,8 +33,8 @@ function isAllowedAccess(access: AgentRouteAccess, level: PersonAgentPsDb): bool
 }
 
 /** Tabela dla agenta osoby z danym poziomem: AGD-2 liczy z niej ekran, envi-ps czyta ją przez GET /agentRoutes. */
-export function agentRoutesFor(level: PersonAgentPsDb) {
-    return AGENT_ROUTE_TABLE.map(([method, path, access, reason]) => ({
+export function agentRoutesFor(level: PersonAgentPsDb, personId?: number) {
+    return AGENT_ROUTE_TABLE.filter(([, path]) => !path.startsWith('/fidmanPilot/') || personId === 125).map(([method, path, access, reason]) => ({
         method,
         path,
         access,
@@ -84,6 +84,7 @@ export const AGENT_ROUTE_TABLE: readonly AgentRouteRow[] = [
     ['POST', '/login', 'zamkniete', 'Logowanie do systemu.'],
     ['POST', '/logout', 'zamkniete', 'Wylogowanie i zniszczenie sesji.'],
     ['GET', '/session', 'odczyt', 'Mówi agentowi, kim jest (osoba z jego sesji).'],
+    ['GET', '/fidmanPilot/:contractId', 'odczyt', 'Próba dla właściciela. Tylko nazwa i numer umowy dwóch kontraktów testowych.'],
     ['GET', '/agentRoutes', 'odczyt', 'Podaje agentowi tabelę tras PS z tym, co wolno właśnie jemu.'],
     ['GET', '/sessionTaskStatus/:taskId', 'odczyt', 'Podaje wynik długiej operacji (np. założenia oferty).'],
     ['POST', '/get-token', 'zamkniete', 'Zwraca token dostępu Google.'],

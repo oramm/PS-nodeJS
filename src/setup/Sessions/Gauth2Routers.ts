@@ -37,12 +37,19 @@ app.get('/session', (req: Request, res: Response) => {
 });
 
 /** AGD-1: agent osoby dostaje tabelę tras z tym, co wolno właśnie jemu, zamiast zgadywać adresy. */
-app.get('/agentRoutes', (req: Request, res: Response) => {
+import PersonRepository from '../../persons/PersonRepository';
+
+app.get('/agentRoutes', async (req: Request, res: Response, next) => {
     const userData = req.session?.userData;
     if (!userData?.isPersonAgent)
         return res.status(403).send({ errorMessage: 'Lista tras jest dla agenta pracownika.' });
     const psDb = userData.personAgentPsDb === 'rw' ? 'rw' : 'ro';
-    res.send({ psDb, administrator: AGENT_ADMINISTRATOR, routes: agentRoutesFor(psDb) });
+    try {
+        const owner = userData.enviId === 125 && (await new PersonRepository().getPersonAccountV2(125))?.fidmanEnabled;
+        res.send({ psDb, administrator: AGENT_ADMINISTRATOR, routes: agentRoutesFor(psDb, owner ? 125 : undefined) });
+    } catch (error) {
+        next(error);
+    }
 });
 
 app.get('/sessionTaskStatus/:taskId', (req: Request, res: Response) => {

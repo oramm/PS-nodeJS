@@ -1,5 +1,8 @@
 import { NextFunction, Request, Response } from 'express';
 import { app } from '../index';
+import Setup from '../setup/Setup';
+import PersonRepository from '../persons/PersonRepository';
+import { fidmanPilot } from './fidmanPilot';
 import SbAccessController from './SbAccessController';
 import SbAccessValidator from './SbAccessValidator';
 import { SbAccessError } from './sbAccessPolicy';
@@ -146,6 +149,12 @@ app.post('/sbAccess/me/health', async (req, res, next) => {
         handleError(error, res, next);
     }
 });
+
+app.get('/fidmanPilot/:contractId', fidmanPilot({
+    enabled: async id => !!(await new PersonRepository().getPersonAccountV2(id))?.fidmanEnabled,
+    target: () => Setup.FidmanSync,
+    send: (...args) => fetch(...args),
+}));
 
 /**
  * Mapa dostępów agenta osoby (AGD-2): co agent ma, czego nie ma i kogo poprosić. Działa też bez
