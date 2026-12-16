@@ -1,14 +1,29 @@
-import { connectMailbox } from '../incomingMails/ImapMailboxGateway';
+import { connectMailbox, MailGateway } from '../incomingMails/ImapMailboxGateway';
 import { attachmentsFromBodyStructure, decodeTextPart, decodeTransfer, envelopeAddresses, formatAddresses, htmlToSearchText, normalizeMessageId } from '../incomingMails/mailHeaders';
 import { Box, Draft, Location, MailPin, suggestCc } from './dispatchDraft';
 import { addresses, DispatchError, quote, references } from './dispatchRules';
 
 const incomplete = () => new DispatchError('Nie można pobrać kompletnej wiadomości źródłowej. Odśwież korespondencję.', 409);
 
-async function source(box: Box, loc: Location, body: boolean) {
-    const gateway = await connectMailbox(box).catch(() => { throw incomplete(); });
+function sourceError(box: Box, loc: Location, connection: boolean) {
+    console.error('[MailDispatch.source]', box.code, loc.folder, loc.uid, connection ? 'IMAP_CONNECTION' : 'INCOMPLETE');
+    return connection ? new DispatchError(`Nie udało się połączyć ze skrzynką ${box.address}. Spróbuj za chwilę.`, 503) : incomplete();
+}
+
+async function readSource<T>(box: Box, loc: Location, read: (gateway: MailGateway) => Promise<T>) {
+    let gateway: MailGateway | undefined;
     try {
+        gateway = await connectMailbox(box);
         if ((await gateway.openReadOnly(loc.folder)).uidValidity !== loc.uidValidity) throw incomplete();
+        return await read(gateway);
+    } catch (error) {
+        const code = (error as { code?: string })?.code ?? '';
+        throw sourceError(box, loc, !gateway || ['ECONNRESET', 'ETIMEDOUT', 'EPIPE', 'NoConnection', 'ConnectionClosed', 'AUTHENTICATIONFAILED'].includes(code));
+    } finally { await gateway?.logout(); }
+}
+
+async function source(box: Box, loc: Location, body: boolean) {
+    return readSource(box, loc, async gateway => {
         const [meta] = await gateway.fetchMeta([loc.uid]);
         if (meta?.uid !== loc.uid || !meta.envelope || !meta.bodyStructure) throw incomplete();
         const summary = attachmentsFromBodyStructure(meta.bodyStructure);
@@ -22,8 +37,7 @@ async function source(box: Box, loc: Location, body: boolean) {
             }
         }
         return { pins, text, envelope: meta.envelope, header: meta.referencesHeader };
-    } catch { throw incomplete(); }
-    finally { await gateway.logout(); }
+    });
 }
 
 export const sourcePins = async (box: Box, loc: Location) => (await source(box, loc, false)).pins;
@@ -31,10 +45,10 @@ export async function fromSource(box: Box, loc: Location, kind: Draft['kind'], w
     const { pins, text, envelope: env, header } = await source(box, loc, true);
     const forward = kind === 'FORWARD';
     const id = normalizeMessageId(env.messageId);
-    if (!forward && (!id || !/^<[^<>\s]+>$/.test(id))) throw incomplete();
+    if (!forward && (!id || !/^<[^<>\s]+>$/.test(id))) throw sourceError(box, loc, false);
     const to = forward ? [] : addresses((env.replyTo?.length ? env.replyTo : env.from ?? [])
         .map(a => ({ name: a.name ?? '', address: a.address ?? '' })));
-    if (!forward && !to.length) throw incomplete();
+    if (!forward && !to.length) throw sourceError(box, loc, false);
     const copied = envelopeAddresses(env.to, env.cc).filter(a => a !== box.address.toLowerCase());
     const cc = kind === 'REPLY_ALL' ? suggestCc(copied.map(address => ({ name: '', address })), to, warnings) : [];
     const subject = ((forward ? 'Fwd: ' : 'Re: ') + (env.subject ?? '')).replace(/[\r\n]/g, ' ').slice(0, 500);
@@ -47,15 +61,12 @@ export async function fromSource(box: Box, loc: Location, kind: Draft['kind'], w
 }
 
 export async function mailBytes(box: Box, pin: MailPin) {
-    const gateway = await connectMailbox(box).catch(() => { throw incomplete(); });
-    try {
-        if ((await gateway.openReadOnly(pin.folder)).uidValidity !== pin.uidValidity) throw incomplete();
+    return readSource(box, pin, async gateway => {
         const [meta] = await gateway.fetchMeta([pin.uid]);
         if (meta?.uid !== pin.uid || !meta.bodyStructure) throw incomplete();
         const part = attachmentsFromBodyStructure(meta.bodyStructure).attachments.find(p => p.part === pin.part);
         if (!part || part.size !== pin.size || part.filename !== pin.filename || part.encoding !== pin.encoding || part.contentType !== pin.contentType) throw incomplete();
         const raw = await gateway.downloadRaw(pin.uid, pin.part, pin.size || 1);
         return decodeTransfer(raw, part, pin.size).bytes;
-    } catch { throw incomplete(); }
-    finally { await gateway.logout(); }
+    });
 }

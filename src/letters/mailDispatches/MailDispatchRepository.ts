@@ -66,9 +66,9 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
     }
     async candidates(box: Box, related: string | null, source: number | null) {
         return (await ToolsDb.getQueryCallbackAsync(
-            `SELECT l.Id id,l.Number number FROM Letters l WHERE l.IsOur=0 AND l.ProjectId=?
+            `SELECT l.Id id,l.Number number,l.Description description FROM Letters l WHERE l.IsOur=0 AND l.ProjectId=?
              AND (l.Number=? OR l.IncomingMailId=?) AND (? IS NULL OR ? IN (${contracts}))`,
-            undefined, [box.projectId, related, source, box.contractId, box.contractId])) as { id: number; number: string }[];
+            undefined, [box.projectId, related, source, box.contractId, box.contractId])) as Pick<Letter, 'id' | 'number' | 'description'>[];
     }
     async locations(source: number, mailbox: number) {
         return (await ToolsDb.getQueryCallbackAsync(

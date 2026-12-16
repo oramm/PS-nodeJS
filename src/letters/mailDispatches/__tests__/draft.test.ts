@@ -43,6 +43,24 @@ test('Reply-To, DW z koperty, niepełna wiadomość blokuje przekazanie', async 
     await expect(fromSource({} as any, loc, 'FORWARD', [])).rejects.toMatchObject({ status: 409 });
 });
 
+test('błąd logowania i niepełne źródło mają różne odpowiedzi i bezpieczny log', async () => {
+    const log = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const box = { code: 'TEST', address: 'test@example.org' } as any;
+    const loc = { folder: 'INBOX', uid: 42, uidValidity: '1' } as any;
+    const failure = new Error('tajna treść, do: ktos@example.org');
+    try {
+        (connectMailbox as jest.Mock).mockRejectedValueOnce(failure).mockRejectedValueOnce(failure)
+            .mockResolvedValueOnce({ openReadOnly: async () => ({ uidValidity: '1' }), fetchMeta: async () => [], logout: jest.fn() });
+        await expect(fromSource(box, loc, 'REPLY', [])).rejects.toMatchObject({
+            status: 503, message: 'Nie udało się połączyć ze skrzynką test@example.org. Spróbuj za chwilę.',
+        });
+        await expect(mailBytes(box, loc)).rejects.toMatchObject({ status: 503 });
+        await expect(fromSource(box, loc, 'REPLY', [])).rejects.toMatchObject({ status: 409 });
+        expect(log.mock.calls).toEqual(['IMAP_CONNECTION', 'IMAP_CONNECTION', 'INCOMPLETE'].map(kind =>
+            ['[MailDispatch.source]', 'TEST', 'INBOX', 42, kind]));
+    } finally { log.mockRestore(); }
+});
+
 test('przekazanie zachowuje bajty załącznika i odmawia niepełnego transferu', async () => {
     const bytes = Buffer.from([255, 0, 128, 13, 10]);
     const raw = Buffer.from(bytes.toString('base64'));

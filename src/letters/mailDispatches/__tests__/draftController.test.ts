@@ -18,7 +18,7 @@ test('utworzenie jest idempotentne, wieloznaczna odpowiedź wymaga świadomego w
     let saved: any;
     const repo = {
         boxes: async () => [box],
-        letter: async (id: number) => id === 4 ? { id, isOur: 1, number: '42', related: 'x' } : undefined,
+        letter: async (id: number) => id === 4 ? { id, isOur: 1, number: '42', description: 'Opis', related: 'x' } : undefined,
         find: async () => saved ? [{ ...saved }] : [],
         person: async () => 'Jan',
         recipients: async () => [{ role: 'MAIN', email: 'a@test.pl' }, { role: 'CC', email: 'p@envi.com.pl' }],
@@ -31,6 +31,7 @@ test('utworzenie jest idempotentne, wieloznaczna odpowiedź wymaga świadomego w
     };
     const controller = new Controller(repo as any);
     const draft = await controller.createDraft(actor, { letterId: 4 });
+    expect(draft.letter).toEqual({ number: '42', description: 'Opis' });
     expect(draft).toMatchObject({ fromAddress: box.address, cc: [], repliesToLetterId: null, needsReplyChoice: true });
     expect((await controller.createDraft(actor, { letterId: 4 })).id).toBe(1);
     expect(repo.insertDraft).toHaveBeenCalledTimes(1);

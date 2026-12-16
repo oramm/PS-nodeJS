@@ -12,7 +12,8 @@ import MailDispatchRepository from './MailDispatchRepository';
 import Validator from './MailDispatchValidator';
 
 export type Actor = { user: UserData; scope?: ProjectScope };
-export type Context = { box: Box; letter?: Letter; locations: Location[] };
+export type Context = { box: Box; letter?: Letter; incoming?: Letter; locations: Location[] };
+const letterSummary = (letter?: Letter) => letter ? { number: letter.number, description: letter.description } : null;
 const sameLocation = (a: Location, b: Location) => a.sourceMailId === b.sourceMailId && a.mailboxId === b.mailboxId &&
     a.folder === b.folder && a.uidValidity === b.uidValidity && a.uid === b.uid;
 
@@ -40,9 +41,10 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
             letter = await this.repository.letter(d.letterId, box);
             if (!letter?.isOur) throw unavailable();
         }
+        let incoming: Letter | undefined;
         if (d.repliesToLetterId) {
             await this.scoped(d.repliesToLetterId, actor);
-            const incoming = await this.repository.letter(d.repliesToLetterId, box);
+            incoming = await this.repository.letter(d.repliesToLetterId, box);
             if (!letter || !incoming || incoming.isOur) throw unavailable();
         }
         const locations = d.sourceMailId ? await this.repository.locations(d.sourceMailId, box.id) : [];
@@ -56,7 +58,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
                 if (file.trashed || !file.parents?.includes(letter.folder)) throw unavailable();
             }
         }
-        return { box, letter, locations };
+        return { box, letter, incoming, locations };
     }
 
     protected async load(actor: Actor, id: unknown) {
@@ -84,7 +86,10 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
 
     async get(actor: Actor, id: unknown) {
         const { d, ctx } = await this.load(actor, id);
-        return view(d, d.state === 'DRAFT' ? await this.warning(d, ctx) : null);
+        return {
+            ...view(d, d.state === 'DRAFT' ? await this.warning(d, ctx) : null),
+            letter: letterSummary(ctx.letter), repliesToLetter: letterSummary(ctx.incoming),
+        };
     }
 
     async list(actor: Actor, b: any) {
