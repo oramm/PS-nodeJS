@@ -454,6 +454,9 @@ export default class Setup {
         CANCELED: 'CANCELED',
     } as const;
 
+    static OurLetterStatus = { APPROVED: 'Zatwierdzony', SENT: 'Wysłany' } as const;
+    static IncomingLetterStatus = { REPLIED: 'Odpowiedź wysłana' } as const;
+
     static LetterStatus = {
         CREATED: 'CREATED',
         TO_CORRECT: 'TO_CORRECT',

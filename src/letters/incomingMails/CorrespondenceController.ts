@@ -379,7 +379,7 @@ export default class CorrespondenceController {
             const match = this.matchOne(mail, location.recipientAddresses, candidates);
             if (match.letterId !== letterId || !['HIGH', 'LOW'].includes(match.level))
                 throw new CorrespondenceError(`Dopasowanie pisma do maila nie jest już jednoznaczne (${match.reasons.join(' ')}). Odśwież widok.`, 409);
-            await repo.markLetterSent(conn, letterId, id, day, user!.enviId);
+            await repo.markSent(conn, letterId, id, day, user!.enviId);
             return { id, letterId, status: 'Wysłany', registrationDate: day, alreadyConfirmed: false };
         });
     }

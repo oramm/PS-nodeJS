@@ -1,3 +1,4 @@
+import LetterDispatchRepository from '../LetterDispatchRepository';
 import mysql from 'mysql2/promise';
 import ToolsDb from '../../tools/ToolsDb';
 import { ProjectScope } from '../../types/sessionTypes';
@@ -89,7 +90,7 @@ const MESSAGE_COLUMNS = `im.Id AS id, im.MessageId AS messageId, im.Subject AS s
     im.Date AS date, im.InReplyTo AS inReplyTo, im.CaseId AS caseId, im.Attachments AS attachments`;
 
 /** SQL odczytu korespondencji i przypisań. Bez logiki biznesowej: reguły widoczności składa Controller z `readableIds` i zakresu. */
-export default class CorrespondenceRepository {
+export default class CorrespondenceRepository extends LetterDispatchRepository {
     /** Pisma widoczne dla zakresu projektów (rola zakresowa) jako fragment SQL; bez zakresu - wszystkie. */
     private letterScope(scope: ProjectScope | undefined, alias = 'l'): string {
         if (!scope) return '1';
@@ -376,23 +377,6 @@ export default class CorrespondenceRepository {
     }
 
     // ---- confirmSent: wywoływane w jednej transakcji z Controllera
-
-    async lockLetter(conn: mysql.PoolConnection, letterId: number) {
-        const rows = (await ToolsDb.getQueryCallbackAsync(
-            `SELECT Id, IsOur, Status, IncomingMailId, ProjectId, DATE_FORMAT(CreationDate, '%Y-%m-%d') AS CreationDay FROM Letters WHERE Id = ? FOR UPDATE`,
-            conn,
-            [letterId],
-        )) as any[];
-        return rows[0] as { Id: number; IsOur: number; Status: string; IncomingMailId: number | null; ProjectId: number | null; CreationDay: string } | undefined;
-    }
-
-    async markLetterSent(conn: mysql.PoolConnection, letterId: number, mailId: number, registrationDay: string, editorId: number): Promise<void> {
-        await ToolsDb.getQueryCallbackAsync(
-            `UPDATE Letters SET Status = 'Wysłany', RegistrationDate = ?, IncomingMailId = ?, EditorId = ? WHERE Id = ?`,
-            conn,
-            [registrationDay, mailId, editorId, letterId],
-        );
-    }
 
     /** Wszystkie kopie w Wysłanych czytelnych skrzynek (przed zawężeniem do projektu pisma); wybór jednej - `pickOutLocation`. */
     async visibleOutLocations(conn: mysql.PoolConnection, mailId: number, readableIds: number[]): Promise<(MailboxRow & LocationRow)[]> {

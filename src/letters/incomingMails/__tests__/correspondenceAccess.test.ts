@@ -203,7 +203,7 @@ describe('CorrespondenceController', () => {
         Object.assign(repo, {
             lockLetter: jest.fn().mockResolvedValue({ Id: 8, IsOur: 1, Status: 'Zatwierdzony', IncomingMailId: null, ProjectId: 50, CreationDay: '2026-12-05' }),
             visibleOutLocations: jest.fn().mockResolvedValue([]),
-            markLetterSent: jest.fn(),
+            markSent: jest.fn(),
         });
         await expect(controller.confirmSent(u, undefined, 3, { letterId: 8, locationId: 10 })).rejects.toMatchObject({ status: 409 });
         expect(repo.visibleOutLocations).toHaveBeenCalledWith(undefined, 3, [1]); // wszystkie czytelne kopie OUT, projekt pisma sprawdzany po wyborze
@@ -213,14 +213,14 @@ describe('CorrespondenceController', () => {
             sentCandidates: jest.fn().mockResolvedValue([{ id: 8, number: '7093', creationDay: '2026-12-05', status: 'Zatwierdzony', incomingMailId: null, entityEmails: ['inny@gmina.pl'] }]),
         });
         await expect(controller.confirmSent(u, undefined, 3, { letterId: 8, locationId: 10 })).rejects.toMatchObject({ status: 409 });
-        expect(repo.markLetterSent).not.toHaveBeenCalled();
+        expect(repo.markSent).not.toHaveBeenCalled();
         repo.sentCandidates.mockResolvedValue([{ id: 8, number: '7093', creationDay: '2026-12-05', status: 'Zatwierdzony', incomingMailId: null, entityEmails: ['klient@gmina.pl'] }]);
         expect(await controller.confirmSent(u, undefined, 3, { letterId: 8, locationId: 10 })).toMatchObject({ status: 'Wysłany', registrationDate: '2026-12-10' });
-        expect(repo.markLetterSent).toHaveBeenCalledWith(undefined, 8, 3, '2026-12-10', 5);
+        expect(repo.markSent).toHaveBeenCalledWith(undefined, 8, 3, '2026-12-10', 5);
         // idempotencja
         repo.lockLetter.mockResolvedValue({ Id: 8, IsOur: 1, Status: 'Wysłany', IncomingMailId: 3, ProjectId: 50, CreationDay: '2026-12-05' });
         expect(await controller.confirmSent(u, undefined, 3, { letterId: 8, locationId: 10 })).toMatchObject({ alreadyConfirmed: true });
-        expect(repo.markLetterSent).toHaveBeenCalledTimes(1);
+        expect(repo.markSent).toHaveBeenCalledTimes(1);
         // pkt 5/7: "już potwierdzone" też wymaga widocznego położenia w Wysłanych skrzynki projektu pisma
         repo.visibleOutLocations.mockResolvedValue([]);
         await expect(controller.confirmSent(u, undefined, 3, { letterId: 8, locationId: 10 })).rejects.toMatchObject({ status: 409 });
@@ -233,10 +233,10 @@ describe('CorrespondenceController', () => {
             visibleOutLocations: jest.fn().mockResolvedValue([outLoc(1, 'b@example.local')]),
             mailForMatch: jest.fn().mockResolvedValue({ id: 3, date: new Date('2026-12-10T10:00:00Z'), subject: 'Pismo 7093', attachments: null }),
             sentCandidates: jest.fn().mockResolvedValue([{ id: 8, number: '7093', creationDay: '2026-12-05', status: 'Zatwierdzony', incomingMailId: null, entityEmails: ['a@example.local'] }]),
-            markLetterSent: jest.fn(),
+            markSent: jest.fn(),
         });
         await expect(controller.confirmSent(u, undefined, 3, { letterId: 8, locationId: 10 })).rejects.toMatchObject({ status: 409 });
-        expect(repo.markLetterSent).not.toHaveBeenCalled();
+        expect(repo.markSent).not.toHaveBeenCalled();
     });
 
     test('pkt 4: propozycja pisma (_sentMatch) liczona tylko z pism w zakresie projektow wolajacego', async () => {
@@ -330,11 +330,11 @@ describe('CorrespondenceController', () => {
             visibleOutLocations: jest.fn().mockResolvedValue([outLoc(1, 'inny@gmina.pl'), outLoc(2, 'klient@gmina.pl')]),
             mailForMatch: jest.fn().mockResolvedValue({ id: 3, date: new Date('2026-12-10T10:00:00Z'), subject: 'Pismo 7093', attachments: null }),
             sentCandidates: jest.fn().mockResolvedValue([{ id: 8, number: '7093', creationDay: '2026-12-05', status: 'Zatwierdzony', incomingMailId: null, entityEmails: ['klient@gmina.pl'] }]),
-            markLetterSent: jest.fn(),
+            markSent: jest.fn(),
         });
         await expect(controller.confirmSent(u, undefined, 3, { letterId: 8, locationId: 10 })).rejects.toMatchObject({ status: 409 });
         await expect(controller.confirmSent(u, undefined, 3, { letterId: 8, mailboxId: 1, locationId: 10 })).rejects.toMatchObject({ status: 409 }); // adresat kopii 1 inny
-        expect(repo.markLetterSent).not.toHaveBeenCalled();
+        expect(repo.markSent).not.toHaveBeenCalled();
         expect(await controller.confirmSent(u, undefined, 3, { letterId: 8, mailboxId: 2, locationId: 20 })).toMatchObject({ status: 'Wysłany' });
     });
 
@@ -354,7 +354,7 @@ describe('CorrespondenceController', () => {
             visibleOutLocations: jest.fn().mockResolvedValue(copies),
             mailForMatch: jest.fn().mockResolvedValue({ id: 3, date: new Date('2026-12-10T10:00:00Z'), subject: 'Pismo 7093', attachments: null }),
             sentCandidates: jest.fn().mockResolvedValue([{ id: 8, number: '7093', creationDay: '2026-12-05', status: 'Zatwierdzony', incomingMailId: null, entityEmails: ['klient@gmina.pl'] }]),
-            markLetterSent: jest.fn(),
+            markSent: jest.fn(),
         });
     const box = (mailboxId: number, projectDbId: number) => ({ mailboxId, address: `p${mailboxId}@envi`, projectId: projectDbId, projectOurId: 'A', contractId: null, projectDbId });
 
@@ -383,7 +383,7 @@ describe('CorrespondenceController', () => {
         expect(dto._sentMatch).toBeUndefined();
         confirmRepo(copies);
         await expect(controller.confirmSent(u, undefined, 3, { letterId: 8, locationId: 10 })).rejects.toMatchObject({ status: 409 });
-        expect(repo.markLetterSent).not.toHaveBeenCalled();
+        expect(repo.markSent).not.toHaveBeenCalled();
         // wskazana skrzynka projektu pisma: zgodnie z propozycją
         expect(await controller.confirmSent(u, undefined, 3, { letterId: 8, mailboxId: 1, locationId: 10 })).toMatchObject({ status: 'Wysłany' });
     });
@@ -395,7 +395,7 @@ describe('CorrespondenceController', () => {
         expect(dto._sentMatch).toBeUndefined();
         confirmRepo(copies);
         await expect(controller.confirmSent(u, undefined, 3, { letterId: 8, mailboxId: 1, locationId: 11 })).rejects.toMatchObject({ status: 409 });
-        expect(repo.markLetterSent).not.toHaveBeenCalled();
+        expect(repo.markSent).not.toHaveBeenCalled();
         const same = [outLoc(1, 'klient@gmina.pl', { locationId: 11 }), outLoc(1, 'klient@gmina.pl', { locationId: 12 })];
         confirmRepo(same);
         expect(await controller.confirmSent(u, undefined, 3, { letterId: 8, mailboxId: 1, locationId: 11 })).toMatchObject({ status: 'Wysłany' });
@@ -404,7 +404,7 @@ describe('CorrespondenceController', () => {
     test('r4 blad 3: wybrana kopia w skrzynce innego projektu niz pismo - 409 po wyborze', async () => {
         confirmRepo([outLoc(2, 'klient@gmina.pl', { projectDbId: 60 })]);
         await expect(controller.confirmSent(u, undefined, 3, { letterId: 8, locationId: 20 })).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/innego projektu/) });
-        expect(repo.markLetterSent).not.toHaveBeenCalled();
+        expect(repo.markSent).not.toHaveBeenCalled();
     });
 });
 
@@ -429,7 +429,7 @@ describe('r5 B3: adresaci propozycji z wybranej kopii OUT', () => {
             lockLetter: jest.fn().mockResolvedValue({ Id: 8, IsOur: 1, Status: 'Zatwierdzony', IncomingMailId: null, ProjectId: 50, CreationDay: '2026-12-05' }),
             visibleOutLocations: jest.fn().mockResolvedValue(locations.filter((l: any) => l.direction === 'OUT')),
             mailForMatch: jest.fn().mockResolvedValue({ id: 3, date: new Date('2026-12-10T10:00:00Z'), subject: 'Pismo 7093', attachments: null }),
-            markLetterSent: jest.fn(),
+            markSent: jest.fn(),
         };
         controller = new CorrespondenceController({
             repo: repo as any, readableMailboxIds: async () => mailboxIds, connect: async () => ({}) as any, transaction: (w) => w(undefined as any),
@@ -441,7 +441,7 @@ describe('r5 B3: adresaci propozycji z wybranej kopii OUT', () => {
         const [dto] = await controller.list(u, undefined, { orConditions: [{ folder: 'SENT', ...(mailboxId ? { mailboxId } : {}) }] });
         expect(dto._sentMatch).toMatchObject({ level: 'HIGH', letterId: 8, locationId: outLocationId, to: `Do <${outTo}>`, cc: `dw-${outLocationId}@x` });
         await expect(controller.confirmSent(u, undefined, 3, { letterId: 8, mailboxId, locationId: otherLocationId })).rejects.toMatchObject({ status: 409 });
-        expect(repo.markLetterSent).not.toHaveBeenCalled();
+        expect(repo.markSent).not.toHaveBeenCalled();
         expect(await controller.confirmSent(u, undefined, 3, { letterId: 8, mailboxId, locationId: outLocationId })).toMatchObject({ status: 'Wysłany' });
     };
 
