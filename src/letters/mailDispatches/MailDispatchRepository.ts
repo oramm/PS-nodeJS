@@ -53,7 +53,9 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
     async letter(id: number, box: Box, conn?: Conn): Promise<Letter | undefined> {
         const rows = await ToolsDb.getQueryCallbackAsync(
             `SELECT l.Id id,l.IsOur isOur,l.Number number,l.Description description,l.Status status,l.GdFolderId folder,
-                l.GdDocumentId document,l.RelatedLetterNumber related,
+                l.GdDocumentId document,l.RelatedLetterNumber related,l.LastUpdated lastUpdated,
+                l.IncomingMailId incomingMailId,l.ResponseIKNumber responseNumber,l.ResponseDueDate responseDueDate,
+                l.CreationDate creationDate,l.RegistrationDate registrationDate,
                 (SELECT SignedGdFileId FROM DocumentSignatures WHERE SourceType='LETTER' AND LetterId=l.Id ORDER BY Id DESC LIMIT 1) signed
              FROM Letters l WHERE l.Id=? AND l.ProjectId=? AND (? IS NULL OR ? IN (${contracts})) ${conn ? 'FOR UPDATE' : ''}`,
             conn, [id, box.projectId, box.contractId, box.contractId]);

@@ -1,4 +1,5 @@
 import { createHash } from 'crypto';
+import { isDeepStrictEqual } from 'util';
 import type { drive_v3 } from 'googleapis';
 import type { SyncMailbox } from '../incomingMails/MailboxMessageRepository';
 import { AttachmentMeta } from '../incomingMails/mailHeaders';
@@ -8,8 +9,16 @@ import { Address, addresses, CHOOSE_REPLY, DispatchError, internal, replyPrompt,
 export type Box = SyncMailbox & { project: string; projectId: number; contractId: number | null };
 export type Letter = {
     id: number; number: string; isOur: number; description: string; folder: string | null;
-    document: string | null; signed: string | null; related: string | null; status: string
+    document: string | null; signed: string | null; related: string | null; status: string;
+    lastUpdated: Date; incomingMailId: number | null; responseNumber: string | null;
+    responseDueDate: Date | null; creationDate: Date | null; registrationDate: Date | null;
 };
+
+// LastUpdated ma dokładność do sekundy. Porównujemy też pola pisma odczytane przy przejęciu.
+export function sameReplySource(before: Letter | undefined, now: Letter | undefined, claimedAt: Date | null) {
+    return !!before && !!now && !now.isOur && isDeepStrictEqual(before, now)
+        && !(claimedAt && now.lastUpdated > claimedAt);
+}
 export type Location = { sourceMailId: number; mailboxId: number; uidValidity: string; folder: string; uid: number };
 export type DrivePin = { kind: 'DRIVE'; gdFileId: string; name: string; mimeType: string; size: number; md5Checksum: string; version: string; modifiedTime: string };
 export type MailPin = Location & AttachmentMeta & { kind: 'MAIL' };
@@ -22,7 +31,7 @@ export type Dispatch = Draft & Snapshot & {
     id: number; version: number; messageId: string | null; dateHeader: Date | null; rawSize: number | null; rawSha256: string | null;
     copyState: 'NONE' | 'PENDING' | 'OK' | 'FAILED'; claimedBy: number | null; claimedAt: Date | null;
     sentAt: Date | null; incomingMailId: number | null; smtpResponse: string | null;
-    acceptedRecipients: string[]; rejectedRecipients: string[]; lastError: string | null;
+    acceptedRecipients: string[]; rejectedRecipients: string[]; lastError: string | null; resolutionNote: string | null;
 };
 export const changed = () => new DispatchError('Załącznik uległ zmianie. Wybierz „Użyj nowej wersji”.', 409);
 export const key = (pin: Pin) => pin.kind === 'DRIVE' ? 'DRIVE:' + pin.gdFileId : 'MAIL:' + pin.part;

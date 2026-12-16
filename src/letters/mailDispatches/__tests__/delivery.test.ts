@@ -17,7 +17,8 @@ jest.mock('../ImapSentAppender');
 const smtp = SmtpDispatchGateway.send as jest.Mock;
 const actor = { user: { enviId: 3 } } as any;
 const box = { id: 1, address: 'box@test.pl', project: 'P' };
-const ctx = { box } as any;
+const incoming = { isOur: false, number: '42', status: 'Przyjęte', folder: 'folder', lastUpdated: new Date(0) };
+const ctx = { box, incoming } as any;
 const raw = Buffer.from('raw');
 const accepted = { result: 'ACCEPTED', accepted: ['a@test.pl'], rejected: [], response: '250 OK' };
 let d: Dispatch;
@@ -43,7 +44,7 @@ const setup = () => {
     reply = jest.spyOn(LetterDispatchRepository.prototype, 'markReplied').mockResolvedValue();
     (ToolsDb.transaction as jest.Mock).mockImplementation((fn: any) => fn({}));
     repo = {
-        letter: jest.fn(async (id: number) => ({ isOur: id === 7, number: '42', status: approval, folder: 'folder' })),
+        letter: jest.fn(async (id: number) => id === 8 ? { ...incoming } : { isOur: true, number: '42', status: approval, folder: 'folder' }),
         boxes: jest.fn(async (ids: number[]) => ids.includes(1) ? [box] : []),
         find: jest.fn(async () => [{ ...d }]), person: async () => 'Jan',
         raw: jest.fn().mockResolvedValue(raw), attempt: jest.fn().mockResolvedValue(undefined), beginAttempt: jest.fn(),
@@ -115,10 +116,39 @@ test('250 i utrata potwierdzenia COMMIT, jedno SENT i jedna odpowiedź', async (
         expect(mark).toHaveBeenCalledTimes(1);
         expect(mark.mock.calls[0][5]).not.toMatch(/250|a@test/);
         expect(reply).toHaveBeenCalledWith({}, 8, '42');
+        expect(repo.change.mock.calls[0][3]).not.toHaveProperty('ResolutionNote');
+        expect(repo.change.mock.calls[0][3]).not.toHaveProperty('RepliesToLetterId');
         expect(d.state).toBe('SENT');
         expect(service.copyRetries).toHaveBeenCalled();
     } finally { jest.useRealTimers(); }
 });
+test.each([undefined, { ...incoming, isOur: true }, { ...incoming, number: '43' }, { ...incoming, lastUpdated: new Date(1) }])(
+    '250 po zmianie źródła (%j): zapisuje wysyłkę i ostrzeżenie bez zmiany źródła', async changed => {
+        smtp.mockImplementation(async () => {
+            repo.letter.mockImplementation(async (id: number) => id === 8 ? changed : { isOur: true, number: '42' });
+            return accepted;
+        });
+        await service.deliver({ ...d }, actor, ctx);
+        expect(d.state).toBe('SENT');
+        expect(mark).toHaveBeenCalledTimes(1);
+        expect(mark.mock.calls[0][1]).toBe(7);
+        expect(reply).not.toHaveBeenCalled();
+        expect(repo.attempt).toHaveBeenCalledWith(expect.objectContaining({ attempt: 1 }),
+            { ResolutionNote: expect.stringContaining('Pismo źródłowe') }, {});
+        if (!changed || changed.isOur) expect(repo.change.mock.calls[0][3]).toMatchObject({ RepliesToLetterId: null });
+        else expect(repo.change.mock.calls[0][3]).not.toHaveProperty('RepliesToLetterId');
+        expect(service.copyRetries).toHaveBeenCalledTimes(1);
+    });
+
+test('potwierdzenie po zmianie pisma zachowuje podstawę i ostrzeżenie w historii', async () => {
+    d.state = 'TO_CLARIFY'; d.clarifyReason = 'UNKNOWN'; d.copyState = 'OK';
+    repo.letter.mockImplementation(async (id: number) => id === 8 ? undefined : { isOur: true, number: '42' });
+    await service.resolve(actor, 9, { action: 'CONFIRM_SENT', basis: 'telefon', sentAt: '2026-01-03T23:10:00Z', version: 1 });
+    expect(d.state).toBe('SENT');
+    expect(reply).not.toHaveBeenCalled();
+    expect(repo.attempt.mock.calls[0][1].ResolutionNote).toMatch(/telefon\nPismo źródłowe/);
+});
+
 test('baza niedostępna po 250, dowód i kopia mimo awarii zapisu pisma', async () => {
     jest.useFakeTimers({ doNotFake: ['setImmediate'] });
     repo.change.mockRejectedValue(new Error('DB'));
@@ -259,7 +289,7 @@ test('RESEND nie wysyła samoczynnie i wyklucza spóźnione 250 poprzedniej pró
     await service.resolve(actor, 9, { action: 'RESEND', acceptDuplicateRisk: true, version: 1 });
     expect(d.state).toBe('DRAFT');
     expect(smtp).not.toHaveBeenCalled();
-    await (service as any).finish(previous, box, 'ACCEPTED', {});
+    await (service as any).finish(previous, ctx, 'ACCEPTED', {});
     expect(mark).not.toHaveBeenCalled();
     expect(d.attempt).toBe(2);
 });
