@@ -43,9 +43,16 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         }
         let incoming: Letter | undefined;
         if (d.repliesToLetterId) {
-            await this.scoped(d.repliesToLetterId, actor);
-            incoming = await this.repository.letter(d.repliesToLetterId, box);
-            if (!letter || !incoming || incoming.isOur) throw unavailable();
+            if (!letter) throw unavailable();
+            try {
+                await this.scoped(d.repliesToLetterId, actor);
+                const source = await this.repository.letter(d.repliesToLetterId, box);
+                if (!source || source.isOur) throw unavailable();
+                incoming = source;
+            } catch (e) {
+                // Po przejęciu zlecenia brak źródła nie może blokować rozstrzygnięcia ani kopii.
+                if (!('state' in d) || d.state === 'DRAFT' || !(e instanceof DispatchError && e.status === 404)) throw e;
+            }
         }
         const locations = d.sourceMailId ? await this.repository.locations(d.sourceMailId, box.id) : [];
         if (d.sourceMailId && !locations.length) throw unavailable();
@@ -88,6 +95,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         const { d, ctx } = await this.load(actor, id);
         return {
             ...view(d, d.state === 'DRAFT' ? await this.warning(d, ctx) : null),
+            repliesToLetterId: ctx.incoming ? d.repliesToLetterId : null,
             letter: letterSummary(ctx.letter), repliesToLetter: letterSummary(ctx.incoming),
         };
     }

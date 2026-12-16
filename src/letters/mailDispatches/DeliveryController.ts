@@ -169,9 +169,10 @@ export default class DeliveryController extends MailDispatchController {
             const effect = effects(event);
             const editor = manual?.person ?? current.claimedBy;
             const sourceId = current.repliesToLetterId;
-            const checkSource = effect.closeLetter || next.state === 'TO_CLARIFY';
-            const source = sourceId && checkSource ? await this.repository.letter(sourceId, box, c) : undefined;
-            const stale = sourceId && checkSource && !sameReplySource(incoming, source, current.claimedAt);
+            const source = sourceId && incoming ? await this.repository.letter(sourceId, box, c) : undefined;
+            // Szkic znów wymaga dostępnego źródła. Odłącz tylko niedostępne powiązanie.
+            const stale = sourceId && (next.state === 'DRAFT' ? !source || source.isOur
+                : !sameReplySource(incoming, source, current.claimedAt));
             const note = [current.resolutionNote, manual?.note, stale && sourceWarning].filter(Boolean).join('\n') || null;
             const patch = {
                 ...fields,

@@ -51,6 +51,7 @@ const setup = () => {
         change: jest.fn(async (_: unknown, old: Dispatch, next: any, patch: any) => {
             if (old.state !== d.state || old.attempt !== d.attempt || old.version !== d.version) return 0;
             d = { ...d, ...next, version: d.version + 1, claimedBy: 3, claimedAt: new Date(), smtpStartedAt: patch.SmtpStartedAt ?? null };
+            if ('RepliesToLetterId' in patch) d.repliesToLetterId = patch.RepliesToLetterId;
             return 1;
         }),
         startSmtp: jest.fn(async () => { d.smtpStartedAt = new Date(); return 1; }),
@@ -140,13 +141,59 @@ test.each([undefined, { ...incoming, isOur: true }, { ...incoming, number: '43' 
         expect(service.copyRetries).toHaveBeenCalledTimes(1);
     });
 
-test('potwierdzenie po zmianie pisma zachowuje podstawę i ostrzeżenie w historii', async () => {
-    d.state = 'TO_CLARIFY'; d.clarifyReason = 'UNKNOWN'; d.copyState = 'OK';
-    repo.letter.mockImplementation(async (id: number) => id === 8 ? undefined : { isOur: true, number: '42' });
-    await service.resolve(actor, 9, { action: 'CONFIRM_SENT', basis: 'telefon', sentAt: '2026-01-03T23:10:00Z', version: 1 });
-    expect(d.state).toBe('SENT');
-    expect(reply).not.toHaveBeenCalled();
-    expect(repo.attempt.mock.calls[0][1].ResolutionNote).toMatch(/telefon\nPismo źródłowe/);
+describe('dostęp po przepięciu pisma źródłowego', () => {
+    const confirm = { action: 'CONFIRM_SENT', basis: 'telefon', sentAt: '2026-01-03T23:10:00Z', version: 1 };
+    beforeEach(() => {
+        service = new DeliveryController(repo);
+        d.state = 'TO_CLARIFY'; d.clarifyReason = 'UNKNOWN'; d.copyState = 'OK';
+        d.attachments = [];
+    });
+    const moveSource = () => repo.letter.mockImplementation(async (id: number) =>
+        id === 8 ? undefined : { isOur: true, number: '42' });
+
+    test('potwierdzenie zachowuje podstawę i ostrzeżenie bez oznaczania źródła', async () => {
+        moveSource();
+        await expect(service.details(actor, 9)).resolves.toMatchObject({ repliesToLetter: null });
+        await expect(service.resolve(actor, 9, confirm)).resolves.toMatchObject({ state: 'SENT' });
+        expect(mark).toHaveBeenCalledTimes(1);
+        expect(reply).not.toHaveBeenCalled();
+        expect(repo.attempt.mock.calls[0][1].ResolutionNote).toMatch(/telefon\nPismo źródłowe/);
+    });
+    test('dostępne źródło jest widoczne i otrzymuje numer odpowiedzi', async () => {
+        await expect(service.details(actor, 9)).resolves.toMatchObject({ repliesToLetter: { number: '42' } });
+        await service.resolve(actor, 9, confirm);
+        expect(reply).toHaveBeenCalledWith({}, 8, '42');
+        expect(repo.attempt.mock.calls[0][1].ResolutionNote).toBe('telefon');
+    });
+    test('zakres projektu nadal chroni pismo wychodzące, niedostępne źródło jest ukryte', async () => {
+        const scoped = { ...actor, scope: { projectOurIds: ['P'] } };
+        (ToolsDb.getQueryCallbackAsync as jest.Mock).mockImplementation(async (_, __, [id]) =>
+            [{ ProjectOurId: id === 7 ? 'P' : 'Q' }]);
+        await expect(service.details(scoped, 9)).resolves.toMatchObject({ repliesToLetter: null });
+        (ToolsDb.getQueryCallbackAsync as jest.Mock).mockResolvedValue([]);
+        await expect(service.details(scoped, 9)).rejects.toMatchObject({ status: 404 });
+    });
+    test('szkic wymaga źródła, ale powrót z rozstrzygnięcia odłącza niedostępne powiązanie', async () => {
+        moveSource();
+        d.state = 'DRAFT';
+        await expect(service.get(actor, 9)).rejects.toMatchObject({ status: 404 });
+        d.state = 'TO_CLARIFY'; d.clarifyReason = 'REJECTED';
+        await expect(service.resolve(actor, 9, { action: 'BACK_TO_DRAFT', version: 1 }))
+            .resolves.toMatchObject({ state: 'DRAFT', repliesToLetterId: null });
+    });
+    test('przegląd zawieszonej wysyłki przechodzi do wyjaśnienia', async () => {
+        moveSource();
+        d.state = 'SENDING'; d.clarifyReason = null; d.copyState = 'NONE';
+        d.smtpStartedAt = new Date(Date.now() - 16 * 60_000);
+        await expect(service.details(actor, 9)).resolves.toMatchObject({ state: 'TO_CLARIFY', clarifyReason: 'UNKNOWN' });
+        expect(smtp).not.toHaveBeenCalled();
+    });
+    test.each(['PENDING', 'FAILED'] as const)('wysłane z kopią %s pozostaje na liście i w podglądzie', async copy => {
+        moveSource();
+        d.state = 'SENT'; d.copyState = copy;
+        await expect(service.list(actor, {})).resolves.toMatchObject([{ id: 9 }]);
+        await expect(service.details(actor, 9)).resolves.toMatchObject({ repliesToLetter: null });
+    });
 });
 
 test('baza niedostępna po 250, dowód i kopia mimo awarii zapisu pisma', async () => {
@@ -273,10 +320,11 @@ describe.each(['PARTIAL', 'UNKNOWN'] as const)('częściowe przyjęcie, powód %
     });
 });
 
-test('po restarcie i podmianie PDF ponowienie kopii nie pobiera pliku z Dysku', async () => {
+test('po restarcie, przepięciu źródła i podmianie PDF ponowienie kopii nie pobiera pliku z Dysku', async () => {
     const { default: Appender, CopyMismatch } = await import('../ImapSentAppender');
     const { default: Store } = await import('../../incomingMails/MailboxMessageRepository');
     const retry = new DeliveryController(repo);
+    repo.letter.mockImplementation(async (id: number) => id === 8 ? undefined : { isOur: true, number: '42' });
     const ensure = jest.fn().mockRejectedValue(new CopyMismatch());
     const reader = { sentFolderPath: async () => 'Sent', openReadOnly: async () => ({ uidValidity: '1' }), logout: jest.fn() };
     (Appender.connect as jest.Mock).mockResolvedValue({ reader, ensure });
