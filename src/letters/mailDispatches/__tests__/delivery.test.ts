@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import DeliveryController from '../DeliveryController';
 import LetterDispatchRepository from '../../LetterDispatchRepository';
 import NamedLockRepository from '../../../repositories/NamedLockRepository';
@@ -5,7 +6,7 @@ import MailboxController from '../../../mailboxes/MailboxController';
 import ToolsDb from '../../../tools/ToolsDb';
 import SmtpDispatchGateway from '../SmtpDispatchGateway';
 import { withMutableLetter } from '../../LetterDispatchGuard';
-import { sha256 } from '../dispatchComposer';
+import { makeProjectFooter, sha256 } from '../dispatchComposer';
 import { Dispatch } from '../dispatchDraft';
 import { MAX_RAW } from '../dispatchRules';
 
@@ -24,7 +25,6 @@ let service: DeliveryController;
 let repo: any;
 let mark: jest.SpyInstance;
 let reply: jest.SpyInstance;
-let work: (() => void)[] = [];
 let approval: string;
 const setup = () => {
     process.env.MAIL_DISPATCH_RECIPIENT_ALLOWLIST = 'a@test.pl';
@@ -36,8 +36,6 @@ const setup = () => {
         messageId: '<ps-test@envi.com.pl>', rawSha256: sha256(raw), copyState: 'NONE', warnings: [], rejectedRecipients: []
     } as any;
     approval = 'Zatwierdzony';
-    work = [];
-    jest.spyOn(global, 'setImmediate').mockImplementation(((f: () => void) => work.push(f)) as any);
     (MailboxController.readableMailboxIds as jest.Mock).mockResolvedValue([1]);
     jest.spyOn(NamedLockRepository.prototype, 'tryLock').mockResolvedValue({ conn: {} as any, release: jest.fn() });
     jest.spyOn(LetterDispatchRepository, 'dispatchState').mockResolvedValue(undefined);
@@ -70,6 +68,26 @@ afterEach(() => {
     delete process.env.MAIL_DISPATCH_MAILBOX_IDS;
 });
 
+test('K5: zapis, SHA-256, SMTP i kopia używają tych samych bajtów MIME z CRLF', async () => {
+    const message = {
+        ...d, rawSha256: null, dateHeader: new Date(), footer: makeProjectFooter('Łukasz', 'Próba', box.address),
+        bodyText: 'Dzień dobry,\r\nprzesyłam pismo.\nPozdrawiam\rŁukasz',
+    };
+    jest.spyOn(service as any, 'content').mockResolvedValue({
+        filename: 'pismo.pdf', contentType: 'application/pdf', content: Buffer.from('%PDF-1.7\n%%EOF'),
+    });
+    repo.storeRaw = jest.fn().mockResolvedValue(1);
+    await service.deliver(message, actor, ctx);
+
+    const [, , mime, hash] = repo.storeRaw.mock.calls[0];
+    const bytes = mime.toString('latin1');
+    expect(bytes.replace(/\r\n/g, '')).not.toMatch(/[\r\n]/);
+    expect(bytes.endsWith('\r\n')).toBe(true);
+    expect(hash).toBe(createHash('sha256').update(mime).digest('hex'));
+    expect(message).toMatchObject({ rawSha256: hash, rawSize: mime.length });
+    expect(smtp).toHaveBeenCalledWith(box, message, mime);
+    expect(service.copyRetries).toHaveBeenCalledWith(message, actor, mime);
+});
 test('bramka SMTP: stary proces po cofnięciu, zero wysyłek', async () => {
     repo.startSmtp.mockResolvedValue(0);
     await service.deliver({ ...d }, actor, ctx);
@@ -135,6 +153,8 @@ test('późne 250 po zawieszeniu, po ręcznym rozstrzygnięciu tylko historia', 
     expect(mark).toHaveBeenCalledTimes(1);
 });
 test('dwa przejęcia tej samej wersji, jeden pracownik w tle', async () => {
+    const work: (() => void)[] = [];
+    jest.spyOn(global, 'setImmediate').mockImplementation(((f: () => void) => work.push(f)) as any);
     d.state = 'DRAFT'; d.attempt = 0;
     jest.spyOn(service as any, 'load').mockImplementation(async () => ({ d: { ...d }, ctx: { box, letter: { folder: 'folder' } } }));
     const requests = await Promise.allSettled([service.send(actor, 9, { version: 1 }), service.send(actor, 9, { version: 1 })]);
