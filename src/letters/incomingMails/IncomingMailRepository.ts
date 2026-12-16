@@ -73,7 +73,8 @@ export default class IncomingMailRepository extends BaseRepository<IncomingMail>
     async claimForAgent(id: number, editorId: number): Promise<boolean> {
         const result = (await ToolsDb.getQueryCallbackAsync(
             `UPDATE IncomingMails SET AgentRegisteredAt = NOW(), EditorId = ?
-             WHERE Id = ? AND AgentRegisteredAt IS NULL AND NOT EXISTS (SELECT 1 FROM Letters WHERE Letters.IncomingMailId = ?)`,
+             WHERE Id = ? AND AgentRegisteredAt IS NULL AND NOT EXISTS (SELECT 1 FROM Letters WHERE Letters.IncomingMailId = ?)
+               AND NOT EXISTS (SELECT 1 FROM MailDispatches d WHERE d.IncomingMailId=IncomingMails.Id OR d.MessageId=IncomingMails.MessageId)`,
             undefined,
             [editorId, id, id]
         )) as any;

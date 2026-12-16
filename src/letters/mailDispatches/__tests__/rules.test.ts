@@ -45,9 +45,11 @@ test('ostateczna koperta, limity, cytowanie, wątek', () => {
     expect(letterSubject('42', 'x'.repeat(250))).toHaveLength(200);
 });
 test('MIME: nagłówki, polskie znaki i stopka projektu', async () => {
-    const raw = await compose({ fromName: 'Żaneta | ENVI - A', fromAddress: to, to: addresses(cc), cc: [],
+    const raw = await compose({
+        fromName: 'Żaneta | ENVI - A', fromAddress: to, to: addresses(cc), cc: [],
         subject: 'Zażółć', bodyText: 'Treść <tekst>', footer: makeProjectFooter('Żaneta', 'A', to),
-        inReplyTo: '<parent@test.pl>', referencesHeader: '<parent@test.pl>' }, '<ps-x@envi.com.pl>', new Date(), []);
+        inReplyTo: '<parent@test.pl>', referencesHeader: '<parent@test.pl>'
+    }, '<ps-x@envi.com.pl>', new Date(), []);
     const mail = await simpleParser(raw);
     expect(mail.subject).toBe('Zażółć');
     expect(mail.messageId).toBe('<ps-x@envi.com.pl>');

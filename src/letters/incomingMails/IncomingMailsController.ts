@@ -53,6 +53,10 @@ export default class IncomingMailsController extends BaseController<
         mail: IncomingMail,
         userData: UserData
     ): Promise<IncomingMailRegistrationResult> {
+        if (/^<ps-[^<>@\s]+@envi\.com\.pl>$/i.test(mail.messageId)) {
+            const [existing] = await this.find([{messageId:mail.messageId}]);
+            return {isNew:false,mail:{id:existing?.id} as IncomingMail};
+        }
         const instance = this.getInstance();
         const _editor = await PersonsController.getPersonFromSessionUserData(
             userData

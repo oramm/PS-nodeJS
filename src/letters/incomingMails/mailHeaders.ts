@@ -158,12 +158,8 @@ export function attachmentsFromBodyStructure(root: Node | undefined): BodyStruct
     return summary;
 }
 
-/**
- * Dekoduje część pobraną jako surowe bajty (transfer i zestaw znaków; `format=flowed` bez zmian, więc odcisk widzi
- * każdy znak). Pobranie jest pełne tylko, gdy liczba bajtów zgadza się z rozmiarem ze struktury (do limitu `maxBytes`):
- * inaczej błąd, a wiadomość zostaje samą kopertą (PARTIAL) bez odcisku.
- */
-export function decodeTextPart(raw: Buffer, p: Pick<TextPart, 'part' | 'size' | 'encoding' | 'charset'>, maxBytes: number): { bytes: Buffer; text: string; truncated: boolean; cleanDecode: boolean } {
+// Załączniki binarne nie wymagają konwersji bajtów na tekst i z powrotem.
+export function decodeTransfer(raw: Buffer, p: Pick<TextPart, 'part' | 'size' | 'encoding'>, maxBytes: number) {
     const truncated = p.size > maxBytes;
     const expected = Math.min(p.size, maxBytes);
     if (raw.length !== expected) throw new Error(`Niepełne pobranie części ${p.part}: ${raw.length} z ${expected} B.`);
@@ -178,6 +174,16 @@ export function decodeTextPart(raw: Buffer, p: Pick<TextPart, 'part' | 'size' | 
         if (!valid) throw new Error(`Nieprawidłowy base64 części ${p.part}.`);
     } else if (p.encoding === 'quoted-printable')
         bytes = Buffer.from(raw.toString('latin1').replace(/=\r?\n/g, '').replace(/=([0-9A-Fa-f]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16))), 'latin1');
+    return { bytes, truncated };
+}
+
+/**
+ * Dekoduje część pobraną jako surowe bajty (transfer i zestaw znaków; `format=flowed` bez zmian, więc odcisk widzi
+ * każdy znak). Pobranie jest pełne tylko, gdy liczba bajtów zgadza się z rozmiarem ze struktury (do limitu `maxBytes`):
+ * inaczej błąd, a wiadomość zostaje samą kopertą (PARTIAL) bez odcisku.
+ */
+export function decodeTextPart(raw: Buffer, p: Pick<TextPart, 'part' | 'size' | 'encoding' | 'charset'>, maxBytes: number): { bytes: Buffer; text: string; truncated: boolean; cleanDecode: boolean } {
+    const { bytes, truncated } = decodeTransfer(raw, p, maxBytes);
     // Przy nieznanej etykiecie latin1 odwzorowuje każdy bajt na jeden znak wyłącznie do wyświetlenia.
     const charset = p.charset?.trim() || 'utf-8';
     if (!iconv.encodingExists(charset)) return { bytes, text: bytes.toString('latin1'), truncated, cleanDecode: false };

@@ -13,6 +13,8 @@ export async function main(): Promise<void> {
     const budgetMs = Number(process.env.MAIL_SYNC_BUDGET_MS) || 8 * 60 * 1000;
     const deadline = Date.now() + budgetMs;
     const mailboxIds = (process.env.MAIL_SYNC_MAILBOX_IDS ?? '').split(',').map((v) => Number(v.trim())).filter((n) => Number.isSafeInteger(n) && n > 0);
+    const { default: DeliveryController } = await import('../letters/mailDispatches/DeliveryController');
+    await new DeliveryController().retryCopies(mailboxIds, deadline);
     let remaining = 0;
     do {
         const report = await MailSyncController.run({ mailboxIds: mailboxIds.length ? mailboxIds : undefined, budgetMs: Math.max(1000, deadline - Date.now()) });

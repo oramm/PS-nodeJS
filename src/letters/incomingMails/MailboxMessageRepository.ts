@@ -1,4 +1,5 @@
 import { createHash } from 'crypto';
+import NamedLockRepository from '../../repositories/NamedLockRepository';
 import mysql from 'mysql2/promise';
 import ToolsDb from '../../tools/ToolsDb';
 import { CLEARED_ACCOUNT, decideCollision, decideStore, ExistingMail, FillPlan, IncomingMessage, MAX_COLLISION_DEPTH, SYNC_WRITTEN_ON_INSERT } from './mailSyncRules';
@@ -47,7 +48,7 @@ export type StoreResult = { incomingMailId: number; messageId: string; threadKey
 export type MailboxStatus = { mailboxId: number; lastAttemptAt: Date | null; lastSuccessAt: Date | null; error: string | null };
 
 /** Blokada folderu i jedyne połączenie przebiegu: wszystkie zapisy idą nim, więc utrata blokady przerywa zapisy. */
-export type LockHandle = { conn: mysql.PoolConnection; release(): Promise<void> };
+export type { LockHandle } from '../../repositories/NamedLockRepository';
 
 /** Kolumny IncomingMails, które synchronizacja wypełnia tylko wtedy, gdy są puste (wiersz agenta ma pierwszeństwo). */
 const FILL_IF_NULL = ['Cc', 'InReplyTo', 'ReferencesHeader', 'Html', 'Size', 'Attachments', 'ContentHash'] as const;
@@ -63,7 +64,7 @@ export const lockName = (mailboxId: number, folder: string) =>
  * (MailboxSyncStates) i zapis wiadomosci w IncomingMails. Bez logiki biznesowej i bez transakcji:
  * transakcje otwiera MailSyncController na polaczeniu blokady folderu i przekazuje to polaczenie.
  */
-export default class MailboxMessageRepository {
+export default class MailboxMessageRepository extends NamedLockRepository {
     async syncableMailboxes(ids?: number[]): Promise<SyncMailbox[]> {
         if (ids && !ids.length) return [];
         const rows = (await ToolsDb.getQueryCallbackAsync(
@@ -77,31 +78,6 @@ export default class MailboxMessageRepository {
             ids ? [ids] : [],
         )) as any[];
         return rows.map((r) => ({ id: r.id, code: r.code, address: r.address, passwordVersion: r.passwordVersion }));
-    }
-
-    /** Blokada nazwana MariaDB na dedykowanym połączeniu: ten sam folder nie jest synchronizowany dwa razy naraz, także między dynami. */
-    async tryLock(name: string): Promise<LockHandle | null> {
-        const conn = await ToolsDb.pool.getConnection();
-        try {
-            const [rows] = (await conn.query('SELECT GET_LOCK(?, 0) AS got', [name])) as any;
-            if (Number(rows[0]?.got) !== 1) {
-                conn.release();
-                return null;
-            }
-        } catch (error) {
-            conn.release();
-            throw error;
-        }
-        return {
-            conn,
-            release: async () => {
-                try {
-                    await conn.query('SELECT RELEASE_LOCK(?)', [name]);
-                } finally {
-                    conn.release();
-                }
-            },
-        };
     }
 
     async getState(conn: Conn, mailboxId: number, folder: string): Promise<SyncState | undefined> {

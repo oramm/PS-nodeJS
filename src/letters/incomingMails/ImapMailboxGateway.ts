@@ -128,10 +128,12 @@ export class ImapMailboxGateway implements MailGateway {
     }
 }
 
-export const connectMailbox: MailGatewayFactory = async (mailbox) => {
+export async function connectClient(mailbox: SyncMailbox) {
     const client = new ImapFlow(imapOptions(mailbox));
     // Błąd gniazda po zamknięciu połączenia nie może zabić procesu.
     client.on('error', () => undefined);
     await client.connect();
-    return new ImapMailboxGateway(client);
-};
+    return client;
+}
+
+export const connectMailbox: MailGatewayFactory = async mailbox => new ImapMailboxGateway(await connectClient(mailbox));

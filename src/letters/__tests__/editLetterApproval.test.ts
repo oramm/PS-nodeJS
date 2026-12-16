@@ -1,3 +1,4 @@
+jest.mock('../LetterDispatchGuard', () => ({ withMutableLetter: (_id: unknown, work: () => unknown) => work() }));
 import { OAuth2Client } from 'google-auth-library';
 
 /**

@@ -181,3 +181,12 @@ describe('wiersz założony przez synchronizację poczty (AgentRegisteredAt NULL
         readable.mockRestore();
     });
 });
+
+test('własna wysyłka PS bez pisma nie zakłada koperty i nie daje się przejąć skillowi',async () => {
+    const mail = makeMail();
+    mail.messageId = '<ps-123@envi.com.pl>';
+    (ToolsDb.addInDb as jest.Mock).mockClear();
+    (ToolsDb.getQueryCallbackAsync as jest.Mock).mockResolvedValueOnce([]);
+    expect((await IncomingMailsController.register(mail,USER)).isNew).toBe(false);
+    expect(ToolsDb.addInDb).not.toHaveBeenCalled();
+});

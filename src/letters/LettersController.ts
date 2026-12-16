@@ -16,6 +16,7 @@ import LetterRepository, {
 import OurLetter from './OurLetter';
 import { OAuth2Client } from 'google-auth-library';
 import PersonsController from '../persons/PersonsController';
+import { withMutableLetter } from './LetterDispatchGuard';
 import Setup from '../setup/Setup';
 import BaseController from '../controllers/BaseController';
 import mysql from 'mysql2/promise';
@@ -1028,21 +1029,23 @@ export default class LettersController extends BaseController<
         fieldsToUpdate?: string[],
         auth?: OAuth2Client
     ): Promise<void> {
-        return await this.withAuth<void>(
-            async (
-                instance: LettersController,
-                authClient: OAuth2Client
-            ): Promise<void> => {
-                return await instance.editLetterPrivate(
-                    authClient,
-                    letter,
-                    files,
-                    userData,
-                    fieldsToUpdate
-                );
-            },
-            auth
-        );
+        return withMutableLetter(letter.id, async () => {
+            return await this.withAuth<void>(
+                async (
+                    instance: LettersController,
+                    authClient: OAuth2Client
+                ): Promise<void> => {
+                    return await instance.editLetterPrivate(
+                        authClient,
+                        letter,
+                        files,
+                        userData,
+                        fieldsToUpdate
+                    );
+                },
+                auth
+            );
+        });
     }
 
     /**
@@ -1312,9 +1315,11 @@ export default class LettersController extends BaseController<
      */
     static async delete(letter: Letter): Promise<void> {
         const instance = this.getInstance();
-        await ConsolidationGuard.letterDestruction(letter.id, async stored => {
-            await instance.repository.deleteFromDb({ id: stored.Id } as Letter);
-        });
+        return withMutableLetter(letter.id, async () => {
+            await ConsolidationGuard.letterDestruction(letter.id, async stored => {
+                await instance.repository.deleteFromDb({ id: stored.Id } as Letter);
+            });
+        }, true);
     }
 
     /**
@@ -1329,19 +1334,21 @@ export default class LettersController extends BaseController<
         blobEnviObjects: any[],
         auth?: OAuth2Client
     ): Promise<void> {
-        return await this.withAuth<void>(
-            async (
-                instance: LettersController,
-                authClient: OAuth2Client
-            ): Promise<void> => {
-                return await instance.appendAttachmentsPrivate(
-                    authClient,
-                    letter,
-                    blobEnviObjects
-                );
-            },
-            auth
-        );
+        return withMutableLetter(letter.id, async () => {
+            return await this.withAuth<void>(
+                async (
+                    instance: LettersController,
+                    authClient: OAuth2Client
+                ): Promise<void> => {
+                    return await instance.appendAttachmentsPrivate(
+                        authClient,
+                        letter,
+                        blobEnviObjects
+                    );
+                },
+                auth
+            );
+        });
     }
 
     /**
@@ -1352,6 +1359,10 @@ export default class LettersController extends BaseController<
         letter: Letter,
         blobEnviObjects: any[]
     ): Promise<void> {
+        const context = letter.id ? await this.repository.findEditContextById(letter.id) : undefined;
+        if (!context?.gdFolderId) throw new Error('Nie znaleziono folderu pisma.');
+        letter.gdFolderId = context.gdFolderId;
+        letter.gdDocumentId = context.gdDocumentId;
         // 1. Dodaj załączniki do GD
         await letter.appendAttachmentsHandler(auth, blobEnviObjects);
 
@@ -1376,27 +1387,31 @@ export default class LettersController extends BaseController<
         letter: OurLetter | IncomingLetter,
         auth?: OAuth2Client
     ): Promise<void> {
-        return ConsolidationGuard.letterDestruction(letter.id, stored =>
-            this.withAuth<void>(async (instance, authClient) => {
-                await instance.deleteFromGdPrivate(authClient, {
-                    gdDocumentId: stored.GdDocumentId,
-                    gdFolderId: stored.GdFolderId,
-                });
-            }, auth));
+        return withMutableLetter(letter.id, async () => {
+            return ConsolidationGuard.letterDestruction(letter.id, stored =>
+                this.withAuth<void>(async (instance, authClient) => {
+                    await instance.deleteFromGdPrivate(authClient, {
+                        gdDocumentId: stored.GdDocumentId,
+                        gdFolderId: stored.GdFolderId,
+                    });
+                }, auth));
+        }, true);
     }
 
     /** Delete the document and DB row under one guard; recovery of partial effects is separate. */
     static async deleteFromDto(dto: any, auth?: OAuth2Client): Promise<Letter> {
         const letter = this.createProperLetter(dto);
-        return ConsolidationGuard.letterDestruction(letter.id, async stored => {
-            letter.gdDocumentId = stored.GdDocumentId;
-            letter.gdFolderId = stored.GdFolderId;
-            await this.withAuth<void>(async (instance, authClient) => {
-                await instance.deleteFromGdPrivate(authClient, letter);
-            }, auth);
-            await this.getInstance().repository.deleteFromDb(letter);
-            return letter;
-        });
+        return withMutableLetter(letter.id, async () => {
+            return ConsolidationGuard.letterDestruction(letter.id, async stored => {
+                letter.gdDocumentId = stored.GdDocumentId;
+                letter.gdFolderId = stored.GdFolderId;
+                await this.withAuth<void>(async (instance, authClient) => {
+                    await instance.deleteFromGdPrivate(authClient, letter);
+                }, auth);
+                await this.getInstance().repository.deleteFromDb(letter);
+                return letter;
+            });
+        }, true);
     }
 
     /**
@@ -1421,15 +1436,17 @@ export default class LettersController extends BaseController<
         letter: OurLetter,
         auth?: OAuth2Client
     ): Promise<void> {
-        return await this.withAuth<void>(
-            async (
-                instance: LettersController,
-                authClient: OAuth2Client
-            ): Promise<void> => {
-                return await instance.exportToPDFPrivate(authClient, letter);
-            },
-            auth
-        );
+        return withMutableLetter(letter.id, async () => {
+            return await this.withAuth<void>(
+                async (
+                    instance: LettersController,
+                    authClient: OAuth2Client
+                ): Promise<void> => {
+                    return await instance.exportToPDFPrivate(authClient, letter);
+                },
+                auth
+            );
+        });
     }
 
     /**

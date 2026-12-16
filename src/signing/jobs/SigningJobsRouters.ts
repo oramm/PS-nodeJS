@@ -1,3 +1,4 @@
+import { withMutableLetter } from '../../letters/LetterDispatchGuard';
 import { app } from '../../index';
 import GoogleSigningDrive from './GoogleSigningDrive';
 import SigningJobRepository from './SigningJobRepository';
@@ -17,6 +18,7 @@ registerSigningRoutes(
         repository: new SigningJobRepository(),
         drive: new GoogleSigningDrive(),
         now: () => new Date(),
+        withMutableLetter,
         runInTransaction: defaultTransaction,
         assertLetterInScope: defaultScopeGuard,
     })

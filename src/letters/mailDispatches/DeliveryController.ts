@@ -1,0 +1,278 @@
+import { randomUUID } from 'crypto';
+import ProjectAssignmentRepository from '../../persons/projectAssignments/ProjectAssignmentRepository';
+import SbAccessRepository from '../../sbAccess/SbAccessRepository';
+import Setup from '../../setup/Setup';
+import { PROJECT_SCOPED_ROLES, roleReachesRoute } from '../../setup/Sessions/projectScopedPolicy';
+import ToolsDb from '../../tools/ToolsDb';
+import { SystemRoleName } from '../../types/sessionTypes';
+import { withMutableLetter } from '../LetterDispatchGuard';
+import LetterDispatchRepository from '../LetterDispatchRepository';
+import MailboxMessageRepository, { lockName } from '../incomingMails/MailboxMessageRepository';
+import MailSyncController from '../incomingMails/MailSyncController';
+import { warsawDay } from '../incomingMails/matchSentLetter';
+import { compose, sha256 } from './dispatchComposer';
+import { Box, Dispatch } from './dispatchDraft';
+import { checkSize, conflict, DispatchError, effects, Event, ready, stalled, transition } from './dispatchRules';
+import ImapSentAppender, { CopyMismatch } from './ImapSentAppender';
+import MailDispatchController, { Actor, Context } from './MailDispatchController';
+import { Conn } from './MailDispatchRepository';
+import Validator from './MailDispatchValidator';
+import SmtpDispatchGateway, { finalEnvelope } from './SmtpDispatchGateway';
+import { Outcome } from './smtpOutcome';
+
+const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+const report = (d: Dispatch, result: string) => console.error('[MailDispatch]', d.id, d.messageId, result, d.rejectedRecipients?.length ?? 0);
+const unknown: Outcome = { result: 'UNKNOWN', accepted: [], rejected: [], response: '' };
+const evidence = (outcome: Outcome) => ({
+    SmtpResponse: outcome.response, AcceptedRecipients: JSON.stringify(outcome.accepted), RejectedRecipients: JSON.stringify(outcome.rejected),
+});
+const acceptedButUnsaved = 'Serwer przyjął wiadomość, ale zapis wyniku w PS nie powiódł się. Sprawdź historię próby.';
+
+export default class DeliveryController extends MailDispatchController {
+    private readonly letters = new LetterDispatchRepository();
+
+    private async locked(c: Conn, d: Dispatch) {
+        const [current] = await this.repository.find({ id: d.id }, c, true);
+        if (!current) throw conflict();
+        return current;
+    }
+    private async claim(d: Dispatch, actor: Actor, ctx: Context) {
+        return withMutableLetter(d.letterId, () => ToolsDb.transaction<Dispatch>(async c => {
+            if (d.letterId) {
+                const letter = await this.repository.letter(d.letterId, ctx.box, c);
+                if (!letter?.isOur || letter.status !== Setup.OurLetterStatus.APPROVED || letter.folder !== ctx.letter?.folder ||
+                    letter.document !== ctx.letter?.document || (d.repliesToLetterId && (!letter.number || letter.number.length > 40))) throw new DispatchError('Wymagane zatwierdzone pismo i aktualne pliki.', 409);
+            }
+            if (d.repliesToLetterId) {
+                const source = await this.repository.letter(d.repliesToLetterId, ctx.box, c);
+                if (!source || source.isOur) throw conflict();
+            }
+            const current = await this.locked(c, d);
+            const next = transition(current, 'CLAIM', d.attempt);
+            if (!next || d.version !== current.version) throw conflict();
+            const now = new Date();
+            const claimed = {
+                ...d, ...next, version: d.version + 1, claimedBy: actor.user.enviId, claimedAt: now,
+                messageId: d.messageId ?? '<ps-' + randomUUID() + '@envi.com.pl>', dateHeader: d.dateHeader ?? now, smtpStartedAt: null
+            };
+            const affected = await this.repository.change(c, d, next, {
+                ClaimedBy: claimed.claimedBy, ClaimedAt: now, SmtpStartedAt: null, MessageId: claimed.messageId, DateHeader: claimed.dateHeader,
+                FromName: d.fromName, Footer: d.footer, RawSha256: d.rawSha256, RawSize: d.rawSize,
+                SmtpResponse: null, AcceptedRecipients: null, RejectedRecipients: null, LastError: null, ResolvedBy: null, ResolutionNote: null,
+            });
+            if (affected !== 1) throw conflict();
+            await this.repository.beginAttempt(c, claimed, !!d.messageId);
+            return claimed;
+        }));
+    }
+
+    async send(actor: Actor, id: unknown, body: any) {
+        const { d, ctx } = await this.load(actor, id);
+        Validator.version(d, body?.version);
+        finalEnvelope(d);
+        ready(d, await this.warning(d, ctx));
+        for (const p of d.attachments) if (p.kind === 'DRIVE') await this.current(p, ctx);
+        const claimed = await this.claim(d, actor, ctx);
+        setImmediate(() => void this.deliver(claimed, actor, ctx).catch(() => report(claimed, 'BACKGROUND_ERROR')));
+        return { state: claimed.state, attempt: claimed.attempt, version: claimed.version };
+    }
+
+    private async prepare(d: Dispatch, ctx: Context) {
+        if (d.rawSha256) {
+            const saved = await this.repository.raw(d.messageId!);
+            if (sha256(saved) !== d.rawSha256) throw conflict();
+            checkSize(saved.length);
+            return saved;
+        }
+        const files = [];
+        for (const p of d.attachments) files.push(await this.content(p, ctx));
+        const raw = await compose(d, d.messageId!, d.dateHeader!, files);
+        d.rawSha256 = sha256(raw);
+        d.rawSize = raw.length;
+        await ToolsDb.transaction(async c => {
+            if (await this.repository.storeRaw(c, d, raw, d.rawSha256!) !== 1) throw conflict();
+            await this.repository.attempt(d, { RawSha256: d.rawSha256 }, c);
+        });
+        return raw;
+    }
+
+    async deliver(d: Dispatch, actor: Actor, ctx: Context) {
+        let raw: Buffer;
+        try {
+            raw = await this.prepare(d, ctx);
+            ctx = await this.access(actor, d);
+            ready(d, await this.warning(d, ctx));
+            for (const p of d.attachments) if (p.kind === 'DRIVE') await this.current(p, ctx);
+            finalEnvelope(d);
+        } catch (e) {
+            const error = e instanceof DispatchError ? e.message : 'Nie udało się przygotować wiadomości.';
+            await this.finish(d, ctx.box, 'PRE_FAILURE', { LastError: error });
+            return;
+        }
+
+        // Po utracie odpowiedzi COMMIT nie wysyłamy. Przegląd zawieszonych sprawdzi SmtpStartedAt.
+        const owns = await ToolsDb.transaction<boolean>(async c => {
+            if (await this.repository.startSmtp(c, d) !== 1) return false;
+            await this.repository.attempt(d, { SmtpStartedAt: new Date(), RawSha256: d.rawSha256 }, c);
+            return true;
+        });
+        if (!owns) return;
+        const outcome = await SmtpDispatchGateway.send(ctx.box, d, raw).catch(() => unknown);
+        const sentAt = new Date();
+        const fields = evidence(outcome);
+        const copy = effects(outcome.result).copy;
+        // Zachowaj dowód niezależnie od transakcji pisma. Późny wynik nie zmienia decyzji człowieka.
+        await this.repository.attempt(d, { ...fields, Outcome: outcome.result, FinishedAt: sentAt }).catch(() => report(d, 'HISTORY_ERROR'));
+        const proof = { ...fields, CopyState: 'PENDING', LastError: acceptedButUnsaved };
+        if (copy) await this.repository.evidence(d, proof).catch(() => report(d, 'EVIDENCE_ERROR'));
+        for (const delay of [0, 1000, 5000, 20000]) {
+            if (delay) await wait(delay);
+            try {
+                await this.finish(d, ctx.box, outcome.result, { ...fields, LastError: null }, sentAt);
+                break;
+            } catch {
+                if (delay === 20000) {
+                    report(d, 'RESULT_ERROR');
+                    if (copy) await this.repository.evidence(d, proof).catch(() => report(d, 'EVIDENCE_ERROR'));
+                }
+            }
+        }
+        if (copy) await this.copyRetries(d, actor, raw);
+    }
+
+    private async finish(d: Dispatch, box: Box, event: Event, fields: object, at = new Date(),
+        manual?: { person: number; note: string | null }, recovery = false) {
+        await ToolsDb.transaction(async c => {
+            const letter = d.letterId ? await this.repository.letter(d.letterId, box, c) : undefined;
+            const current = await this.locked(c, d);
+            if (recovery && stalled(current, Date.now()) !== event) return;
+            if (recovery) {
+                fields = { LastError: current.lastError ?? 'Próba przekroczyła 15 minut.' };
+                if (event === 'UNKNOWN') {
+                    const proof = await this.repository.outcome(c, current);
+                    // Częściowego przyjęcia nie wolno potwierdzić jak pełnego, nawet po awarii transakcji.
+                    if (proof?.Outcome === 'PARTIAL') event = 'PARTIAL';
+                    if (proof?.Outcome === 'ACCEPTED' || proof?.Outcome === 'PARTIAL') {
+                        fields = {
+                            LastError: acceptedButUnsaved, SmtpResponse: proof.SmtpResponse,
+                            AcceptedRecipients: proof.AcceptedRecipients, RejectedRecipients: proof.RejectedRecipients,
+                            ...(current.copyState === 'NONE' ? { CopyState: 'PENDING' } : {})
+                        };
+                    }
+                }
+            }
+            const next = transition(current, event, d.attempt);
+            if (manual && (!next || current.version !== d.version || (event === 'RESEND' && current.copyState !== 'NONE'))) throw conflict();
+            if (!next) return;
+            if (manual && current.clarifyReason === 'UNKNOWN') {
+                const proof = await this.repository.outcome(c, current);
+                if (proof?.Outcome === 'PARTIAL' || (proof?.Outcome === 'ACCEPTED' && event === 'RESEND')) throw conflict();
+            }
+            const effect = effects(event);
+            const editor = manual?.person ?? current.claimedBy;
+            const patch = {
+                ...fields,
+                ...(next.state === 'DRAFT' ? { SmtpStartedAt: null, ClaimedAt: null } : {}),
+                ...(effect.closeLetter ? { SentAt: at } : {}),
+                ...(effect.copy && current.copyState === 'NONE' ? { CopyState: 'PENDING' } : {}),
+                ...(manual ? { ResolvedBy: manual.person, ResolutionNote: manual.note } : {}),
+            };
+            if (await this.repository.change(c, current, next, patch) !== 1) throw conflict();
+            if (manual) await this.repository.attempt(d, { ResolvedBy: editor, Resolution: event, ResolutionNote: manual.note, ResolvedAt: new Date() }, c);
+            if (event === 'PRE_FAILURE') await this.repository.attempt(d, { Outcome: event, FinishedAt: new Date() }, c);
+            if (!effect.closeLetter || !d.letterId) return;
+            if (!letter?.isOur || !editor) throw conflict();
+            const comment = `Zlecenie ${d.id}, ${d.messageId}, ${box.address}, adresatów ${d.to.length + d.cc.length}`;
+            await this.letters.markSent(c, d.letterId, current.incomingMailId, warsawDay(at), editor, comment);
+            if (d.repliesToLetterId) {
+                const incoming = await this.repository.letter(d.repliesToLetterId, box, c);
+                if (!incoming || incoming.isOur || !letter.number || letter.number.length > 40) throw conflict();
+                await this.letters.markReplied(c, d.repliesToLetterId, letter.number);
+            }
+        });
+    }
+
+    async resolve(actor: Actor, id: unknown, body: unknown) {
+        const { d, ctx } = await this.load(actor, id);
+        const r = Validator.resolve(body);
+        Validator.version(d, r.version, false);
+        if (d.state !== 'TO_CLARIFY') throw conflict();
+        await this.finish(d, ctx.box, r.event, { LastError: null }, r.sentAt ?? new Date(), { person: actor.user.enviId, note: r.note });
+        if (r.event === 'CONFIRM_SENT' && d.copyState === 'NONE')
+            setImmediate(() => void this.copyRetries(d, actor).catch(() => report(d, 'COPY_ERROR')));
+        return this.get(actor, d.id);
+    }
+
+    private async recover(d: Dispatch, box: Box) {
+        const event = stalled(d, Date.now());
+        if (!event) return false;
+        await this.finish(d, box, event, {}, new Date(), undefined, true);
+        return true;
+    }
+    async details(actor: Actor, id: unknown) {
+        const { d, ctx } = await this.load(actor, id);
+        await this.recover(d, ctx.box);
+        const dto = await this.get(actor, d.id);
+        return { ...dto, attempts: await this.repository.history(d.id) };
+    }
+
+    async retryCopy(actor: Actor, id: unknown) {
+        const { d } = await this.load(actor, id);
+        if (d.copyState !== 'PENDING') throw conflict();
+        setImmediate(() => void this.copyRetries(d, actor).catch(() => report(d, 'COPY_ERROR')));
+        return { copyState: d.copyState };
+    }
+
+    async copyRetries(d: Dispatch, actor: Actor, raw?: Buffer) {
+        for (const delay of [0, 5000, 30000]) {
+            if (delay) await wait(delay);
+            try {
+                const [current] = await this.repository.find({ id: d.id });
+                if (!current || current.attempt !== d.attempt || current.copyState !== 'PENDING') return;
+                const { box } = await this.access(actor, current);
+                await this.copyOnce(current, box, raw);
+                return;
+            } catch (e) {
+                await this.repository.copyFailure(d, e instanceof CopyMismatch).catch(() => report(d, 'COPY_ERROR'));
+                if (e instanceof CopyMismatch) return;
+            }
+        }
+    }
+
+    private async copyOnce(d: Dispatch, box: Box, raw?: Buffer) {
+        const appender = await ImapSentAppender.connect(box);
+        try {
+            const folder = await appender.reader.sentFolderPath();
+            const lock = await new MailboxMessageRepository().tryLock(lockName(box.id, folder));
+            if (!lock) throw conflict();
+            try {
+                const [current] = await this.repository.find({ id: d.id }, lock.conn);
+                if (current?.attempt !== d.attempt || current.copyState !== 'PENDING') return;
+                const { uidValidity } = await appender.reader.openReadOnly(folder);
+                const uid = await appender.ensure(folder, d.messageId!, d.rawSha256!, raw ?? await this.repository.raw(d.messageId!, lock.conn));
+                const ctx = { gateway: appender.reader, mailbox: box, folder, uidValidity, direction: 'OUT' as const, conn: lock.conn };
+                await new MailSyncController().recordOwnSentCopy(ctx, uid, d.messageId!, async (conn, mailId) => {
+                    if (!await this.repository.confirmCopy(conn, d, folder, uidValidity, uid, mailId)) throw new CopyMismatch();
+                });
+            } finally { await lock.release(); }
+        } finally { await appender.reader.logout(); }
+    }
+
+    async retryCopies(ids: number[], deadline: number) {
+        for (const row of await this.repository.pending(ids)) {
+            if (Date.now() >= deadline) break;
+            try {
+                const account = await new SbAccessRepository().getPersonAccount(row.person);
+                const role = account?.systemRoleName as SystemRoleName;
+                if (!account?.isActive || !roleReachesRoute(role, 'POST', '/mailDispatches/' + row.id + '/copy')) continue;
+                const user = { enviId: row.person, systemRoleName: role, systemEmail: account.systemEmail } as Actor['user'];
+                const scope = PROJECT_SCOPED_ROLES.includes(role) ?
+                    { projectOurIds: await ProjectAssignmentRepository.getDataScopeProjectOurIds(row.person) } : undefined;
+                const actor = { user, scope };
+                const { d, ctx } = await this.load(actor, row.id);
+                await this.recover(d, ctx.box);
+                if (d.copyState === 'PENDING') await this.copyRetries(d, actor);
+            } catch { console.error('[MailDispatch]', row.id, 'RETRY_ERROR'); }
+        }
+    }
+}

@@ -1,3 +1,4 @@
+import { assertMutable } from './LetterDispatchGuard';
 import mysql from 'mysql2/promise';
 import { milestoneVisibilitySql } from '../contracts/milestones/sharing/milestoneVisibilitySql';
 import ToolsDate from '../tools/ToolsDate';
@@ -219,10 +220,11 @@ export default class LetterRepository extends BaseRepository<Letter> {
         editedFrom?: string | null
     ): Promise<LetterApprovalResult> {
         const rows = (await ToolsDb.getQueryCallbackAsync(
-            `SELECT Status, IsOur FROM Letters WHERE Id = ? FOR UPDATE`,
+            `SELECT Status, IsOur, (SELECT State FROM MailDispatches WHERE LetterId=Letters.Id FOR UPDATE) AS DispatchState FROM Letters WHERE Id = ? FOR UPDATE`,
             conn,
             [letterId]
         )) as any[];
+        assertMutable(rows[0]?.DispatchState);
         const current: string = rows[0]?.Status ?? '';
         const unchanged = { approved: false, eventAdded: false, status: current };
         if (!rows.length || !rows[0].IsOur) return unchanged;

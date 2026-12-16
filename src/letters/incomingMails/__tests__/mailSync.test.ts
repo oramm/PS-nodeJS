@@ -703,3 +703,24 @@ test.each([
     expect(store.locations.map((l) => l.mailId)).toEqual([1]);
     expect(store.byId(1)).toMatchObject({ syncStatus: 'COMPLETE', msg: { body: 'ALFA', contentHash: expect.any(String) } });
 });
+
+test.each(['before','after','partial'])('własna kopia i synchronizacja %s: jeden wiersz z odciskiem i dwa położenia',async order => {
+    const messageId = '<ps-test@envi.com.pl>';
+    const msg = {uid:1,messageId,body:'Treść'};
+    gateway.folders.Sent.messages = [{...msg,failBody:order==='partial'}];
+    if (order !== 'before') await run();
+    gateway.folders.Sent.messages = [msg];
+    await gateway.openReadOnly('Sent');
+    const confirm = jest.fn();
+    await new MailSyncController(deps()).recordOwnSentCopy({
+        gateway,mailbox:store.boxes[0],folder:'Sent',uidValidity:'20',direction:'OUT',conn:LOCK_CONN,
+    },1,messageId,confirm);
+    expect(confirm).toHaveBeenCalledWith(LOCK_CONN,1);
+    expect(store.mails.get(messageId)?.msg.contentHash).toBeTruthy();
+    expect(store.mails.get(messageId)?.syncStatus).toBe('COMPLETE');
+    store.boxes = [{...store.boxes[0],id:2}];
+    gateway.folders.Sent.messages=[];
+    gateway.folders.INBOX.messages=[{...msg,uid:2}];
+    await run();
+    expect([store.mails.size,store.locations.length]).toEqual([1,2]);
+});

@@ -81,6 +81,7 @@ const defaultDeps = (): MailSyncDeps => ({
 /** Komunikat bez haseł: błędy imapflow nie niosą hasła, a treść odpowiedzi serwera przycinamy. */
 function describeError(error: unknown): string {
     const e = error as any;
+    if (e?.sql || e?.sqlMessage) return 'Nie udało się zapisać wiadomości.';
     if (e?.authenticationFailed) return 'Logowanie do skrzynki odrzucone (sprawdź hasło skrzynki w PS).';
     return clip(e instanceof Error ? e.message : 'Nie udało się połączyć z serwerem poczty.', 400);
 }
@@ -276,7 +277,16 @@ export default class MailSyncController {
         }
     }
 
-    private async save(ctx: FolderContext, meta: RawMeta, message: SyncedMessage): Promise<void> {
+    /** Po zweryfikowaniu SHA całej kopii czytamy ten sam UID przez wspólny dekoder synchronizacji. */
+    async recordOwnSentCopy(ctx: FolderContext, uid: number, messageId: string, confirm: (conn: mysql.PoolConnection, id: number) => Promise<void>) {
+        const [meta] = await ctx.gateway.fetchMeta([uid]);
+        if (meta?.uid !== uid || meta.envelope?.messageId !== messageId) throw new Error('Niezgodna kopia');
+        const message = await this.readMessage(ctx, meta);
+        if (!message.contentHash || !message.cleanDecode) throw new Error('Niepełny odcisk kopii');
+        await this.save(ctx, meta, message, confirm);
+    }
+
+    private async save(ctx: FolderContext, meta: RawMeta, message: SyncedMessage, confirm?: (conn: mysql.PoolConnection, id: number) => Promise<void>): Promise<void> {
         const { store } = this.deps;
         const list = (v: unknown) => (Array.isArray(v) ? v : []);
         const location = {
@@ -297,6 +307,7 @@ export default class MailSyncController {
                     const threadKey = clip(computeThreadKey({ messageId: message.messageId, inReplyTo: message.inReplyTo, references, parentThreadKey: parent }), 255);
                     const stored = await store.storeMessage(conn, { ...message, threadKey }, location, collisionId);
                     await store.adoptChildren(conn, stored.messageId, stored.threadKey);
+                    await confirm?.(conn, stored.incomingMailId);
                 });
                 return;
             } catch (error: any) {
@@ -313,11 +324,12 @@ export default class MailSyncController {
         if (!meta.bodyStructure) throw new Error('Serwer nie oddał struktury wiadomości.');
         const message = this.envelopeOnly(ctx, meta);
         const summary = attachmentsFromBodyStructure(meta.bodyStructure as any);
+        const limit = /^<ps-[0-9a-f-]{36}@envi\.com\.pl>$/i.test(message.messageId) ? 16_777_215 : MAX_PART_BYTES;
         const parts: Array<TextPart & ReturnType<typeof decodeTextPart>> = [];
         let truncated = false;
         try {
             for (const p of summary.textParts) {
-                const got = decodeTextPart(await ctx.gateway.downloadRaw(meta.uid, p.part, MAX_PART_BYTES), p, MAX_PART_BYTES);
+                const got = decodeTextPart(await ctx.gateway.downloadRaw(meta.uid, p.part, limit), p, limit);
                 parts.push({ ...p, ...got });
                 truncated ||= got.truncated;
             }

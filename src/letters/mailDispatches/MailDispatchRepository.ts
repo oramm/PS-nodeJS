@@ -1,15 +1,18 @@
+import { transition } from './dispatchRules';
 import mysql from 'mysql2/promise';
 import BaseRepository from '../../repositories/BaseRepository';
 import ToolsDb from '../../tools/ToolsDb';
 import { Box, Dispatch, Draft, Letter, Location } from './dispatchDraft';
 
 export type Conn = mysql.PoolConnection;
-const json = ['toAddresses','ccAddresses','warnings','attachments','acceptedRecipients','rejectedRecipients'];
+const json = ['toAddresses', 'ccAddresses', 'warnings', 'attachments', 'acceptedRecipients', 'rejectedRecipients'];
 function columns(d: Draft) {
-    return { Kind: d.kind, MailboxId: d.mailboxId, LetterId: d.letterId, RepliesToLetterId: d.repliesToLetterId, SourceMailId: d.sourceMailId,
+    return {
+        Kind: d.kind, MailboxId: d.mailboxId, LetterId: d.letterId, RepliesToLetterId: d.repliesToLetterId, SourceMailId: d.sourceMailId,
         FromName: d.fromName, FromAddress: d.fromAddress, ToAddresses: JSON.stringify(d.to), CcAddresses: JSON.stringify(d.cc),
         Subject: d.subject, BodyText: d.bodyText, Footer: d.footer, InReplyTo: d.inReplyTo, ReferencesHeader: d.referencesHeader,
-        Attachments: JSON.stringify(d.attachments), PdfOlderAck: d.pdfOlderAck, Warnings: JSON.stringify(d.warnings) };
+        Attachments: JSON.stringify(d.attachments), PdfOlderAck: d.pdfOlderAck, Warnings: JSON.stringify(d.warnings)
+    };
 }
 const contracts = `SELECT m.ContractId FROM Letters_Cases lc JOIN Cases c ON c.Id=lc.CaseId
     JOIN Milestones m ON m.Id=c.MilestoneId WHERE lc.LetterId=l.Id`;
@@ -19,7 +22,7 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
 
     protected mapRowToModel(row: any): Dispatch {
         const d: any = {};
-        for (const [k,v] of Object.entries(row)) {
+        for (const [k, v] of Object.entries(row)) {
             const field = k[0].toLowerCase() + k.slice(1);
             d[field === 'toAddresses' ? 'to' : field === 'ccAddresses' ? 'cc' : field] =
                 json.includes(field) ? JSON.parse(String(v ?? '[]')) : v;
@@ -53,44 +56,133 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
                 l.GdDocumentId document,l.RelatedLetterNumber related,
                 (SELECT SignedGdFileId FROM DocumentSignatures WHERE SourceType='LETTER' AND LetterId=l.Id ORDER BY Id DESC LIMIT 1) signed
              FROM Letters l WHERE l.Id=? AND l.ProjectId=? AND (? IS NULL OR ? IN (${contracts})) ${conn ? 'FOR UPDATE' : ''}`,
-            conn,[id,box.projectId,box.contractId,box.contractId]);
+            conn, [id, box.projectId, box.contractId, box.contractId]);
         return (rows as Letter[])[0];
     }
     async recipients(id: number) {
         return (await ToolsDb.getQueryCallbackAsync(
             `SELECT le.LetterRole role, e.Email email FROM Letters_Entities le JOIN Entities e ON e.Id=le.EntityId
-             WHERE le.LetterId=? AND e.Email IS NOT NULL AND e.Email<>''`, undefined, [id])) as {role:string;email:string}[];
+             WHERE le.LetterId=? AND e.Email IS NOT NULL AND e.Email<>''`, undefined, [id])) as { role: string; email: string }[];
     }
     async candidates(box: Box, related: string | null, source: number | null) {
         return (await ToolsDb.getQueryCallbackAsync(
             `SELECT l.Id id,l.Number number FROM Letters l WHERE l.IsOur=0 AND l.ProjectId=?
              AND (l.Number=? OR l.IncomingMailId=?) AND (? IS NULL OR ? IN (${contracts}))`,
-            undefined,[box.projectId,related,source,box.contractId,box.contractId])) as {id:number;number:string}[];
+            undefined, [box.projectId, related, source, box.contractId, box.contractId])) as { id: number; number: string }[];
     }
     async locations(source: number, mailbox: number) {
         return (await ToolsDb.getQueryCallbackAsync(
             `SELECT IncomingMailId sourceMailId,MailboxId mailboxId,Folder folder,CAST(UidValidity AS CHAR) uidValidity,Uid uid
              FROM MailboxMessages WHERE IncomingMailId=? AND MailboxId=? AND DeletedAt IS NULL ORDER BY Id`,
-            undefined,[source,mailbox])) as Location[];
+            undefined, [source, mailbox])) as Location[];
     }
     async person(id: number) {
-        const [row] = await ToolsDb.getQueryCallbackAsync("SELECT CONCAT_WS(' ',Name,Surname) person FROM Persons WHERE Id=?",undefined,[id]) as any[];
+        const [row] = await ToolsDb.getQueryCallbackAsync("SELECT CONCAT_WS(' ',Name,Surname) person FROM Persons WHERE Id=?", undefined, [id]) as any[];
         return row?.person as string | undefined;
     }
     async insertDraft(d: Draft, editor: number) {
         const [result] = await ToolsDb.pool.query<mysql.ResultSetHeader>('INSERT INTO MailDispatches SET ?',
-            [{...columns(d),CreatedBy:editor,UpdatedBy:editor}]);
+            [{ ...columns(d), CreatedBy: editor, UpdatedBy: editor }]);
         return result.insertId;
     }
     async updateDraft(d: Dispatch, editor: number, changed: boolean) {
         const [result] = await ToolsDb.pool.query<mysql.ResultSetHeader>(
             "UPDATE MailDispatches SET ?,Version=Version+1 WHERE Id=? AND State='DRAFT' AND Version=? AND Attempt=?",
-            [{...columns(d), UpdatedBy:editor, ...(changed ? {MessageId:null, RawSha256:null, RawSize:null, DateHeader:null} : {})},d.id,d.version,d.attempt]);
+            [{ ...columns(d), UpdatedBy: editor, ...(changed ? { MessageId: null, RawSha256: null, RawSize: null, DateHeader: null } : {}) }, d.id, d.version, d.attempt]);
         return result.affectedRows;
     }
     async removeDraft(d: Dispatch) {
         const [result] = await ToolsDb.pool.query<mysql.ResultSetHeader>(
-            "DELETE FROM MailDispatches WHERE Id=? AND State='DRAFT' AND Version=? AND Attempt=0",[d.id,d.version]);
+            "DELETE FROM MailDispatches WHERE Id=? AND State='DRAFT' AND Version=? AND Attempt=0", [d.id, d.version]);
         return result.affectedRows;
     }
+    async change(conn: Conn, d: Dispatch, next: NonNullable<ReturnType<typeof transition>>, fields: object) {
+        const [result] = await conn.query<mysql.ResultSetHeader>(
+            `UPDATE MailDispatches SET ?,Version=Version+1 WHERE Id=? AND State=? AND Attempt=? AND Version=?`,
+            [{ ...fields, State: next.state, Attempt: next.attempt, ClarifyReason: next.clarifyReason }, d.id, d.state, d.attempt, d.version]);
+        return result.affectedRows;
+    }
+    async beginAttempt(conn: Conn, d: Dispatch, reused: boolean) {
+        await conn.query(
+            `INSERT INTO MailDispatchAttempts (DispatchId,Attempt,MessageId,ReusedMessageId,ClaimedBy,ClaimedAt)
+             VALUES (?,?,?,?,?,UTC_TIMESTAMP())`,
+            [d.id, d.attempt, reused ? null : d.messageId, reused ? d.messageId : null, d.claimedBy]);
+    }
+    async attempt(d: Dispatch, fields: object, conn?: Conn) {
+        await (conn ?? ToolsDb.pool).query('UPDATE MailDispatchAttempts SET ? WHERE DispatchId=? AND Attempt=?', [fields, d.id, d.attempt]);
+    }
+    async history(id: number) {
+        const [rows] = await ToolsDb.pool.query<mysql.RowDataPacket[]>(
+            `SELECT Attempt attempt,COALESCE(MessageId,ReusedMessageId) messageId,RawSha256 rawSha256,Outcome outcome,
+             SmtpResponse smtpResponse,AcceptedRecipients acceptedRecipients,RejectedRecipients rejectedRecipients,
+             ClaimedBy claimedBy,ClaimedAt claimedAt,SmtpStartedAt smtpStartedAt,FinishedAt finishedAt,
+             ResolvedBy resolvedBy,Resolution resolution,ResolutionNote resolutionNote,ResolvedAt resolvedAt
+             FROM MailDispatchAttempts WHERE DispatchId=? ORDER BY Attempt`, [id]);
+        return rows.map(r => ({ ...r, acceptedRecipients: JSON.parse(r.acceptedRecipients ?? '[]'), rejectedRecipients: JSON.parse(r.rejectedRecipients ?? '[]') }));
+    }
+    async outcome(conn: Conn, d: Dispatch) {
+        const [rows] = await conn.query<mysql.RowDataPacket[]>(
+            'SELECT Outcome,SmtpResponse,AcceptedRecipients,RejectedRecipients FROM MailDispatchAttempts WHERE DispatchId=? AND Attempt=? FOR UPDATE',
+            [d.id, d.attempt]);
+        return rows[0];
+    }
+    async raw(messageId: string, conn?: Conn) {
+        const [rows] = await (conn ?? ToolsDb.pool).query<mysql.RowDataPacket[]>(
+            'SELECT Content FROM MailDispatchRaw WHERE MessageId=? ORDER BY ChunkNumber', [messageId]);
+        return Buffer.concat(rows.map(r => r.Content));
+    }
+    async storeRaw(conn: Conn, d: Dispatch, raw: Buffer, hash: string) {
+        const size = 4 * 1024 * 1024;
+        for (let i = 0; i < raw.length; i += size) {
+            await conn.execute('INSERT INTO MailDispatchRaw (MessageId,ChunkNumber,Content) VALUES (?,?,?)',
+                [d.messageId, i / size, raw.subarray(i, i + size)]);
+        }
+        const [result] = await conn.query<mysql.ResultSetHeader>(
+            "UPDATE MailDispatches SET RawSha256=?,RawSize=? WHERE Id=? AND State='SENDING' AND Attempt=? AND SmtpStartedAt IS NULL",
+            [hash, raw.length, d.id, d.attempt]);
+        return result.affectedRows;
+    }
+
+    async startSmtp(conn: Conn, d: Dispatch) {
+        const [r] = await conn.query<mysql.ResultSetHeader>(
+            `UPDATE MailDispatches SET SmtpStartedAt=UTC_TIMESTAMP()
+             WHERE Id=? AND State='SENDING' AND Attempt=? AND SmtpStartedAt IS NULL AND RawSha256=?`,
+            [d.id, d.attempt, d.rawSha256]);
+        return r.affectedRows;
+    }
+    async evidence(d: Dispatch, fields: object) {
+        await ToolsDb.pool.query(
+            `UPDATE MailDispatches SET ? WHERE Id=? AND Attempt=? AND State IN ('SENDING','TO_CLARIFY') AND CopyState='NONE'`,
+            [fields, d.id, d.attempt]);
+    }
+    async copyFailure(d: Dispatch, failed: boolean) {
+        await ToolsDb.pool.query(
+            `UPDATE MailDispatches SET CopyAttempts=CopyAttempts+1,CopyState=?,CopyError=?
+             WHERE Id=? AND Attempt=? AND CopyState='PENDING'`,
+            [failed ? 'FAILED' : 'PENDING', failed ? 'Niezgodna lub wielokrotna kopia. Wymaga sprawdzenia.' : 'Nie potwierdzono kopii.', d.id, d.attempt]);
+    }
+    async confirmCopy(conn: Conn, d: Dispatch, folder: string, validity: string, uid: number, mailId: number) {
+        const [rows] = await conn.query<mysql.RowDataPacket[]>(
+            `SELECT IncomingMailId FROM MailboxMessages WHERE MailboxId=? AND Folder=? AND UidValidity=? AND Uid=?
+             AND Direction='OUT' AND DeletedAt IS NULL FOR UPDATE`, [d.mailboxId, folder, validity, uid]);
+        if (rows[0]?.IncomingMailId !== mailId) return false;
+        const [result] = await conn.query<mysql.ResultSetHeader>(
+            `UPDATE MailDispatches SET CopyState='OK',CopyAttempts=CopyAttempts+1,CopyError=NULL,SentFolder=?,
+                SentUidValidity=?,SentUid=?,IncomingMailId=?
+             WHERE Id=? AND Attempt=? AND MessageId=? AND CopyState='PENDING'`,
+            [folder, validity, uid, mailId, d.id, d.attempt, d.messageId]);
+        if (result.affectedRows !== 1) return false;
+        await conn.query(`UPDATE Letters l JOIN MailDispatches d ON d.LetterId=l.Id
+            SET l.IncomingMailId=? WHERE d.Id=? AND d.State='SENT' AND l.IncomingMailId IS NULL`, [mailId, d.id]);
+        await conn.query('DELETE FROM MailDispatchRaw WHERE MessageId=?', [d.messageId]);
+        return true;
+    }
+    async pending(ids: number[]) {
+        const [rows] = await ToolsDb.pool.query<mysql.RowDataPacket[]>(
+            `SELECT Id id,ClaimedBy person FROM MailDispatches WHERE
+             (CopyState='PENDING' OR (State='SENDING' AND ClaimedAt<UTC_TIMESTAMP()-INTERVAL 15 MINUTE))
+             ${ids.length ? 'AND MailboxId IN (?)' : ''} ORDER BY UpdatedAt`, ids.length ? [ids] : []);
+        return rows;
+    }
+
 }

@@ -1,3 +1,4 @@
+jest.mock('../../LetterDispatchGuard', () => ({ withMutableLetter: (_id: unknown, work: () => unknown) => work() }));
 jest.mock('../../../tools/ToolsDb');
 jest.mock('../../../tools/ToolsMail');
 jest.mock('../../../mailboxes/MailboxRepository');

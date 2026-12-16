@@ -714,6 +714,7 @@ export async function makeKit(allowlist: TrustedCa[]): Promise<Kit> {
         drive,
         now: () => clock.now,
         // Jak w bazie: blad cofa wszystko, co zapisano w transakcji.
+        withMutableLetter: (_id, work) => work(),
         runInTransaction: async (cb) => {
             const before = {
                 signatures: [...repo.signatures],

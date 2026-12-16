@@ -1,0 +1,53 @@
+import ImapSentAppender, { CopyMismatch } from '../ImapSentAppender';
+import { sha256 } from '../dispatchComposer';
+import MailDispatchRepository from '../MailDispatchRepository';
+
+const id = '<ps-test@envi.com.pl>';
+const raw = Buffer.from('Message-ID: ' + id + '\r\n\r\nTreść\r\n');
+const hash = sha256(raw);
+function fake() {
+    const client = {
+        search: jest.fn().mockResolvedValue([7]),
+        fetchOne: jest.fn().mockResolvedValue({ uid: 7, source: raw }),
+        append: jest.fn(),
+    };
+    return { client, ensure: () => new ImapSentAppender(client as any).ensure('Sent', id, hash, raw) };
+}
+test('utrata odpowiedzi po APPEND, ponowienie po restarcie znajduje te same bajty', async () => {
+    const { client, ensure } = fake();
+    client.search.mockResolvedValueOnce([]);
+    client.append.mockRejectedValueOnce(new Error('socket'));
+    await expect(ensure()).rejects.toThrow('socket');
+    expect(await ensure()).toBe(7);
+    expect(client.append).toHaveBeenCalledTimes(1);
+    expect(client.append).toHaveBeenCalledWith('Sent', raw, ['\\Seen']);
+    expect(client.search).toHaveBeenCalledWith({ header: { 'Message-ID': id } }, { uid: true });
+});
+test('false i błąd SEARCH nie uprawniają do APPEND', async () => {
+    const { client, ensure } = fake();
+    client.search.mockResolvedValueOnce(false).mockRejectedValueOnce(new Error());
+    await expect(ensure()).rejects.toThrow();
+    await expect(ensure()).rejects.toThrow();
+    expect(client.append).not.toHaveBeenCalled();
+});
+test('wielokrotne trafienia, obce ID i inna suma wymagają człowieka', async () => {
+    const { client, ensure } = fake();
+    client.search.mockResolvedValueOnce([7, 8]);
+    await expect(ensure()).rejects.toBeInstanceOf(CopyMismatch);
+    client.fetchOne.mockResolvedValueOnce({ uid: 7, source: Buffer.concat([raw, Buffer.from('x')]) });
+    await expect(ensure()).rejects.toBeInstanceOf(CopyMismatch);
+    const other = Buffer.from('Message-ID: extra' + id + '\r\n\r\n');
+    client.fetchOne.mockResolvedValueOnce({ uid: 7, source: other });
+    await expect(new ImapSentAppender(client as any).ensure('Sent', id, sha256(other), other)).rejects.toBeInstanceOf(CopyMismatch);
+    expect(client.append).not.toHaveBeenCalled();
+});
+test('porcje raw do 4 MiB i weryfikacja rzeczywistego położenia przed usunięciem', async () => {
+    const c = { execute: jest.fn(), query: jest.fn().mockResolvedValueOnce([{ affectedRows: 1 }]).mockResolvedValueOnce([[{ IncomingMailId: 12 }]]) };
+    const r = new MailDispatchRepository();
+    const d = { id: 9, messageId: id, attempt: 7 } as any;
+    const bytes = Buffer.alloc(4194305);
+    await r.storeRaw(c as any, d, bytes, sha256(bytes));
+    expect(c.execute.mock.calls.map(([, args]) => args[2].length)).toEqual([4194304, 1]);
+    expect(await r.confirmCopy(c as any, d, 'Sent', '10', 7, 11)).toBe(false);
+    expect(c.query).toHaveBeenCalledTimes(2);
+});

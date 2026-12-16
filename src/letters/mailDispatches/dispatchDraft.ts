@@ -3,14 +3,16 @@ import type { drive_v3 } from 'googleapis';
 import type { SyncMailbox } from '../incomingMails/MailboxMessageRepository';
 import { AttachmentMeta } from '../incomingMails/mailHeaders';
 import { Message, sha256 } from './dispatchComposer';
-import { Address, addresses, DispatchError, internal, Snapshot } from './dispatchRules';
+import { Address, addresses, CHOOSE_REPLY, DispatchError, internal, replyPrompt, Snapshot } from './dispatchRules';
 
 export type Box = SyncMailbox & { project: string; projectId: number; contractId: number | null };
-export type Letter = { id: number; number: string; isOur: number; description: string; folder: string | null;
-    document: string | null; signed: string | null; related: string | null; status: string };
+export type Letter = {
+    id: number; number: string; isOur: number; description: string; folder: string | null;
+    document: string | null; signed: string | null; related: string | null; status: string
+};
 export type Location = { sourceMailId: number; mailboxId: number; uidValidity: string; folder: string; uid: number };
 export type DrivePin = { kind: 'DRIVE'; gdFileId: string; name: string; mimeType: string; size: number; md5Checksum: string; version: string; modifiedTime: string };
-export type MailPin = Location & AttachmentMeta & { kind: 'MAIL'; encoding?: string };
+export type MailPin = Location & AttachmentMeta & { kind: 'MAIL' };
 export type Pin = DrivePin | MailPin;
 export type Links = { mailboxId: number; letterId: number | null; repliesToLetterId: number | null; sourceMailId: number | null };
 export type Draft = Message & Links & {
@@ -27,8 +29,10 @@ export const key = (pin: Pin) => pin.kind === 'DRIVE' ? 'DRIVE:' + pin.gdFileId 
 export function drivePin(file: drive_v3.Schema$File): DrivePin | null {
     if (!file.id || !file.name || !file.mimeType || file.trashed || file.mimeType.startsWith('application/vnd.google-apps.') ||
         !file.md5Checksum || !file.version || !file.modifiedTime || file.size == null) return null;
-    return { kind: 'DRIVE', gdFileId: file.id, name: file.name, mimeType: file.mimeType, size: Number(file.size),
-        md5Checksum: file.md5Checksum, version: String(file.version), modifiedTime: file.modifiedTime };
+    return {
+        kind: 'DRIVE', gdFileId: file.id, name: file.name, mimeType: file.mimeType, size: Number(file.size),
+        md5Checksum: file.md5Checksum, version: String(file.version), modifiedTime: file.modifiedTime
+    };
 }
 export function checkDrive(pin: DrivePin, current: DrivePin | undefined | null, bytes?: Buffer) {
     if (!current || current.version !== pin.version || current.md5Checksum !== pin.md5Checksum ||
@@ -57,9 +61,15 @@ export function suggestCc(cc: Address[], to: Address[], warnings: string[]) {
     return addresses(cc.filter(a => !internal(a)), to);
 }
 export function view(d: Dispatch, warning: string | null) {
-    const warnings = [...d.warnings];
+    const warnings = d.warnings.map(w => w === CHOOSE_REPLY ? replyPrompt : w);
+    if (d.state === 'DRAFT' && d.letterId && !d.attachments.some(p => p.kind === 'DRIVE'))
+        warnings.push('Wybierz PDF pisma. Jeśli go brakuje, wyeksportuj dokument do PDF.');
+    if (d.state === 'SENT' && d.rejectedRecipients.length)
+        warnings.push('Serwer nie przyjął wszystkich adresatów DW. Sprawdź odrzucone adresy.');
     if ([...d.to, ...d.cc].some(internal)) warnings.push('Wśród adresatów jest adres ENVI.');
     if (warning && warning !== d.pdfOlderAck) warnings.push('Dokument zmieniono po utworzeniu PDF. Potwierdź wersję.');
-    return { ...d, warnings, pdfOlderToken: warning,
-        estimatedSize: d.attachments.reduce((n, p) => n + Math.ceil(p.size / 3) * 4, Buffer.byteLength(d.bodyText + d.footer) * 2) };
+    return {
+        ...d, warnings, needsReplyChoice: d.warnings.includes(CHOOSE_REPLY), pdfOlderToken: warning,
+        estimatedSize: d.attachments.reduce((n, p) => n + Math.ceil(p.size / 3) * 4, Buffer.byteLength(d.bodyText + d.footer) * 2)
+    };
 }

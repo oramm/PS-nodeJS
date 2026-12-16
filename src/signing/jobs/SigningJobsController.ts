@@ -1,3 +1,4 @@
+import type { withMutableLetter } from '../../letters/LetterDispatchGuard';
 import { createHash, randomBytes } from 'crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
@@ -50,6 +51,7 @@ import {
 type Connection = mysql.PoolConnection;
 
 export interface SigningJobsDeps {
+    withMutableLetter: typeof withMutableLetter;
     repository: SigningJobRepository;
     drive: SigningDrive;
     now: () => Date;
@@ -1475,6 +1477,10 @@ export default class SigningJobsController {
         onProgress?: (progress: SigningProgress) => void
     ): Promise<{ status: JobStatus; warnings?: string[] }> {
         const job = await this.loadJobByToken(token);
+        return this.deps.withMutableLetter(job.letterId, () => this.submitPrepared(job,body,onProgress));
+    }
+
+    private async submitPrepared(job: JobRecord, body: unknown, onProgress?: (progress: SigningProgress) => void): Promise<{ status: JobStatus; warnings?: string[] }> {
         this.assertState(job, 'prepared');
         const files = (await this.deps.repository.listFiles(job.id, false)).filter((file) => file.checkCode !== null);
         const signatures = SigningJobValidator.parseSignatures(body, files.length);
@@ -1756,14 +1762,16 @@ export default class SigningJobsController {
         byAgent = false,
         kind?: unknown
     ): Promise<ManualUploadResult> {
-        return this.uploadSignedTo(
-            { type: 'LETTER', id: letterId },
-            personId,
-            file,
-            scope,
-            byAgent,
-            kind === undefined ? undefined : SigningJobValidator.parseSignedKind(kind)
-        );
+        return this.deps.withMutableLetter(letterId, async () => {
+            return this.uploadSignedTo(
+                { type: 'LETTER', id: letterId },
+                personId,
+                file,
+                scope,
+                byAgent,
+                kind === undefined ? undefined : SigningJobValidator.parseSignedKind(kind)
+            );
+        });
     }
 
     /**
@@ -1778,6 +1786,10 @@ export default class SigningJobsController {
         scope?: ProjectScope,
         byAgent = false
     ): Promise<ManualUploadResult> {
+        return this.deps.withMutableLetter(letterId, () => this.registerFromDrive(personId,letterId,body,scope,byAgent));
+    }
+
+    private async registerFromDrive(personId: number, letterId: number, body: unknown, scope: ProjectScope | undefined, byAgent: boolean): Promise<ManualUploadResult> {
         const { gdFileId, kind } = SigningJobValidator.parseRegisterSigned(body);
         const source = await this.resolveSource({ type: 'LETTER', id: letterId }, scope);
         const located = await this.getSourceFile(source, gdFileId);

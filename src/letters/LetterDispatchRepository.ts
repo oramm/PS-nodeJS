@@ -4,6 +4,12 @@ import ToolsDb from '../tools/ToolsDb';
 
 /** Operacje na piśmie pod blokadą w transakcji kontrolera. */
 export default class LetterDispatchRepository {
+    static async dispatchState(conn: mysql.PoolConnection, letterId: number, deleting = false) {
+        const [rows] = await conn.query<mysql.RowDataPacket[]>(
+            'SELECT State FROM MailDispatches WHERE LetterId=? OR (? AND RepliesToLetterId=?) LIMIT 1', [letterId, deleting, letterId]);
+        return rows[0]?.State as string | undefined;
+    }
+
     async lockLetter(conn: mysql.PoolConnection, letterId: number) {
         const rows = (await ToolsDb.getQueryCallbackAsync(
             `SELECT Id, IsOur, Status, IncomingMailId, ProjectId, DATE_FORMAT(CreationDate, '%Y-%m-%d') AS CreationDay FROM Letters WHERE Id = ? FOR UPDATE`,

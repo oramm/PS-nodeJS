@@ -1,5 +1,6 @@
 import { canDisplayInline } from './canDisplayInline';
 export { canDisplayInline } from './canDisplayInline';
+import { withMutableLetter } from '../LetterDispatchGuard';
 import mysql from 'mysql2/promise';
 import { Readable } from 'stream';
 import MailboxController from '../../mailboxes/MailboxController';
@@ -326,13 +327,15 @@ export default class CorrespondenceController {
         const readable = await this.deps.readableMailboxIds(user);
         if (!(await repo.visibleMessage(id, readable))) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
         await this.deps.scope.assertLetterInScope(letterId, scope);
-        if (unlink) {
-            // Odpiąć wolno tylko pismo powiązane z TĄ wiadomością.
-            if (!(await repo.unlinkLetter(letterId, id))) throw new CorrespondenceError('To pismo nie jest powiązane z tą wiadomością.', 409);
-        } else if (!(await repo.linkLetter(letterId, id))) {
-            throw new CorrespondenceError('To pismo ma już powiązany inny mail.', 409);
-        }
-        return { id, letterId, linked: !unlink };
+        return withMutableLetter(letterId, async () => {
+            if (unlink) {
+                // Odpiąć wolno tylko pismo powiązane z TĄ wiadomością.
+                if (!(await repo.unlinkLetter(letterId, id))) throw new CorrespondenceError('To pismo nie jest powiązane z tą wiadomością.', 409);
+            } else if (!(await repo.linkLetter(letterId, id))) {
+                throw new CorrespondenceError('To pismo ma już powiązany inny mail.', 409);
+            }
+            return { id, letterId, linked: !unlink };
+        });
     }
     static setLetter(user: UserData | undefined, scope: ProjectScope | undefined, id: number, body: unknown) {
         return this.shared.setLetter(user, scope, id, body);
@@ -346,30 +349,32 @@ export default class CorrespondenceController {
         const { letterId, mailboxId, locationId } = CorrespondenceValidator.confirmRequest(body);
         const readable = await this.deps.readableMailboxIds(user);
         await this.deps.scope.assertLetterInScope(letterId, scope);
-        return this.deps.transaction(async (conn) => {
-            const { repo } = this.deps;
-            const letter = await repo.lockLetter(conn, letterId);
-            if (!letter || !letter.IsOur) throw new CorrespondenceError('Nie znaleziono naszego pisma.', 404);
-            // Najpierw kopia w Wysłanych tą samą funkcją i na tym samym zbiorze co propozycja (wszystkie czytelne kopie OUT),
-            // dopiero potem projekt pisma: także odpowiedź "już potwierdzone" jej wymaga, a adresaci pochodzą z tej kopii.
-            const location = pickOutLocation(await repo.visibleOutLocations(conn, id, readable), mailboxId);
-            if (!location)
-                throw new CorrespondenceError('Nie da się jednoznacznie wskazać kopii tej wiadomości w Wysłanych (kilka kopii albo różni adresaci) - otwórz ją w skrzynce, z której wyszła.', 409);
-            if (location.locationId !== locationId)
-                throw new CorrespondenceError('Propozycja dotyczyła innej kopii tej wiadomości w Wysłanych niż ta, którą wskazuje serwer. Odśwież widok.', 409);
-            if (!letter.ProjectId || location.projectDbId !== letter.ProjectId)
-                throw new CorrespondenceError('Ta wiadomość leży w Wysłanych skrzynki innego projektu niż projekt pisma.', 409);
-            if (/anul|cancel/i.test(letter.Status)) throw new CorrespondenceError('Pismo jest anulowane.', 409);
-            if (letter.IncomingMailId === id && letter.Status === 'Wysłany') return { id, letterId, status: 'Wysłany', alreadyConfirmed: true };
-            const mail = await repo.mailForMatch(id, conn);
-            if (!mail) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
-            const day = warsawDay(new Date(mail.date));
-            const candidates = await repo.sentCandidates(letter.ProjectId!, day, scope, conn);
-            const match = this.matchOne(mail, location.recipientAddresses, candidates);
-            if (match.letterId !== letterId || !['HIGH', 'LOW'].includes(match.level))
-                throw new CorrespondenceError(`Dopasowanie pisma do maila nie jest już jednoznaczne (${match.reasons.join(' ')}). Odśwież widok.`, 409);
-            await repo.markSent(conn, letterId, id, day, user!.enviId);
-            return { id, letterId, status: 'Wysłany', registrationDate: day, alreadyConfirmed: false };
+        return withMutableLetter(letterId, async () => {
+            return this.deps.transaction(async (conn) => {
+                const { repo } = this.deps;
+                const letter = await repo.lockLetter(conn, letterId);
+                if (!letter || !letter.IsOur) throw new CorrespondenceError('Nie znaleziono naszego pisma.', 404);
+                // Najpierw kopia w Wysłanych tą samą funkcją i na tym samym zbiorze co propozycja (wszystkie czytelne kopie OUT),
+                // dopiero potem projekt pisma: także odpowiedź "już potwierdzone" jej wymaga, a adresaci pochodzą z tej kopii.
+                const location = pickOutLocation(await repo.visibleOutLocations(conn, id, readable), mailboxId);
+                if (!location)
+                    throw new CorrespondenceError('Nie da się jednoznacznie wskazać kopii tej wiadomości w Wysłanych (kilka kopii albo różni adresaci) - otwórz ją w skrzynce, z której wyszła.', 409);
+                if (location.locationId !== locationId)
+                    throw new CorrespondenceError('Propozycja dotyczyła innej kopii tej wiadomości w Wysłanych niż ta, którą wskazuje serwer. Odśwież widok.', 409);
+                if (!letter.ProjectId || location.projectDbId !== letter.ProjectId)
+                    throw new CorrespondenceError('Ta wiadomość leży w Wysłanych skrzynki innego projektu niż projekt pisma.', 409);
+                if (/anul|cancel/i.test(letter.Status)) throw new CorrespondenceError('Pismo jest anulowane.', 409);
+                if (letter.IncomingMailId === id && letter.Status === 'Wysłany') return { id, letterId, status: 'Wysłany', alreadyConfirmed: true };
+                const mail = await repo.mailForMatch(id, conn);
+                if (!mail) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
+                const day = warsawDay(new Date(mail.date));
+                const candidates = await repo.sentCandidates(letter.ProjectId!, day, scope, conn);
+                const match = this.matchOne(mail, location.recipientAddresses, candidates);
+                if (match.letterId !== letterId || !['HIGH', 'LOW'].includes(match.level))
+                    throw new CorrespondenceError(`Dopasowanie pisma do maila nie jest już jednoznaczne (${match.reasons.join(' ')}). Odśwież widok.`, 409);
+                await repo.markSent(conn, letterId, id, day, user!.enviId);
+                return { id, letterId, status: 'Wysłany', registrationDate: day, alreadyConfirmed: false };
+            });
         });
     }
     static confirmSent(user: UserData | undefined, scope: ProjectScope | undefined, id: number, body: unknown) {

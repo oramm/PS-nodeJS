@@ -37,6 +37,9 @@ export function stalled(s: Snapshot & { claimedAt: Date | null }, now: number): 
 
 export type Address = { name: string; address: string };
 export const internal = (a: Address) => /@envi\.com\.pl$/i.test(a.address);
+export const CHOOSE_REPLY = 'CHOOSE_REPLY';
+export const replyPrompt = 'Wskaż pismo źródłowe lub wybierz „To nie jest odpowiedź”. PS oznaczy odpowiedź tylko na jedno pismo.';
+
 export function addresses(input: string | Address[], exclude: Address[] = []): Address[] {
     const seen = new Set(exclude.map(a => a.address.toLowerCase()));
     const parsed = typeof input === 'string' ? addressparser(input, { flatten: true }) : input;
@@ -74,3 +77,17 @@ export const letterSubject = (number: string, description: string) =>
     ('Pismo nr ' + number + ' - ' + description).replace(/[\r\n]+/g, ' ').slice(0, 200);
 export const quote = (body: string) => body.split(/\r?\n/).map(line => '> ' + line).join('\n');
 export const references = (header: string | null, id: string) => [...parseReferences(header).filter(r => r !== id), id].slice(-20).join(' ');
+
+/** Wysłanie choć do jednego DW wymaga kopii, ale nie zamyka pisma. */
+export function effects(result: Event) {
+    return {
+        closeLetter: result === 'ACCEPTED' || result === 'CONFIRM_SENT',
+        copy: result === 'ACCEPTED' || result === 'CONFIRM_SENT' || result === 'PARTIAL',
+    };
+}
+export function ready(d: { subject: string; letterId: number | null; attachments: { kind: string }[]; pdfOlderAck: string | null; warnings: string[] }, warning: string | null) {
+    if (d.warnings.includes(CHOOSE_REPLY)) throw new DispatchError(replyPrompt);
+    if (!d.subject.trim()) throw new DispatchError('Wpisz temat wiadomości.');
+    if (d.letterId && !d.attachments.some(p => p.kind === 'DRIVE')) throw new DispatchError('Dołącz plik pisma.');
+    if (warning && d.pdfOlderAck !== warning) throw new DispatchError('Dokument zmieniono po utworzeniu PDF. Potwierdź wersję.', 409);
+}

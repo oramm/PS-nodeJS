@@ -1,0 +1,222 @@
+import DeliveryController from '../DeliveryController';
+import LetterDispatchRepository from '../../LetterDispatchRepository';
+import NamedLockRepository from '../../../repositories/NamedLockRepository';
+import MailboxController from '../../../mailboxes/MailboxController';
+import ToolsDb from '../../../tools/ToolsDb';
+import SmtpDispatchGateway from '../SmtpDispatchGateway';
+import { withMutableLetter } from '../../LetterDispatchGuard';
+import { sha256 } from '../dispatchComposer';
+import { Dispatch } from '../dispatchDraft';
+import { MAX_RAW } from '../dispatchRules';
+
+jest.mock('../../../tools/ToolsDb');
+jest.mock('../../../mailboxes/MailboxController');
+jest.mock('../SmtpDispatchGateway', () => ({ ...jest.requireActual('../SmtpDispatchGateway'), __esModule: true, default: { send: jest.fn() } }));
+jest.mock('../ImapSentAppender');
+const smtp = SmtpDispatchGateway.send as jest.Mock;
+const actor = { user: { enviId: 3 } } as any;
+const box = { id: 1, address: 'box@test.pl', project: 'P' };
+const ctx = { box } as any;
+const raw = Buffer.from('raw');
+const accepted = { result: 'ACCEPTED', accepted: ['a@test.pl'], rejected: [], response: '250 OK' };
+let d: Dispatch;
+let service: DeliveryController;
+let repo: any;
+let mark: jest.SpyInstance;
+let reply: jest.SpyInstance;
+let work: (() => void)[] = [];
+let approval: string;
+const setup = () => {
+    process.env.MAIL_DISPATCH_RECIPIENT_ALLOWLIST = 'a@test.pl';
+    process.env.MAIL_DISPATCH_MAILBOX_IDS = '1';
+    d = {
+        id: 9, version: 1, mailboxId: 1, fromName: 'Jan | ENVI - P', fromAddress: box.address, letterId: 7,
+        repliesToLetterId: 8, subject: 'Test', bodyText: 'Treść', to: [{ name: '', address: 'a@test.pl' }], cc: [],
+        attachments: [{ kind: 'DRIVE' }], state: 'SENDING', attempt: 1, claimedBy: 3, claimedAt: new Date(), smtpStartedAt: null,
+        messageId: '<ps-test@envi.com.pl>', rawSha256: sha256(raw), copyState: 'NONE', warnings: [], rejectedRecipients: []
+    } as any;
+    approval = 'Zatwierdzony';
+    work = [];
+    jest.spyOn(global, 'setImmediate').mockImplementation(((f: () => void) => work.push(f)) as any);
+    (MailboxController.readableMailboxIds as jest.Mock).mockResolvedValue([1]);
+    jest.spyOn(NamedLockRepository.prototype, 'tryLock').mockResolvedValue({ conn: {} as any, release: jest.fn() });
+    jest.spyOn(LetterDispatchRepository, 'dispatchState').mockResolvedValue(undefined);
+    mark = jest.spyOn(LetterDispatchRepository.prototype, 'markSent').mockResolvedValue();
+    reply = jest.spyOn(LetterDispatchRepository.prototype, 'markReplied').mockResolvedValue();
+    (ToolsDb.transaction as jest.Mock).mockImplementation((fn: any) => fn({}));
+    repo = {
+        letter: jest.fn(async (id: number) => ({ isOur: id === 7, number: '42', status: approval, folder: 'folder' })),
+        boxes: jest.fn(async (ids: number[]) => ids.includes(1) ? [box] : []),
+        find: jest.fn(async () => [{ ...d }]), person: async () => 'Jan',
+        raw: jest.fn().mockResolvedValue(raw), attempt: jest.fn().mockResolvedValue(undefined), beginAttempt: jest.fn(),
+        change: jest.fn(async (_: unknown, old: Dispatch, next: any, patch: any) => {
+            if (old.state !== d.state || old.attempt !== d.attempt || old.version !== d.version) return 0;
+            d = { ...d, ...next, version: d.version + 1, claimedBy: 3, claimedAt: new Date(), smtpStartedAt: patch.SmtpStartedAt ?? null };
+            return 1;
+        }),
+        startSmtp: jest.fn(async () => { d.smtpStartedAt = new Date(); return 1; }),
+        outcome: jest.fn(), evidence: jest.fn().mockResolvedValue(undefined),
+    };
+    service = new DeliveryController(repo);
+    jest.spyOn(service as any, 'access').mockResolvedValue(ctx);
+    jest.spyOn(service as any, 'current').mockResolvedValue(undefined);
+    jest.spyOn(service, 'copyRetries').mockResolvedValue();
+    smtp.mockResolvedValue(accepted);
+};
+beforeEach(setup);
+afterEach(() => {
+    jest.restoreAllMocks(); jest.clearAllMocks();
+    delete process.env.MAIL_DISPATCH_RECIPIENT_ALLOWLIST;
+    delete process.env.MAIL_DISPATCH_MAILBOX_IDS;
+});
+
+test('bramka SMTP: stary proces po cofnięciu, zero wysyłek', async () => {
+    repo.startSmtp.mockResolvedValue(0);
+    await service.deliver({ ...d }, actor, ctx);
+    expect(repo.startSmtp).toHaveBeenCalled();
+    expect(smtp).not.toHaveBeenCalled();
+});
+test.each(['SENDING', 'TO_CLARIFY'])('ochrona pisma %s przed edycją, podpisem i usunięciem', async state => {
+    (LetterDispatchRepository.dispatchState as jest.Mock).mockResolvedValue(state);
+    const change = jest.fn();
+    await expect(withMutableLetter(7, change)).rejects.toMatchObject({ status: 409 });
+    expect(change).not.toHaveBeenCalled();
+});
+test('250 i utrata potwierdzenia COMMIT, jedno SENT i jedna odpowiedź', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    let commits = 0;
+    (ToolsDb.transaction as jest.Mock).mockImplementation(async (fn: any) => {
+        const result = await fn({});
+        if (++commits === 2) throw new Error('utracono COMMIT');
+        return result;
+    });
+    try {
+        const done = service.deliver({ ...d }, actor, ctx);
+        await jest.runAllTimersAsync();
+        await done;
+        expect(mark).toHaveBeenCalledTimes(1);
+        expect(mark.mock.calls[0][5]).not.toMatch(/250|a@test/);
+        expect(reply).toHaveBeenCalledWith({}, 8, '42');
+        expect(d.state).toBe('SENT');
+        expect(service.copyRetries).toHaveBeenCalled();
+    } finally { jest.useRealTimers(); }
+});
+test('baza niedostępna po 250, dowód i kopia mimo awarii zapisu pisma', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    repo.change.mockRejectedValue(new Error('DB'));
+    try {
+        const done = service.deliver({ ...d }, actor, ctx);
+        await jest.runAllTimersAsync();
+        await done;
+        expect(repo.change).toHaveBeenCalledTimes(4);
+        expect(d.state).toBe('SENDING');
+        expect(repo.evidence).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ SmtpResponse: '250 OK', CopyState: 'PENDING' }));
+        expect(service.copyRetries).toHaveBeenCalled();
+    } finally { jest.useRealTimers(); }
+});
+test.each(['PARTIAL', 'REJECTED', 'UNKNOWN'])('wynik %s nie zamyka żadnego pisma', async result => {
+    smtp.mockResolvedValue({ ...accepted, result });
+    await service.deliver({ ...d }, actor, ctx);
+    expect(d).toMatchObject({ state: 'TO_CLARIFY', clarifyReason: result });
+    expect(mark).not.toHaveBeenCalled();
+    expect(reply).not.toHaveBeenCalled();
+    expect(service.copyRetries).toHaveBeenCalledTimes(result === 'PARTIAL' ? 1 : 0);
+});
+test('późne 250 po zawieszeniu, po ręcznym rozstrzygnięciu tylko historia', async () => {
+    const original = { ...d };
+    smtp.mockImplementation(async () => {
+        d.state = 'TO_CLARIFY'; d.clarifyReason = 'UNKNOWN';
+        return accepted;
+    });
+    await service.deliver(original, actor, ctx);
+    expect(mark).toHaveBeenCalledTimes(1);
+    smtp.mockImplementation(async () => { d.state = 'SENT'; return accepted; });
+    await service.deliver(original, actor, ctx);
+    expect(mark).toHaveBeenCalledTimes(1);
+});
+test('dwa przejęcia tej samej wersji, jeden pracownik w tle', async () => {
+    d.state = 'DRAFT'; d.attempt = 0;
+    jest.spyOn(service as any, 'load').mockImplementation(async () => ({ d: { ...d }, ctx: { box, letter: { folder: 'folder' } } }));
+    const requests = await Promise.allSettled([service.send(actor, 9, { version: 1 }), service.send(actor, 9, { version: 1 })]);
+    expect(requests.map(r => r.status === 'fulfilled' ? r.value.state : r.reason.status).sort()).toEqual([409, 'SENDING']);
+    expect(work).toHaveLength(1);
+    const deliver = jest.spyOn(service, 'deliver');
+    work[0]();
+    await deliver.mock.results[0].value;
+    expect(smtp).toHaveBeenCalledTimes(1);
+});
+test('przed przejęciem: odmowa adresata, pliku i niezatwierdzonego pisma', async () => {
+    d.state = 'DRAFT';
+    jest.spyOn(service as any, 'load').mockResolvedValue({ d, ctx: { box, letter: { folder: 'folder' } } });
+    delete process.env.MAIL_DISPATCH_RECIPIENT_ALLOWLIST;
+    await expect(service.send(actor, 9, { version: 1 })).rejects.toMatchObject({ status: 400 });
+    process.env.MAIL_DISPATCH_RECIPIENT_ALLOWLIST = '.*';
+    (service as any).current.mockRejectedValueOnce({ status: 409 });
+    await expect(service.send(actor, 9, { version: 1 })).rejects.toMatchObject({ status: 409 });
+    approval = 'Do poprawy';
+    await expect(service.send(actor, 9, { version: 1 })).rejects.toMatchObject({ status: 409 });
+    expect(repo.beginAttempt).not.toHaveBeenCalled();
+});
+test('brak dostępu i skrzynka poza pilotażem dają 404', async () => {
+    const real = new DeliveryController(repo);
+    process.env.MAIL_DISPATCH_MAILBOX_IDS = '2';
+    await expect(real.get(actor, 9)).rejects.toMatchObject({ status: 404 });
+    process.env.MAIL_DISPATCH_MAILBOX_IDS = '1';
+    (MailboxController.readableMailboxIds as jest.Mock).mockResolvedValue([]);
+    await expect(real.list(actor, { letterId: 7 })).resolves.toEqual([]);
+    await expect(real.get(actor, 9)).rejects.toMatchObject({ status: 404 });
+});
+test('za duży raw odrzucony przed bramką', async () => {
+    const large = Buffer.alloc(MAX_RAW + 1);
+    repo.raw.mockResolvedValue(large);
+    d.rawSha256 = sha256(large);
+    await service.deliver({ ...d }, actor, ctx);
+    expect(d.state).toBe('DRAFT');
+    expect(smtp).not.toHaveBeenCalled();
+});
+test('UNKNOWN: potwierdzenie wymaga daty i podstawy, RESEND zgody', async () => {
+    d.state = 'TO_CLARIFY'; d.clarifyReason = 'UNKNOWN'; d.smtpStartedAt = new Date(); d.copyState = 'OK';
+    for (const action of ['RESEND', 'CONFIRM_SENT'])
+        await expect(service.resolve(actor, 9, { action, version: 1 })).rejects.toMatchObject({ status: 400 });
+    await service.resolve(actor, 9, { action: 'CONFIRM_SENT', basis: 'telefon', sentAt: '2026-01-03T23:10:00Z', version: 1 });
+    expect(mark.mock.calls[0][3]).toBe('2026-01-04');
+    expect(d.state).toBe('SENT');
+    expect(smtp).not.toHaveBeenCalled();
+});
+
+test('po restarcie i podmianie PDF ponowienie kopii nie pobiera pliku z Dysku', async () => {
+    const { default: Appender, CopyMismatch } = await import('../ImapSentAppender');
+    const { default: Store } = await import('../../incomingMails/MailboxMessageRepository');
+    const retry = new DeliveryController(repo);
+    const ensure = jest.fn().mockRejectedValue(new CopyMismatch());
+    const reader = { sentFolderPath: async () => 'Sent', openReadOnly: async () => ({ uidValidity: '1' }), logout: jest.fn() };
+    (Appender.connect as jest.Mock).mockResolvedValue({ reader, ensure });
+    jest.spyOn(Store.prototype, 'tryLock').mockResolvedValue({ conn: {} as any, release: jest.fn() });
+    const content = jest.spyOn(retry as any, 'content');
+    repo.copyFailure = jest.fn().mockResolvedValue(undefined);
+    d.smtpStartedAt = new Date();
+    d.state = 'SENT';
+    d.copyState = 'PENDING';
+    await retry.copyRetries(d, actor);
+    expect(ensure).toHaveBeenCalledWith('Sent', d.messageId, d.rawSha256, raw);
+    expect(repo.copyFailure).toHaveBeenCalledWith(d, true);
+    expect(content).not.toHaveBeenCalled();
+    expect(smtp).not.toHaveBeenCalled();
+});
+test('RESEND nie wysyła samoczynnie i wyklucza spóźnione 250 poprzedniej próby', async () => {
+    d.state = 'TO_CLARIFY'; d.clarifyReason = 'UNKNOWN'; d.smtpStartedAt = new Date();
+    const previous = { ...d };
+    await service.resolve(actor, 9, { action: 'RESEND', acceptDuplicateRisk: true, version: 1 });
+    expect(d.state).toBe('DRAFT');
+    expect(smtp).not.toHaveBeenCalled();
+    await (service as any).finish(previous, box, 'ACCEPTED', {});
+    expect(mark).not.toHaveBeenCalled();
+    expect(d.attempt).toBe(2);
+});
+test('dwie osoby rozstrzygają UNKNOWN, jedna wygrywa', async () => {
+    d.state = 'TO_CLARIFY'; d.clarifyReason = 'UNKNOWN'; d.smtpStartedAt = new Date();
+    const resolve = () => service.resolve(actor, 9, { action: 'CONFIRM_SENT', basis: 'telefon', sentAt: '2026-01-03T23:10:00Z', version: 1 });
+    const results = await Promise.allSettled([resolve(), resolve()]);
+    expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+    expect(mark).toHaveBeenCalledTimes(1);
+});

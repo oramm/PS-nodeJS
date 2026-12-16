@@ -1,8 +1,10 @@
 import { Reason } from './dispatchRules';
 
 export type Outcome = { result: Reason | 'ACCEPTED'; accepted: string[]; rejected: string[]; response: string };
-type Reply = { code?: string; command?: string; responseCode?: number; response?: string; recipient?: string;
-    rejectedErrors?: Reply[]; accepted?: string[]; rejected?: string[] };
+type Reply = {
+    code?: string; command?: string; responseCode?: number; response?: string; recipient?: string;
+    rejectedErrors?: Reply[]; accepted?: string[]; rejected?: string[]
+};
 
 const negative = (r: Reply) => !!r.responseCode && r.responseCode >= 400 && r.responseCode < 600 &&
     r.response?.split(/\r?\n/).pop()?.startsWith(r.responseCode + ' ');
