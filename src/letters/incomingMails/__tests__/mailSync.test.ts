@@ -74,6 +74,7 @@ class FakeStore implements MailSyncStore {
     view(r?: Row): ExistingMail | undefined {
         return r && {
             id: r.id, messageId: r.msg.messageId, contentHash: r.msg.contentHash, syncStatus: r.syncStatus,
+            body: r.msg.body, subject: r.msg.subject, from: r.msg.from, date: r.msg.date,
             locations: this.locations.filter((l) => l.mailId === r.id).length, bodyEmpty: r.msg.body === '', toEmpty: r.msg.to === '',
             envelopeCleared: r.msg.account === CLEARED_ACCOUNT,
         };
@@ -588,14 +589,13 @@ test('r5 B1: przerwany strumien (65 536 z 70 000 B) - sama koperta PARTIAL bez o
     expect(derived.msg.contentHash).not.toBeNull();
 });
 
-test('r5 B4: wiersz z pismem po cofnieciu 006 (koperta wyczyszczona) odzyskuje temat, nadawce i skrzynke z synchronizacji', async () => {
+test('po cofnięciu 006 brak treści i koperty nie wystarcza do przejęcia wiersza z pismem', async () => {
     store.mails.set('<a@x>', { id: 1, syncStatus: null, msg: { messageId: '<a@x>', account: CLEARED_ACCOUNT, subject: '', from: '', to: '', cc: '', date: new Date(0), inReplyTo: null, referencesHeader: null, threadKey: '<a@x>', body: '', html: null, size: null, attachments: null, contentHash: null, cleanDecode: false, bodyTruncated: false, status: 'COMPLETE' } });
     gateway.folders.INBOX.messages = [{ uid: 1, messageId: '<a@x>', body: 'treść' }];
     await run();
-    expect(store.byId(1)!.msg).toMatchObject({ account: 'p1', body: 'treść' });
-    expect(store.byId(1)!.msg.subject).not.toBe('');
-    expect(store.byId(1)!.msg.from).not.toBe('');
-    expect(store.byId(1)!.msg.date.getTime()).not.toBe(0);
+    expect(store.byId(1)!.msg).toMatchObject({ account: CLEARED_ACCOUNT, body: '' });
+    expect(store.byId(2)!.msg).toMatchObject({ account: 'p1', body: 'treść' });
+    expect(store.locations.map(l => l.mailId)).toEqual([2]);
 });
 
 // ---- runda 6
@@ -693,15 +693,24 @@ test.each([
 
 test.each([
     ['utf-8', 'ALFA'],
-    ['utf-8', '=EF=BB=BFALFA=EF=BF=BD'],
+    ['utf-8', '=EF=BB=BFALFA=EF=BF=BD', 'ALFA\uFFFD'],
     ['utf-16', '=FE=FF=00A=00L=00F=00A'],
-])('r8: poprawne dekodowanie (%s, %s) pozwala przejąć wiersz agenta', async (charset, body) => {
-    addAgentMail('ALFA');
+])('r8: poprawne dekodowanie (%s, %s) i zgodna treść pozwalają przejąć wiersz agenta', async (charset, body, original = 'ALFA') => {
+    addAgentMail(original);
     gateway.folders.INBOX.messages = [{ uid: 1, messageId: '<a@x>', charset, encoding: 'quoted-printable', body }];
     await run();
     expect(store.mails.size).toBe(1);
     expect(store.locations.map((l) => l.mailId)).toEqual([1]);
-    expect(store.byId(1)).toMatchObject({ syncStatus: 'COMPLETE', msg: { body: 'ALFA', contentHash: expect.any(String) } });
+    expect(store.byId(1)).toMatchObject({ syncStatus: 'COMPLETE', msg: { body: original, contentHash: expect.any(String) } });
+});
+
+test('poprawne UTF-8 i wspólny Message-ID: BETA nie przejmuje wiersza ALFA', async () => {
+    addAgentMail('ALFA');
+    gateway.folders.INBOX.messages = [{ uid: 1, messageId: '<a@x>', charset: 'utf-8', body: 'BETA' }];
+    await run();
+    expect(store.byId(1)).toMatchObject({ syncStatus: null, msg: { body: 'ALFA', contentHash: null } });
+    expect(store.byId(2)!.msg).toMatchObject({ body: 'BETA', cleanDecode: true, contentHash: expect.any(String) });
+    expect(store.locations.map(l => l.mailId)).toEqual([2]);
 });
 
 test.each(['before','after','partial'])('własna kopia i synchronizacja %s: jeden wiersz z odciskiem i dwa położenia',async order => {

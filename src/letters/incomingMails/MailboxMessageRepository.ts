@@ -13,15 +13,11 @@ export type SyncState = { uidValidity: string; lastUid: number };
 
 export type SyncedMessage = IncomingMessage & {
     account: string;
-    subject: string;
-    from: string;
     to: string;
     cc: string;
-    date: Date;
     inReplyTo: string | null;
     referencesHeader: string | null;
     replyTo?: string | null;
-    body: string;
     html: string | null;
     size: number | null;
     attachments: string | null;
@@ -298,10 +294,13 @@ export default class MailboxMessageRepository extends NamedLockRepository {
 }
 
 const MAIL_COLUMNS = `im.Id AS id, im.MessageId AS messageId, im.ContentHash AS contentHash, im.SyncStatus AS syncStatus,
+    IF(im.SyncStatus IS NULL, im.Body, NULL) AS agentBody, im.Subject AS subject, im.\`From\` AS sender,
+    DATE_FORMAT(im.Date, '%Y-%m-%dT%H:%i:%sZ') AS dateUtc,
     (SELECT COUNT(*) FROM MailboxMessages l WHERE l.IncomingMailId = im.Id) AS locations, im.Body = '' AS bodyEmpty, im.\`To\` = '' AS toEmpty,
     im.Account = '${CLEARED_ACCOUNT}' AS envelopeCleared`;
 
 const toExisting = (r: any): ExistingMail => ({
+    body: r.agentBody ?? '', subject: r.subject ?? '', from: r.sender ?? '', date: new Date(r.dateUtc ?? 0),
     id: r.id, messageId: r.messageId, contentHash: r.contentHash ?? null, syncStatus: r.syncStatus ?? null,
     locations: Number(r.locations), bodyEmpty: !!Number(r.bodyEmpty), toEmpty: !!Number(r.toEmpty),
     envelopeCleared: !!Number(r.envelopeCleared),

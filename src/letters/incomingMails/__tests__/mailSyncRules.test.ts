@@ -1,12 +1,24 @@
 import { decideCollision, decideStore, planFill, safeCursor, SYNC_WRITTEN_ON_INSERT, validDate } from '../mailSyncRules';
 
+const content = { body: ' ALFA\r\n test ', subject: 'Temat', from: 'a@x.pl', date: new Date('2026-12-16T12:00Z') };
 const row = (o: Partial<Parameters<typeof decideStore>[1] & object> = {}) =>
-    ({ id: 2, messageId: '<a>', contentHash: 'h1', syncStatus: 'COMPLETE' as const, locations: 1, bodyEmpty: false, toEmpty: false, envelopeCleared: false, ...o });
-const msg = (o: object = {}) => ({ messageId: '<a>', threadKey: '<a>', contentHash: 'h1' as string | null, cleanDecode: true, status: 'COMPLETE' as const, ...o }) as Parameters<typeof decideStore>[0];
+    ({ ...content, id: 2, messageId: '<a>', contentHash: 'h1', syncStatus: 'COMPLETE' as const, locations: 1, bodyEmpty: false, toEmpty: false, envelopeCleared: false, ...o });
+const msg = (o: object = {}) => ({ ...content, body: 'ALFA\ttest', messageId: '<a>', threadKey: '<a>', contentHash: 'h1' as string | null, cleanDecode: true, status: 'COMPLETE' as const, ...o }) as Parameters<typeof decideStore>[0];
 const partial = msg({ contentHash: null, status: 'PARTIAL' });
 
 /** Reguły kolizji, nadpisywania PARTIAL i uzupełniania testowane bez SQL (runda 2 pkt 21, runda 3 pkt 2, 6, 17, 18). */
 describe('decideStore', () => {
+    test('bez treści wymagane są temat, nadawca i data z tolerancją jednej minuty', () => {
+        const empty = row({ body: '', bodyEmpty: true, contentHash: null, syncStatus: null, locations: 0 });
+        for (const delta of [-60000, 60000]) {
+            expect(decideStore(msg({ date: new Date(+content.date + delta) }), undefined, empty))
+                .toMatchObject({ action: 'update', fill: { refillBody: true } });
+        }
+        for (const change of [{ date: new Date(+content.date + 60001) }, { subject: 'Inny' }, { from: 'b@x.pl' }])
+            expect(decideStore(msg(change), undefined, empty)).toEqual({ action: 'collision' });
+        for (const missing of [{ date: new Date(0) }, { from: '' }, { subject: '' }])
+            expect(decideStore(msg(missing), undefined, { ...empty, ...missing })).toEqual({ action: 'collision' });
+    });
     test('to samo polozenie: ten sam wiersz; PARTIAL nadpisywany tylko pelna trescia', () => {
         expect(decideStore(msg(), row({ id: 4, syncStatus: 'PARTIAL', contentHash: null }), undefined)).toMatchObject({ action: 'update', id: 4, fill: { overwrite: true, syncStatus: 'COMPLETE' } });
         expect(decideStore(partial, row({ id: 4, syncStatus: 'PARTIAL', contentHash: null }), undefined)).toMatchObject({ action: 'update', id: 4, fill: { overwrite: false, syncStatus: 'PARTIAL' } });

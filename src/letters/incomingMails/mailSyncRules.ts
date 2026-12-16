@@ -5,9 +5,10 @@
  */
 
 type SyncStatus = 'COMPLETE' | 'PARTIAL';
+type MailText = { body: string; subject: string; from: string; date: Date };
 
 /** Wiersz IncomingMails znaleziony po położeniu albo po Message-ID. */
-export type ExistingMail = {
+export type ExistingMail = MailText & {
     id: number;
     /** Zapisany klucz: przy wierszu kolizyjnym pochodny, nie Message-ID z nagłówka. */
     messageId: string;
@@ -23,7 +24,7 @@ export type ExistingMail = {
     envelopeCleared: boolean;
 };
 
-export type IncomingMessage = {
+export type IncomingMessage = MailText & {
     messageId: string;
     threadKey: string;
     /** NULL przy PARTIAL i przy treści uciętej: bez pełnej treści nie da się porównać wiadomości. */
@@ -96,12 +97,24 @@ export function planFill(row: Pick<ExistingMail, 'syncStatus' | 'bodyEmpty' | 't
     };
 }
 
+const normalized = (text: string) => text.replace(/\s+/g, ' ').trim();
+
+function matchesAgentMail(row: ExistingMail, message: IncomingMessage): boolean {
+    const body = normalized(row.body);
+    if (body) return body === normalized(message.body);
+    const subject = normalized(row.subject);
+    const from = normalized(row.from);
+    return !!subject && !!from && subject === normalized(message.subject) && from === normalized(message.from)
+        && row.date.getTime() > 0 && message.date.getTime() > 0
+        && Math.abs(row.date.getTime() - message.date.getTime()) <= 60_000;
+}
+
 /**
  * Gdzie zapisać wiadomość:
  * - to samo położenie już jest w bazie -> ten sam wiersz, z jego zapisanym kluczem (także pochodnym po kolizji);
  *   ponowienie PARTIAL nadpisuje pustą treść;
  * - brak wiersza z tym Message-ID -> nowy wiersz;
- * - wiersz agenta bez położeń przyjmuje tylko pełną wiadomość z odciskiem i bez błędów dekodowania znaków;
+ * - wiersz agenta wymaga zgodności treści albo, przy jej braku, tematu, nadawcy i daty;
  * - ten sam pełny odcisk treści -> ta sama wiadomość w innym miejscu (np. Odebrane i Wysłane);
  * - w każdym innym razie (inny odcisk albo nie da się porównać: sama koperta, treść ucięta - także wobec dawnej koperty)
  *   -> kolizja: osobny wiersz pod kluczem pochodnym. Wątpliwość rozstrzyga się na korzyść rozdzielenia,
@@ -117,7 +130,8 @@ export function decideStore(message: IncomingMessage, byLocation: ExistingMail |
     const update = (): StoreDecision => ({ action: 'update', id: existing.id, messageId: message.messageId, threadKey: message.threadKey, fill: planFill(existing, message, false) });
     // Wiadomość niepełna albo ucięta nigdy nie łączy się z innym wierszem.
     if (!message.contentHash) return { action: 'collision' };
-    if (existing.syncStatus === null && existing.locations === 0 && message.cleanDecode) return update();
+    if (existing.syncStatus === null && existing.locations === 0 && !existing.contentHash
+        && message.cleanDecode && matchesAgentMail(existing, message)) return update();
     if (existing.contentHash === message.contentHash) return update();
     return { action: 'collision' };
 }
