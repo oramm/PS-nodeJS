@@ -29,7 +29,7 @@ export type Draft = Message & Links & {
 };
 export type Dispatch = Draft & Snapshot & {
     id: number; version: number; messageId: string | null; dateHeader: Date | null; rawSize: number | null; rawSha256: string | null;
-    copyState: 'NONE' | 'PENDING' | 'OK' | 'FAILED'; claimedBy: number | null; claimedAt: Date | null;
+    claimedBy: number | null; claimedAt: Date | null;
     sentAt: Date | null; incomingMailId: number | null; smtpResponse: string | null;
     acceptedRecipients: string[]; rejectedRecipients: string[]; lastError: string | null; resolutionNote: string | null;
 };

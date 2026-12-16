@@ -18,7 +18,7 @@ test('tylko pełna odmowa MAIL FROM, wszystkich RCPT lub końca DATA', () => {
     for (const code of ['ETIMEDOUT', 'ESOCKET', 'ECONNECTION', err.code]) expect(outcome({ ...err, code })).toBe('UNKNOWN');
 });
 test('przejścia odrzucają stare wyniki, cofnięcie unieważnia próbę, SENT nieodwracalny', () => {
-    const s: Snapshot = { state: 'SENDING', attempt: 2, smtpStartedAt: new Date(), clarifyReason: null };
+    const s: Snapshot = { state: 'SENDING', attempt: 2, smtpStartedAt: new Date(), clarifyReason: null, copyState: 'NONE' };
     expect(transition(s, 'ACCEPTED', 1)).toBeNull();
     expect(transition(s, 'ACCEPTED', 2)?.state).toBe('SENT');
     expect(transition({ ...s, state: 'SENT' }, 'REJECTED', 2)).toBeNull();
@@ -29,11 +29,13 @@ test('przejścia odrzucają stare wyniki, cofnięcie unieważnia próbę, SENT n
     const partial: Snapshot = { ...unknown, clarifyReason: 'PARTIAL' };
     expect(transition(partial, 'CONFIRM_SENT', 2)?.state).toBe('SENT');
     expect(transition(partial, 'BACK_TO_DRAFT', 2)).toMatchObject({ state: 'DRAFT', attempt: 3 });
+    expect(transition({ ...partial, copyState: 'PENDING' }, 'BACK_TO_DRAFT', 2)).toBeNull();
+    expect(transition({ ...partial, copyState: 'PENDING' }, 'CONFIRM_SENT', 2)?.state).toBe('SENT');
     expect(transition(partial, 'RESEND', 2)).toBeNull();
     expect(transition(partial, 'ACCEPTED', 2)).toBeNull();
 });
 test('przed SMTP limit biegnie od przejęcia, potem od rozpoczęcia transmisji', () => {
-    const preparing = { state: 'SENDING' as const, attempt: 2, clarifyReason: null, smtpStartedAt: null, claimedAt: new Date(0) };
+    const preparing = { state: 'SENDING' as const, attempt: 2, clarifyReason: null, smtpStartedAt: null, claimedAt: new Date(0), copyState: 'NONE' as const };
     expect(stalled(preparing, 900000)).toBeNull();
     expect(stalled(preparing, 900001)).toBe('PRE_FAILURE');
     const sending = { ...preparing, smtpStartedAt: new Date(840000) };

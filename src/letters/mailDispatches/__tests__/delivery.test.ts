@@ -309,8 +309,17 @@ describe.each(['PARTIAL', 'UNKNOWN'] as const)('częściowe przyjęcie, powód %
         await expect(withMutableLetter(7, async () => true)).resolves.toBe(true);
         expect(smtp).not.toHaveBeenCalled();
     });
-    test('powrót nie wysyła ponownie i nie przypisuje starej kopii do nowej próby', async () => {
-        d.copyState = 'OK';
+    test('kopia w toku blokuje powrót także wtedy, gdy jej stan zmienił się tuż przed blokadą wiersza', async () => {
+        repo.find.mockResolvedValueOnce([{ ...d }]);
+        d.copyState = 'PENDING';
+        await expect(service.resolve(actor, 9, { action: 'BACK_TO_DRAFT', version: 1 }))
+            .rejects.toMatchObject({ status: 409, message: expect.stringMatching(/kopi.*Wysłanych/) });
+        expect(repo.change).not.toHaveBeenCalled();
+        expect(repo.attempt).not.toHaveBeenCalled();
+        expect(smtp).not.toHaveBeenCalled();
+    });
+    test.each(['OK', 'FAILED'] as const)('po wyniku kopii %s powrót nie wysyła ponownie i nie przenosi kopii', async copy => {
+        d.copyState = copy;
         await service.resolve(actor, 9, { action: 'BACK_TO_DRAFT', version: 1 });
         expect(d).toMatchObject({ state: 'DRAFT', attempt: 2 });
         expect(repo.change.mock.calls[0][3]).toMatchObject({ MessageId: null, RawSha256: null, CopyState: 'NONE', IncomingMailId: null });

@@ -9,11 +9,18 @@ export const unavailable = () => new DispatchError('Nie znaleziono zlecenia lub 
 export type State = 'DRAFT' | 'SENDING' | 'SENT' | 'TO_CLARIFY';
 export type Reason = 'PARTIAL' | 'REJECTED' | 'UNKNOWN';
 export type Event = 'CLAIM' | 'PRE_FAILURE' | 'ACCEPTED' | Reason | 'BACK_TO_DRAFT' | 'CONFIRM_SENT' | 'RESEND';
-export type Snapshot = { state: State; attempt: number; clarifyReason: Reason | null; smtpStartedAt: Date | null };
+export type Snapshot = {
+    state: State; attempt: number; clarifyReason: Reason | null; smtpStartedAt: Date | null;
+    copyState: 'NONE' | 'PENDING' | 'OK' | 'FAILED';
+};
+
+export function pendingCopyBlocksReturn(s: Snapshot, event: Event) {
+    return event === 'BACK_TO_DRAFT' && s.state === 'TO_CLARIFY' && s.clarifyReason === 'PARTIAL' && s.copyState === 'PENDING';
+}
 
 /** Brak przejścia oznacza brak prawa do zmiany zlecenia (wynik nadal trafia do historii próby). */
 export function transition(s: Snapshot, event: Event, attempt: number) {
-    if (s.attempt !== attempt) return null;
+    if (s.attempt !== attempt || pendingCopyBlocksReturn(s, event)) return null;
     const next = (state: State, clarifyReason: Reason | null = null) =>
         ({ state, clarifyReason, attempt: attempt + Number(state === 'SENDING' || state === 'DRAFT') });
     if (s.state === 'DRAFT' && event === 'CLAIM') return next('SENDING');

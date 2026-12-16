@@ -12,7 +12,7 @@ import MailSyncController from '../incomingMails/MailSyncController';
 import { warsawDay } from '../incomingMails/matchSentLetter';
 import { compose, sha256 } from './dispatchComposer';
 import { Box, Dispatch, sameReplySource } from './dispatchDraft';
-import { checkSize, conflict, DispatchError, effects, Event, ready, stalled, STALLED_MINUTES, transition } from './dispatchRules';
+import { checkSize, conflict, DispatchError, effects, Event, pendingCopyBlocksReturn, ready, stalled, STALLED_MINUTES, transition } from './dispatchRules';
 import ImapSentAppender, { CopyMismatch } from './ImapSentAppender';
 import MailDispatchController, { Actor, Context } from './MailDispatchController';
 import { Conn } from './MailDispatchRepository';
@@ -163,6 +163,8 @@ export default class DeliveryController extends MailDispatchController {
             const proof = manual && current.clarifyReason === 'UNKNOWN' ? await this.repository.outcome(c, current) : undefined;
             const snapshot = proof?.Outcome === 'PARTIAL' ? { ...current, clarifyReason: 'PARTIAL' as const } : current;
             const next = transition(snapshot, event, d.attempt);
+            if (manual && pendingCopyBlocksReturn(snapshot, event))
+                throw new DispatchError('Do szkicu możesz wrócić, gdy PS zapisze kopię w Wysłanych lub zgłosi błąd kończący próby zapisu.', 409);
             if (manual && (!next || current.version !== d.version || (event === 'RESEND' && current.copyState !== 'NONE'))) throw conflict();
             if (!next) return;
             if (proof?.Outcome === 'ACCEPTED' && event === 'RESEND') throw conflict();
