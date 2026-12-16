@@ -15,7 +15,9 @@ import CorrespondenceController, { canDisplayInline, CorrespondenceDeps } from '
 import CorrespondenceValidator from '../CorrespondenceValidator';
 
 const user = (enviId: number, role: SystemRoleName): UserData => ({ enviId, systemEmail: `u${enviId}@envi.com.pl`, userName: 'x', picture: '', systemRoleName: role, systemRoleId: 1 });
-const outLoc = (mailboxId: number, recipientAddresses: string) => ({ mailboxId, projectDbId: 50, incomingMailId: 3, folder: 'Sent', direction: 'OUT', deletedAt: null, recipientAddresses });
+const outLoc = (mailboxId: number, recipientAddresses: string, extra: object = {}) => ({
+    locationId: mailboxId * 10, mailboxId, projectDbId: 50, incomingMailId: 3, folder: 'Sent', direction: 'OUT', deletedAt: null, recipientAddresses, toText: recipientAddresses, ccText: null, ...extra,
+});
 const mailbox = (id: number, code: string, projectOurId: string | null = 'A', passwordVersion: number | null = 1) => ({ id, code, address: `${code}@envi.com.pl`, projectOurId, passwordVersion, projectId: id, contractId: null });
 
 describe('MailboxController.readableMailboxIds', () => {
@@ -189,7 +191,7 @@ describe('CorrespondenceController', () => {
             markLetterSent: jest.fn(),
         });
         await expect(controller.confirmSent(u, undefined, 3, { letterId: 8 })).rejects.toMatchObject({ status: 409 });
-        expect(repo.visibleOutLocations).toHaveBeenCalledWith(undefined, 3, [1], 50); // położenie w skrzynce projektu PISMA
+        expect(repo.visibleOutLocations).toHaveBeenCalledWith(undefined, 3, [1]); // wszystkie czytelne kopie OUT, projekt pisma sprawdzany po wyborze
         repo.visibleOutLocations.mockResolvedValue([outLoc(1, 'klient@gmina.pl')]);
         Object.assign(repo, {
             mailForMatch: jest.fn().mockResolvedValue({ id: 3, date: new Date('2026-12-10T10:00:00Z'), subject: 'Pismo 7093', attachments: null }),
@@ -226,7 +228,7 @@ describe('CorrespondenceController', () => {
         const scope = { projectOurIds: [] as string[] } as any;
         Object.assign(repo, {
             listThreads: jest.fn().mockResolvedValue([{ id: 3, subject: 'Pismo 7093', from: 'p@envi', to: 'k@g.pl', cc: null, date: new Date('2026-12-10T10:00:00Z'), caseId: null, attachments: null }]),
-            locations: jest.fn().mockResolvedValue([{ incomingMailId: 3, mailboxId: 1, folder: 'Sent', direction: 'OUT', deletedAt: null, recipientAddresses: 'k@g.pl' }]),
+            locations: jest.fn().mockResolvedValue([{ locationId: 1, incomingMailId: 3, mailboxId: 1, folder: 'Sent', direction: 'OUT', deletedAt: null, recipientAddresses: 'k@g.pl' }]),
             mailboxes: jest.fn().mockResolvedValue([{ mailboxId: 1, address: 'p@envi', projectId: 50, projectOurId: 'A', contractId: null, projectDbId: 50 }]),
             syncStates: jest.fn().mockResolvedValue([]), letters: jest.fn().mockResolvedValue([]), caseIdsOfLetters: jest.fn().mockResolvedValue([]), cases: jest.fn().mockResolvedValue([]),
             sentCandidates: jest.fn().mockResolvedValue([]),
@@ -278,8 +280,8 @@ describe('CorrespondenceController', () => {
         Object.assign(repo, {
             listThreads: jest.fn().mockResolvedValue([{ id: 3, subject: 'Pismo 7093', from: 'p@envi', to: '', cc: null, date: new Date('2026-12-10T10:00:00Z'), caseId: null, attachments: null }]),
             locations: jest.fn().mockResolvedValue([
-                { incomingMailId: 3, mailboxId: 1, folder: 'Sent', direction: 'OUT', deletedAt: null, recipientAddresses: 'a@gmina.pl' },
-                { incomingMailId: 3, mailboxId: 2, folder: 'Sent', direction: 'OUT', deletedAt: null, recipientAddresses: 'b@gmina.pl' },
+                { locationId: 1, incomingMailId: 3, mailboxId: 1, folder: 'Sent', direction: 'OUT', deletedAt: null, recipientAddresses: 'a@gmina.pl' },
+                { locationId: 2, incomingMailId: 3, mailboxId: 2, folder: 'Sent', direction: 'OUT', deletedAt: null, recipientAddresses: 'b@gmina.pl' },
             ]),
             mailboxes: jest.fn().mockResolvedValue([
                 { mailboxId: 1, address: 'p1@envi', projectId: 50, projectOurId: 'A', contractId: null, projectDbId: 50 },
@@ -319,6 +321,75 @@ describe('CorrespondenceController', () => {
         await expect(controller.confirmSent(u, undefined, 3, { letterId: 8, mailboxId: 1 })).rejects.toMatchObject({ status: 409 }); // adresat kopii 1 inny
         expect(repo.markLetterSent).not.toHaveBeenCalled();
         expect(await controller.confirmSent(u, undefined, 3, { letterId: 8, mailboxId: 2 })).toMatchObject({ status: 'Wysłany' });
+    });
+
+    // ---- runda 4
+    const listRepo = (locations: object[], mailboxes: object[], candidates: object[] = []) =>
+        Object.assign(repo, {
+            // `to`/`cc` w wierszu udają wspólne pola wiadomości (adresaci pierwszej zapisanej kopii, np. z cudzej skrzynki): nie mogą trafić na ekran
+            listThreads: jest.fn().mockResolvedValue([{ id: 3, subject: 'Pismo 7093', from: 'p@envi', to: 'Cudza kopia <c@x>', cc: 'cudze-dw@x', date: new Date('2026-12-10T10:00:00Z'), caseId: null, attachments: null }]),
+            locations: jest.fn().mockResolvedValue(locations),
+            mailboxes: jest.fn().mockResolvedValue(mailboxes),
+            syncStates: jest.fn().mockResolvedValue([]), letters: jest.fn().mockResolvedValue([]), caseIdsOfLetters: jest.fn().mockResolvedValue([]), cases: jest.fn().mockResolvedValue([]),
+            sentCandidates: jest.fn().mockResolvedValue(candidates),
+        });
+    const confirmRepo = (copies: object[]) =>
+        Object.assign(repo, {
+            lockLetter: jest.fn().mockResolvedValue({ Id: 8, IsOur: 1, Status: 'Zatwierdzony', IncomingMailId: null, ProjectId: 50, CreationDay: '2026-12-05' }),
+            visibleOutLocations: jest.fn().mockResolvedValue(copies),
+            mailForMatch: jest.fn().mockResolvedValue({ id: 3, date: new Date('2026-12-10T10:00:00Z'), subject: 'Pismo 7093', attachments: null }),
+            sentCandidates: jest.fn().mockResolvedValue([{ id: 8, number: '7093', creationDay: '2026-12-05', status: 'Zatwierdzony', incomingMailId: null, entityEmails: ['klient@gmina.pl'] }]),
+            markLetterSent: jest.fn(),
+        });
+    const box = (mailboxId: number, projectDbId: number) => ({ mailboxId, address: `p${mailboxId}@envi`, projectId: projectDbId, projectOurId: 'A', contractId: null, projectDbId });
+
+    test('r4 blad 2: Do i DW z kopii czytelnej - przy wskazanej skrzynce z niej, bez wskazania z kopii o najnizszym numerze', async () => {
+        listRepo(
+            [
+                { locationId: 7, incomingMailId: 3, mailboxId: 2, folder: 'INBOX', direction: 'IN', deletedAt: null, recipientAddresses: 'b@x', toText: 'B <b@x>', ccText: 'cc-b@x' },
+                { locationId: 4, incomingMailId: 3, mailboxId: 1, folder: 'INBOX', direction: 'IN', deletedAt: null, recipientAddresses: 'a@x', toText: 'A <a@x>', ccText: null },
+            ],
+            [box(1, 50), box(2, 60)],
+        );
+        let [dto] = await controller.list(u, undefined, { orConditions: [{ folder: 'INBOX', mailboxId: 2 }] });
+        expect([dto.to, dto.cc]).toEqual(['B <b@x>', 'cc-b@x']);
+        [dto] = await controller.list(u, undefined, { orConditions: [{ folder: 'INBOX' }] });
+        expect([dto.to, dto.cc]).toEqual(['A <a@x>', null]);
+        // osoba czytająca tylko skrzynkę 2: repozytorium oddaje wyłącznie jej kopię, więc i adresatów tylko z niej
+        repo.locations.mockResolvedValue([{ locationId: 7, incomingMailId: 3, mailboxId: 2, folder: 'INBOX', direction: 'IN', deletedAt: null, recipientAddresses: 'b@x', toText: 'B <b@x>', ccText: null }]);
+        [dto] = await controller.list(u, undefined, { orConditions: [{ folder: 'INBOX' }] });
+        expect(dto.to).toBe('B <b@x>');
+    });
+
+    test('r4 blad 3: kopie OUT w skrzynkach dwoch projektow bez wskazania - brak propozycji i 409, choc tylko jedna jest w projekcie pisma', async () => {
+        const copies = [outLoc(1, 'klient@gmina.pl'), outLoc(2, 'klient@gmina.pl', { projectDbId: 60 })];
+        listRepo(copies, [box(1, 50), box(2, 60)], [{ id: 8, number: '7093', creationDay: '2026-12-05', status: 'Zatwierdzony', incomingMailId: null, entityEmails: ['klient@gmina.pl'] }]);
+        const [dto] = await controller.list(u, undefined, { orConditions: [{ folder: 'SENT' }] });
+        expect(dto._sentMatch).toBeUndefined();
+        confirmRepo(copies);
+        await expect(controller.confirmSent(u, undefined, 3, { letterId: 8 })).rejects.toMatchObject({ status: 409 });
+        expect(repo.markLetterSent).not.toHaveBeenCalled();
+        // wskazana skrzynka projektu pisma: zgodnie z propozycją
+        expect(await controller.confirmSent(u, undefined, 3, { letterId: 8, mailboxId: 1 })).toMatchObject({ status: 'Wysłany' });
+    });
+
+    test('r4 blad 3: dwie kopie OUT w tej samej skrzynce o roznych adresatach - brak propozycji i 409; ci sami adresaci - pierwsza', async () => {
+        const copies = [outLoc(1, 'inny@gmina.pl', { locationId: 11 }), outLoc(1, 'klient@gmina.pl', { locationId: 12 })];
+        listRepo(copies, [box(1, 50)], [{ id: 8, number: '7093', creationDay: '2026-12-05', status: 'Zatwierdzony', incomingMailId: null, entityEmails: ['klient@gmina.pl'] }]);
+        const [dto] = await controller.list(u, undefined, { orConditions: [{ folder: 'SENT', mailboxId: 1 }] });
+        expect(dto._sentMatch).toBeUndefined();
+        confirmRepo(copies);
+        await expect(controller.confirmSent(u, undefined, 3, { letterId: 8, mailboxId: 1 })).rejects.toMatchObject({ status: 409 });
+        expect(repo.markLetterSent).not.toHaveBeenCalled();
+        const same = [outLoc(1, 'klient@gmina.pl', { locationId: 11 }), outLoc(1, 'klient@gmina.pl', { locationId: 12 })];
+        confirmRepo(same);
+        expect(await controller.confirmSent(u, undefined, 3, { letterId: 8, mailboxId: 1 })).toMatchObject({ status: 'Wysłany' });
+    });
+
+    test('r4 blad 3: wybrana kopia w skrzynce innego projektu niz pismo - 409 po wyborze', async () => {
+        confirmRepo([outLoc(2, 'klient@gmina.pl', { projectDbId: 60 })]);
+        await expect(controller.confirmSent(u, undefined, 3, { letterId: 8 })).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/innego projektu/) });
+        expect(repo.markLetterSent).not.toHaveBeenCalled();
     });
 });
 
@@ -371,5 +442,26 @@ describe('CorrespondenceRepository - SQL', () => {
         expect(sql).toMatch(/clc\.CaseId = 77 AND EXISTS \(SELECT 1 FROM Letters_Cases lc [\s\S]*cl\.Id AND c\.ProjectOurId IN \('ABC'\)\) AND EXISTS [\s\S]*fcc\.MilestoneId AND sk\.ProjectOurId IN \('ABC'\)/);
         await repo.listThreads([{ folder: 'INBOX', caseId: 77 }], [1], { projectOurIds: [] }, 200);
         expect(lastSql()).toMatch(/fc\.Id = 77 AND 0\)/);
+    });
+    test('r4 blad 2: lista nie bierze Do i DW ze wspolnych pol; szukanie po adresatach tylko w czytelnych kopiach', async () => {
+        await repo.listThreads([{ folder: 'INBOX', searchText: 'klient' }], [2], undefined, 200);
+        let sql = lastSql();
+        expect(sql).not.toMatch(/im\.`To`|im\.Cc/);
+        expect(sql).toMatch(/EXISTS \(SELECT 1 FROM MailboxMessages rm WHERE rm\.IncomingMailId = im\.Id AND rm\.MailboxId IN \(2\) AND \(rm\.ToText LIKE '%klient%' OR rm\.CcText LIKE '%klient%'\)\)/);
+        await repo.listThreads([{ folder: 'INBOX', searchText: 'klient', mailboxId: 2 }], [1, 2], undefined, 200);
+        expect(lastSql()).toMatch(/rm\.MailboxId IN \(1, 2\) AND rm\.MailboxId = 2 AND \(rm\.ToText LIKE/);
+        await repo.threadMessages(3, [2]);
+        expect(lastSql()).not.toMatch(/im\.`To`|im\.Cc/);
+        await repo.locations([3], [2]);
+        sql = lastSql();
+        expect(sql).toMatch(/ToText AS toText, CcText AS ccText/);
+        expect(sql).toMatch(/MailboxId IN \(2\)/);
+    });
+
+    test('r4 blad 3: kopie OUT do potwierdzenia bez zawezenia do projektu pisma', async () => {
+        await repo.visibleOutLocations(undefined, 3, [1, 2]);
+        const sql = lastSql();
+        expect(sql).toMatch(/mm\.Direction = 'OUT' AND mm\.DeletedAt IS NULL AND mm\.MailboxId IN \(1, 2\) ORDER BY mm\.Id/);
+        expect(sql).not.toMatch(/COALESCE\(mb\.ProjectId, pk\.Id\) = /);
     });
 });

@@ -87,11 +87,25 @@ export function matchSentLetter(mail: SentMatchMail, candidates: SentMatchCandid
     return none('Brak pasującego pisma.');
 }
 
+type Copy = { locationId: number; direction: 'IN' | 'OUT'; mailboxId: number; deletedAt: unknown; recipientAddresses: string | null };
+
 /**
- * Kopia w Wysłanych, dla której liczy się propozycję, adresatów i potwierdzenie: w skrzynce, którą osoba ogląda,
- * a bez wskazania - jedyna nieusunięta kopia OUT. Kilka kopii bez wskazania = brak propozycji (nie zgadujemy projektu).
+ * Jedna reguła wyboru kopii w Wysłanych dla propozycji i dla potwierdzenia, na zbiorze wszystkich czytelnych kopii OUT
+ * (przed zawężeniem do projektu pisma). Bez wskazanej skrzynki - tylko jedyna kopia; ze wskazaną - kopia tej skrzynki,
+ * o ile wszystkie jej kopie mają tych samych adresatów. Niejednoznaczność = brak kopii: brak propozycji i odmowa potwierdzenia.
  */
-export function pickOutLocation<T extends { direction: 'IN' | 'OUT'; mailboxId: number; deletedAt: unknown }>(locations: T[], mailboxId?: number): T | undefined {
-    const out = locations.filter((l) => l.direction === 'OUT' && !l.deletedAt);
-    return mailboxId ? out.find((l) => l.mailboxId === mailboxId) : out.length === 1 ? out[0] : undefined;
+export function pickOutLocation<T extends Copy>(locations: T[], mailboxId?: number): T | undefined {
+    const out = locations.filter((l) => l.direction === 'OUT' && !l.deletedAt).sort((a, b) => a.locationId - b.locationId);
+    if (!mailboxId) return out.length === 1 ? out[0] : undefined;
+    const own = out.filter((l) => l.mailboxId === mailboxId);
+    return own.length && new Set(own.map((l) => l.recipientAddresses ?? '')).size === 1 ? own[0] : undefined;
+}
+
+/**
+ * Kopia, z której pokazuje się adresatów (Do, DW): przy wskazanej skrzynce - jej kopia, inaczej (i gdy jej tam nie ma)
+ * czytelna kopia o najniższym numerze położenia. `locations` to wyłącznie kopie czytelne dla osoby.
+ */
+export function pickRecipientCopy<T extends Pick<Copy, 'locationId' | 'mailboxId'>>(locations: T[], mailboxId?: number): T | undefined {
+    const sorted = [...locations].sort((a, b) => a.locationId - b.locationId);
+    return (mailboxId ? sorted.find((l) => l.mailboxId === mailboxId) : undefined) ?? sorted[0];
 }

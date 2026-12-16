@@ -1,7 +1,7 @@
 import { createHash } from 'crypto';
 import mysql from 'mysql2/promise';
 import ToolsDb from '../../tools/ToolsDb';
-import { decideCollision, decideStore, ExistingMail, FillPlan } from './mailSyncRules';
+import { decideCollision, decideStore, ExistingMail, FillPlan, MAX_COLLISION_DEPTH, SYNC_WRITTEN_ON_INSERT } from './mailSyncRules';
 
 type Conn = mysql.PoolConnection | undefined;
 
@@ -40,6 +40,9 @@ export type SyncedLocation = {
     internalDate: Date | null;
     /** Adresy Do i DW z koperty tej kopii (małe litery, spacja): kopie jednej wiadomości mogą mieć różnych adresatów. */
     recipientAddresses: string;
+    /** Do i DW tej kopii do wyświetlenia i szukania (z nazwami): ekran nie pokazuje adresatów cudzej kopii. */
+    toText: string;
+    ccText: string;
 };
 
 export type StoreResult = { incomingMailId: number; messageId: string; threadKey: string; collision: boolean };
@@ -154,7 +157,9 @@ export default class MailboxMessageRepository {
     async statuses(ids: number[]): Promise<MailboxStatus[]> {
         if (!ids.length) return [];
         const rows = (await ToolsDb.getQueryCallbackAsync(
-            `SELECT MailboxId, MIN(LastAttemptAt) AS LastAttemptAt, IF(SUM(LastSuccessAt IS NULL) > 0, NULL, MIN(LastSuccessAt)) AS LastSuccessAt,
+            // Sukces skrzynki tylko, gdy oba foldery (Odebrane i Wysłane) mają wiersz zakończonego przebiegu; próba = najnowsza.
+            `SELECT MailboxId, MAX(LastAttemptAt) AS LastAttemptAt,
+                IF(SUM(LastSuccessAt IS NULL) > 0 OR SUM(Folder = 'INBOX') = 0 OR SUM(Folder <> 'INBOX') = 0, NULL, MIN(LastSuccessAt)) AS LastSuccessAt,
                 MAX(LastError) AS LastError
              FROM MailboxSyncStates WHERE MailboxId IN (?) GROUP BY MailboxId`,
             undefined,
@@ -250,19 +255,22 @@ export default class MailboxMessageRepository {
         )) as any[];
         let decision = decideStore(message, known && toExisting(known), await this.byMessageId(conn, message.messageId));
         const collision = decision.action === 'collision';
-        if (decision.action === 'collision') {
-            const derived = collisionId(message.messageId);
-            decision = decideCollision(message, derived, await this.byMessageId(conn, derived));
+        // Zajęty klucz pochodny bez zgodnego odcisku: kolejny klucz pochodny (od poprzedniego), deterministycznie dla tego położenia.
+        for (let depth = 0, key = message.messageId; decision.action === 'collision' && depth < MAX_COLLISION_DEPTH; depth++) {
+            key = collisionId(key);
+            decision = decideCollision(message, key, await this.byMessageId(conn, key));
         }
-        if (decision.action === 'collision') throw new Error('Nierozstrzygnięta kolizja Message-ID.'); // tylko dla typu: decideCollision kolizji nie zwraca
+        if (decision.action === 'collision') throw new Error(`Kolizja Message-ID ${message.messageId}: ${MAX_COLLISION_DEPTH} kolejne klucze pochodne zajęte inną treścią.`);
         const current = { ...message, messageId: decision.messageId, threadKey: decision.threadKey };
         const id = decision.action === 'update' ? (await this.fillExisting(conn, decision.id, current, decision.fill), decision.id) : await this.insert(conn, current);
         await ToolsDb.getQueryCallbackAsync(
-            `INSERT INTO MailboxMessages (MailboxId, Folder, Direction, UidValidity, Uid, IncomingMailId, InternalDate, RecipientAddresses)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-             ON DUPLICATE KEY UPDATE RecipientAddresses = COALESCE(RecipientAddresses, VALUES(RecipientAddresses))`,
+            `INSERT INTO MailboxMessages (MailboxId, Folder, Direction, UidValidity, Uid, IncomingMailId, InternalDate, RecipientAddresses, ToText, CcText)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE RecipientAddresses = COALESCE(RecipientAddresses, VALUES(RecipientAddresses)),
+                ToText = COALESCE(ToText, VALUES(ToText)), CcText = COALESCE(CcText, VALUES(CcText))`,
             conn,
-            [location.mailboxId, location.folder, location.direction, location.uidValidity, location.uid, id, sqlDate(location.internalDate), location.recipientAddresses],
+            [location.mailboxId, location.folder, location.direction, location.uidValidity, location.uid, id, sqlDate(location.internalDate), location.recipientAddresses,
+                location.toText, location.ccText],
         );
         return { incomingMailId: id, messageId: current.messageId, threadKey: current.threadKey, collision };
     }
@@ -275,11 +283,11 @@ export default class MailboxMessageRepository {
     private async insert(conn: Conn, m: SyncedMessage): Promise<number> {
         const result = (await ToolsDb.getQueryCallbackAsync(
             `INSERT INTO IncomingMails (MessageId, Account, Subject, Body, \`From\`, \`To\`, Date, Cc, InReplyTo, ReferencesHeader, ThreadKey,
-                Html, Size, Attachments, ContentHash, SyncStatus, BodyTruncated)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                Html, Size, Attachments, ContentHash, SyncStatus, BodyTruncated, SyncWrittenFields)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             conn,
             [m.messageId, m.account, m.subject, m.body, m.from, m.to, sqlDate(m.date), m.cc, m.inReplyTo, m.referencesHeader,
-                m.threadKey, m.html, m.size, m.attachments, m.contentHash, m.status, m.bodyTruncated ? 1 : 0],
+                m.threadKey, m.html, m.size, m.attachments, m.contentHash, m.status, m.bodyTruncated ? 1 : 0, SYNC_WRITTEN_ON_INSERT.join(',')],
         )) as any;
         return result.insertId;
     }
@@ -292,6 +300,11 @@ export default class MailboxMessageRepository {
         const fill = FILL_IF_NULL.filter((c) => !plan.overwrite || !['Html', 'Attachments', 'ContentHash'].includes(c));
         const sets = ['ThreadKey = ?', 'SyncStatus = ?', ...fill.map((c) => `${c} = COALESCE(${c}, ?)`)];
         const params: unknown[] = [m.threadKey, plan.syncStatus, ...fill.map((c) => values[c])];
+        if (plan.syncWritten.length) {
+            // Kolumna SET: powtórzona wartość jest pomijana, więc dopisanie jest idempotentne.
+            sets.push("SyncWrittenFields = CONCAT_WS(',', NULLIF(SyncWrittenFields, ''), ?)");
+            params.push(plan.syncWritten.join(','));
+        }
         if (plan.refillBody) {
             sets.push('Body = ?', 'BodyTruncated = ?');
             params.push(m.body, m.bodyTruncated ? 1 : 0);

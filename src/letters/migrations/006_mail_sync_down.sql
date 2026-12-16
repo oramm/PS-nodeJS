@@ -2,14 +2,18 @@
 -- Stary backend nie zna polozen, wiec kazdy wiersz IncomingMails zostawiony z trescia z synchronizacji wygladalby dla niego
 -- jak zwykla koperta skilla. Dlatego:
 --   - wiersze zalozone przez synchronizacje (AgentRegisteredAt NULL) bez pisma - usuniete (odtwarzalne ponownym przebiegiem);
---   - takie wiersze z pismem - zostaja (klucz obcy pisma), ale bez tresci i adresatow;
---   - wiersze skilla (AgentRegisteredAt ustawione) - zostaja bez zmian.
+--   - w pozostalych wierszach tresc i Do zapisane przez synchronizacje (znacznik SyncWrittenFields) - wyczyszczone, takze
+--     w wierszu przejetym przez skill i w dawnej kopercie uzupelnionej synchronizacja; tresc wpisana przez skill zostaje.
 -- Celowo NIE cofamy: utf8mb4 (powrot do utf8mb3 zamienia emoji na '?'), dlugosci `To` (skrocenie ucina adresy)
 -- ani binarnego MessageId (porownanie bez wielkosci liter moze trafic w unikalny indeks i przerwac cofniecie).
 -- Stary backend dziala z tymi typami bez zmian.
 DELETE im FROM IncomingMails im
 WHERE im.AgentRegisteredAt IS NULL AND NOT EXISTS (SELECT 1 FROM Letters l WHERE l.IncomingMailId = im.Id);
-UPDATE IncomingMails SET Body = '', `To` = '', LastUpdated = LastUpdated WHERE AgentRegisteredAt IS NULL;
+UPDATE IncomingMails
+SET Body = IF(FIND_IN_SET('Body', SyncWrittenFields) > 0, '', Body),
+    `To` = IF(FIND_IN_SET('To', SyncWrittenFields) > 0, '', `To`),
+    LastUpdated = LastUpdated
+WHERE SyncWrittenFields IS NOT NULL AND SyncWrittenFields <> '';
 
 DROP TABLE IF EXISTS MailboxMessages;
 DROP TABLE IF EXISTS MailboxSyncStates;
@@ -30,6 +34,7 @@ ALTER TABLE IncomingMails
     DROP COLUMN IF EXISTS ContentHash,
     DROP COLUMN IF EXISTS AgentRegisteredAt,
     DROP COLUMN IF EXISTS SyncStatus,
-    DROP COLUMN IF EXISTS BodyTruncated;
+    DROP COLUMN IF EXISTS BodyTruncated,
+    DROP COLUMN IF EXISTS SyncWrittenFields;
 ALTER TABLE Letters
     MODIFY COLUMN IncomingMailId int(11) DEFAULT NULL COMMENT 'Koperta pisma przychodzacego: mail, z ktorego pismo zarejestrowano. NULL przy pismach wychodzacych i przy pismach wprowadzonych recznie.';

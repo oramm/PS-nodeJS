@@ -178,10 +178,14 @@ export default class MailSyncController {
             }
             const ctx: FolderContext = { gateway, mailbox, folder, direction, uidValidity: opened.uidValidity, conn };
 
+            // UID nieoddany przez serwer także przy ponowieniu PARTIAL odbiera folderowi sukces (`held`).
+            const held: number[] = [];
             for (const uid of await store.partialUids(conn, mailbox.id, folder, opened.uidValidity, PARTIAL_RETRY)) {
-                if (this.deps.now() >= deadline) return this.stopOnBudget(conn, mailbox, folder);
+                if (this.deps.now() >= deadline) return this.stopOnBudget(conn, mailbox, folder, held);
                 await store.markRetried(conn, mailbox.id, folder, opened.uidValidity, uid);
-                await this.processUids(ctx, [uid], deadline);
+                const retried = await this.processUids(ctx, [uid], deadline);
+                held.push(...retried.held);
+                if (retried.outOfTime) return this.stopOnBudget(conn, mailbox, folder, held);
             }
 
             // Nowe UID-y. Kursor nie mija UID-u, którego serwer nie oddał (`held`), ale dalsze UID-y są zapisywane;
@@ -189,7 +193,6 @@ export default class MailSyncController {
             const known = new Set(await store.liveUids(conn, mailbox.id, folder, opened.uidValidity));
             const uids = (await gateway.searchUidsFrom(state.lastUid + 1)).filter((uid) => uid > state!.lastUid);
             const settled = new Set(uids.filter((uid) => known.has(uid)));
-            const held: number[] = [];
             let cursor = state.lastUid;
             for (let i = 0; i < uids.length; i += BATCH) {
                 if (this.deps.now() >= deadline) return this.stopOnBudget(conn, mailbox, folder, held);
@@ -277,6 +280,7 @@ export default class MailSyncController {
         const location = {
             mailboxId: ctx.mailbox.id, folder: ctx.folder, direction: ctx.direction, uidValidity: ctx.uidValidity, uid: meta.uid,
             internalDate: validDate(meta.internalDate), recipientAddresses: envelopeAddresses(list(meta.envelope?.to), list(meta.envelope?.cc)).join(' '),
+            toText: message.to, ccText: message.cc,
         };
         const collisionId = (id: string) => {
             console.error(`[MAILSYNC] Kolizja Message-ID ${id}: ta sama wartość u różnych wiadomości, zapis pod kluczem pochodnym.`);
@@ -307,18 +311,12 @@ export default class MailSyncController {
         if (!meta.bodyStructure) throw new Error('Serwer nie oddał struktury wiadomości.');
         const message = this.envelopeOnly(ctx, meta);
         const summary = attachmentsFromBodyStructure(meta.bodyStructure as any);
-        let plain = '';
-        let html: string | null = null;
+        const parts: Array<{ part: string; type: string; text: string }> = [];
         let truncated = false;
         try {
-            if (summary.textPart) {
-                const got = await ctx.gateway.downloadText(meta.uid, summary.textPart.part, MAX_PART_BYTES);
-                plain = got.text;
-                truncated ||= got.truncated;
-            }
-            if (summary.htmlPart) {
-                const got = await ctx.gateway.downloadText(meta.uid, summary.htmlPart.part, MAX_PART_BYTES);
-                html = got.text;
+            for (const p of summary.textParts) {
+                const got = await ctx.gateway.downloadText(meta.uid, p.part, MAX_PART_BYTES);
+                parts.push({ ...p, text: got.text });
                 truncated ||= got.truncated;
             }
         } catch (error) {
@@ -326,7 +324,9 @@ export default class MailSyncController {
             console.error(`[MAILSYNC] ${ctx.mailbox.code}/${ctx.folder} UID ${meta.uid}: treść niepobrana: ${describeError(error)}`);
             return { ...message, attachments: attachmentsJson(summary.attachments) };
         }
-        // Odcisk z właściwej części MIME (text/plain, a w braku - surowy text/html, nie tekst wyszukiwarki).
+        const plain = parts.find((p) => p.part === summary.textPart?.part)?.text ?? '';
+        const html = parts.find((p) => p.part === summary.htmlPart?.part)?.text ?? null;
+        // Odcisk ze wszystkich części tekstowych (z typem, bez normalizacji): pusta część text/plain nie ukrywa różnic w HTML.
         // Treść ucięta nie daje odcisku: taka wiadomość z żadną inną się nie łączy (decideStore).
         const hash = truncated
             ? null
@@ -335,7 +335,7 @@ export default class MailSyncController {
                   from: message.from,
                   date: message.date,
                   subject: message.subject,
-                  text: summary.textPart ? plain : html ?? '',
+                  parts: parts.map(({ type, text }) => ({ type, text })),
                   attachments: summary.attachments,
               });
         const body = summary.textPart ? plain : html ? htmlToSearchText(html) : '';

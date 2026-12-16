@@ -39,10 +39,11 @@ ALTER TABLE IncomingMails
     ADD COLUMN IF NOT EXISTS Size int unsigned NULL,
     ADD COLUMN IF NOT EXISTS Attachments mediumtext NULL COMMENT 'JSON [{part, filename, contentType, size, inline, cid?}], tylko metadane; pliki z IMAP na zadanie.',
     ADD COLUMN IF NOT EXISTS CaseId int(11) NULL,
-    ADD COLUMN IF NOT EXISTS ContentHash char(64) NULL COMMENT 'SHA-256 z Message-ID, From, Date, Subject, tresci tekstowej i listy zalacznikow; NULL przy PARTIAL. Wykrywa ten sam Message-ID u dwoch roznych wiadomosci.',
+    ADD COLUMN IF NOT EXISTS ContentHash char(64) NULL COMMENT 'SHA-256 z Message-ID, From, Date, Subject, wszystkich czesci text/plain i text/html (z typem, bez normalizacji) i listy zalacznikow; NULL przy PARTIAL i tresci ucietej. Wykrywa ten sam Message-ID u dwoch roznych wiadomosci.',
     ADD COLUMN IF NOT EXISTS AgentRegisteredAt datetime NULL COMMENT 'Kiedy mail przerobil skill rejestracji pism. NULL = wiersz zalozyla synchronizacja, skill jeszcze go nie widzial.',
     ADD COLUMN IF NOT EXISTS SyncStatus enum('COMPLETE','PARTIAL') NULL COMMENT 'PARTIAL = zapisano sama koperte, tresc do ponownego pobrania. NULL = wiersz agenta.',
-    ADD COLUMN IF NOT EXISTS BodyTruncated tinyint(1) NOT NULL DEFAULT 0;
+    ADD COLUMN IF NOT EXISTS BodyTruncated tinyint(1) NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS SyncWrittenFields set('Body','To') NULL COMMENT 'Kolumny tresci zapisane przez synchronizacje (takze w wierszu przejetym potem przez skill albo w dawnej kopercie uzupelnionej synchronizacja): cofniecie 006 czysci dokladnie je.';
 
 ALTER TABLE IncomingMails
     ADD KEY IF NOT EXISTS idx_incoming_mails_thread (ThreadKey),
@@ -71,6 +72,8 @@ CREATE TABLE IF NOT EXISTS MailboxMessages (
     InternalDate datetime NULL,
     DeletedAt datetime NULL COMMENT 'Wiadomosci nie ma juz na serwerze (UID nie wraca w tej samej UIDVALIDITY).',
     RecipientAddresses text NULL COMMENT 'Adresy Do i DW z koperty IMAP tej kopii (male litery, spacja), bez nazw wyswietlanych: dopasowanie pism wyslanych.',
+    ToText varchar(1000) NULL COMMENT 'Do tej kopii do wyswietlenia i szukania: ekran pokazuje adresatow tylko z kopii czytelnej dla osoby.',
+    CcText varchar(1000) NULL COMMENT 'DW tej kopii do wyswietlenia i szukania.',
     RetriedAt datetime NULL COMMENT 'Ostatnie ponowienie pobrania tresci wiadomosci PARTIAL: kolejka ponowien od najdawniej ponawianych.',
     CreatedAt timestamp NOT NULL DEFAULT current_timestamp(),
     PRIMARY KEY (Id),

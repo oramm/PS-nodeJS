@@ -21,8 +21,13 @@ describe('decideStore', () => {
     test('nowy Message-ID: nowy wiersz', () => {
         expect(decideStore(msg(), undefined, undefined)).toEqual({ action: 'insert', messageId: '<a>', threadKey: '<a>' });
     });
-    test('wiersz agenta bez polozen przyjmuje polozenie bez porownania i dostaje SyncStatus', () => {
-        expect(decideStore(partial, undefined, row({ contentHash: null, syncStatus: null, locations: 0 }))).toMatchObject({ action: 'update', id: 2, fill: { syncStatus: 'COMPLETE' } });
+    test('dawna koperta agenta bez polozen przyjmuje polozenie tylko od wiadomosci pelnej i dostaje SyncStatus', () => {
+        expect(decideStore(msg(), undefined, row({ contentHash: null, syncStatus: null, locations: 0 }))).toMatchObject({ action: 'update', id: 2, fill: { syncStatus: 'COMPLETE' } });
+    });
+    test('r4 blad 1: wiadomosc niepelna albo ucieta nigdy nie laczy sie z innym wierszem, takze z dawna koperta bez polozen', () => {
+        const envelope = row({ contentHash: null, syncStatus: null, locations: 0 });
+        expect(decideStore(partial, undefined, envelope)).toEqual({ action: 'collision' });
+        expect(decideStore(msg({ contentHash: null }), undefined, envelope)).toEqual({ action: 'collision' }); // ucieta: pelny status, bez odcisku
     });
     test('ten sam odcisk: ta sama wiadomosc w innym miejscu, takze po utracie polozen (zmiana UIDVALIDITY)', () => {
         expect(decideStore(msg(), undefined, row())).toMatchObject({ action: 'update', id: 2 });
@@ -41,21 +46,30 @@ describe('decideCollision (pkt 6)', () => {
     test('brak wiersza pod kluczem pochodnym: nowy wiersz z kluczem i watkiem pochodnym', () => {
         expect(decideCollision(msg(), '<d>', undefined)).toEqual({ action: 'insert', messageId: '<d>', threadKey: '<d>' });
     });
-    test('wiersz pod kluczem pochodnym uzyty tylko przy zgodnym odcisku', () => {
+    test('wiersz pod kluczem pochodnym uzyty tylko przy zgodnym odcisku; inny odcisk to znowu kolizja (kolejny klucz)', () => {
         expect(decideCollision(msg(), '<d>', row({ id: 7, messageId: '<d>' }))).toMatchObject({ action: 'update', id: 7, messageId: '<d>' });
-        expect(() => decideCollision(msg(), '<d>', row({ id: 7, messageId: '<d>', contentHash: 'h2' }))).toThrow(/Kolizja klucza pochodnego/);
+        expect(decideCollision(msg(), '<d>', row({ id: 7, messageId: '<d>', contentHash: 'h2' }))).toEqual({ action: 'collision' });
+    });
+    test('r4 ryzyko 4.4: wiersz pochodny bez polozen i bez statusu nie jest uzyty bez zgodnego pelnego odcisku', () => {
+        const agentLike = row({ id: 7, messageId: '<d>', contentHash: null, syncStatus: null, locations: 0 });
+        expect(decideCollision(msg(), '<d>', agentLike)).toEqual({ action: 'collision' });
+        expect(decideCollision(partial, '<d>', row({ id: 7, messageId: '<d>' }))).toEqual({ action: 'collision' });
+        expect(decideCollision(partial, '<d>', undefined)).toEqual({ action: 'insert', messageId: '<d>', threadKey: '<d>' });
     });
 });
 
 describe('planFill (pkt 2, 18)', () => {
     test('wiersz po cofnieciu migracji (SyncStatus NULL, pusta tresc i Do): pelny odczyt uzupelnia i ustawia COMPLETE', () => {
-        expect(planFill({ syncStatus: null, bodyEmpty: true, toEmpty: true }, { status: 'COMPLETE' }, false)).toEqual({ overwrite: false, refillBody: true, refillTo: true, syncStatus: 'COMPLETE' });
+        expect(planFill({ syncStatus: null, bodyEmpty: true, toEmpty: true }, { status: 'COMPLETE' }, false)).toEqual({ overwrite: false, refillBody: true, refillTo: true, syncStatus: 'COMPLETE', syncWritten: ['Body', 'To'] });
     });
     test('ten sam wiersz, ale odczyt samej koperty: Do uzupelnione, tresc nie, status PARTIAL (do ponowienia, chroniony)', () => {
-        expect(planFill({ syncStatus: null, bodyEmpty: true, toEmpty: true }, { status: 'PARTIAL' }, false)).toEqual({ overwrite: false, refillBody: false, refillTo: true, syncStatus: 'PARTIAL' });
+        expect(planFill({ syncStatus: null, bodyEmpty: true, toEmpty: true }, { status: 'PARTIAL' }, false)).toEqual({ overwrite: false, refillBody: false, refillTo: true, syncStatus: 'PARTIAL', syncWritten: ['To'] });
     });
     test('wiersz z trescia: niczego nie nadpisuje, status zostaje', () => {
-        expect(planFill({ syncStatus: 'PARTIAL', bodyEmpty: false, toEmpty: false }, { status: 'PARTIAL' }, false)).toEqual({ overwrite: false, refillBody: false, refillTo: false, syncStatus: 'PARTIAL' });
+        expect(planFill({ syncStatus: 'PARTIAL', bodyEmpty: false, toEmpty: false }, { status: 'PARTIAL' }, false)).toEqual({ overwrite: false, refillBody: false, refillTo: false, syncStatus: 'PARTIAL', syncWritten: [] });
+    });
+    test('r4 blad 4: nadpisanie PARTIAL znaczy tresc i Do jako zapisane przez synchronizacje', () => {
+        expect(planFill({ syncStatus: 'PARTIAL', bodyEmpty: true, toEmpty: false }, { status: 'COMPLETE' }, true).syncWritten).toEqual(['Body', 'To']);
     });
 });
 

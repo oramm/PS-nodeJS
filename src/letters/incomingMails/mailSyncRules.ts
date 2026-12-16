@@ -31,7 +31,16 @@ export type FillPlan = {
     refillTo: boolean;
     /** Zawsze ustawiony: wiersz z treścią z synchronizacji jest chroniony także bez położeń (mailProtected). */
     syncStatus: SyncStatus;
+    /**
+     * Kolumny sprzed migracji 006, które ten zapis wypełnia treścią z synchronizacji: trwały znacznik (IncomingMails.SyncWrittenFields),
+     * po którym cofnięcie migracji czyści dokładnie je - także w wierszu przejętym potem przez skill.
+     */
+    syncWritten: SyncWrittenField[];
 };
+
+/** Kolumny treści z synchronizacji czyszczone przy cofnięciu migracji 006 (pozostałe kolumny synchronizacji down usuwa). */
+export type SyncWrittenField = 'Body' | 'To';
+export const SYNC_WRITTEN_ON_INSERT: SyncWrittenField[] = ['Body', 'To'];
 
 export type StoreDecision =
     | { action: 'insert'; messageId: string; threadKey: string }
@@ -54,11 +63,13 @@ export function collisionKeys(message: IncomingMessage, derivedId: string): { me
 export function planFill(row: Pick<ExistingMail, 'syncStatus' | 'bodyEmpty' | 'toEmpty'>, message: Pick<IncomingMessage, 'status'>, overwrite: boolean): FillPlan {
     const refillBody = !overwrite && row.bodyEmpty && message.status === 'COMPLETE';
     const hasBody = !row.bodyEmpty || refillBody || overwrite;
+    const refillTo = !overwrite && row.toEmpty;
     return {
         overwrite,
         refillBody,
-        refillTo: !overwrite && row.toEmpty,
+        refillTo,
         syncStatus: overwrite ? 'COMPLETE' : row.syncStatus ?? (hasBody ? 'COMPLETE' : 'PARTIAL'),
+        syncWritten: overwrite ? ['Body', 'To'] : [...(refillBody ? (['Body'] as const) : []), ...(refillTo ? (['To'] as const) : [])],
     };
 }
 
@@ -67,9 +78,9 @@ export function planFill(row: Pick<ExistingMail, 'syncStatus' | 'bodyEmpty' | 't
  * - to samo położenie już jest w bazie -> ten sam wiersz, z jego zapisanym kluczem (także pochodnym po kolizji);
  *   ponowienie PARTIAL nadpisuje pustą treść;
  * - brak wiersza z tym Message-ID -> nowy wiersz;
- * - wiersz agenta bez położeń -> przyjmuje położenie bez porównania (nie ma odcisku);
+ * - wiadomość pełna (z odciskiem) i wiersz agenta bez położeń -> dawna koperta skilla przyjmuje położenie (nie ma odcisku);
  * - ten sam pełny odcisk treści -> ta sama wiadomość w innym miejscu (np. Odebrane i Wysłane);
- * - w każdym innym razie (inny odcisk albo nie da się porównać: sama koperta, treść ucięta)
+ * - w każdym innym razie (inny odcisk albo nie da się porównać: sama koperta, treść ucięta - także wobec dawnej koperty)
  *   -> kolizja: osobny wiersz pod kluczem pochodnym. Wątpliwość rozstrzyga się na korzyść rozdzielenia,
  *   bo scalenie pokazałoby treść jednej skrzynki czytelnikom drugiej.
  */
@@ -81,22 +92,28 @@ export function decideStore(message: IncomingMessage, byLocation: ExistingMail |
     }
     if (!existing) return { action: 'insert', messageId: message.messageId, threadKey: message.threadKey };
     const update = (): StoreDecision => ({ action: 'update', id: existing.id, messageId: message.messageId, threadKey: message.threadKey, fill: planFill(existing, message, false) });
+    // Wiadomość niepełna albo ucięta nigdy nie łączy się z innym wierszem.
+    if (!message.contentHash) return { action: 'collision' };
     if (existing.syncStatus === null && existing.locations === 0) return update();
-    if (message.contentHash && existing.contentHash === message.contentHash) return update();
+    if (existing.contentHash === message.contentHash) return update();
     return { action: 'collision' };
 }
 
 /**
- * Po kolizji: wiersz pod kluczem pochodnym (`twin`) jest użyty tylko po ponownym porównaniu odcisków.
- * Druga kolizja na kluczu pochodnym (inna treść w tym samym położeniu) to stan niespójny - błąd zatrzymuje
- * folder z komunikatem, zamiast scalać różne wiadomości.
+ * Po kolizji: wiersz pod kluczem pochodnym (`twin`) jest użyty tylko przy zgodnym pełnym odcisku - bez wyjątku dla
+ * wiersza bez położeń i bez statusu. Każdy inny zastany wiersz pochodny (inna treść, brak odcisku po którejś stronie,
+ * np. wiersz z pismem zostawiony przez cofnięcie 006) to znowu kolizja: wołający bierze kolejny klucz pochodny,
+ * więc różne treści nigdy się nie łączą, a folder nie staje.
  */
 export function decideCollision(message: IncomingMessage, derivedId: string, twin: ExistingMail | undefined): StoreDecision {
-    const derived = { ...message, ...collisionKeys(message, derivedId) };
-    const decision = decideStore(derived, undefined, twin);
-    if (decision.action === 'collision') throw new Error(`Kolizja klucza pochodnego ${derivedId}: różna treść w tym samym położeniu.`);
-    return decision;
+    const keys = collisionKeys(message, derivedId);
+    if (!twin) return { action: 'insert', ...keys };
+    if (message.contentHash && twin.contentHash === message.contentHash) return { action: 'update', id: twin.id, ...keys, fill: planFill(twin, message, false) };
+    return { action: 'collision' };
 }
+
+/** Ile kolejnych kluczy pochodnych sprawdza zapis jednej wiadomości, zanim uzna stan za niespójny. */
+export const MAX_COLLISION_DEPTH = 3;
 
 /**
  * Najwyższy UID, do którego wolno przesunąć kursor: wszystkie żądane UID-y do niego włącznie są

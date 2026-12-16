@@ -56,22 +56,21 @@ export function collisionMessageId(messageId: string, mailboxId: number, folder:
 
 /**
  * Odcisk treści: odróżnia dwie różne wiadomości z tym samym Message-ID. Bez rozmiaru całej wiadomości
- * (kopia w Odebranych i w Wysłanych różni się dopisanymi nagłówkami `Received`), za to ze zdekodowaną
- * treścią właściwej części MIME (text/plain, a w braku - surowy text/html, przed zamianą na tekst wyszukiwarki,
- * więc różne adresy linków dają różne odciski) i listą załączników (nazwa i rozmiar).
+ * (kopia w Odebranych i w Wysłanych różni się dopisanymi nagłówkami `Received`), za to ze wszystkich części
+ * tekstowych (text/plain i text/html, każda z typem) po zdekodowaniu transferu i znaków - dokładnie tak, jak
+ * przyszły: bez zmiany końców linii i bez obcinania białych znaków - oraz z listy załączników (nazwa i rozmiar).
  */
 export function contentHash(input: {
     messageId: string;
     from?: string;
     date: Date;
     subject?: string;
-    text: string;
+    parts: Array<{ type: string; text: string }>;
     attachments: Array<{ filename: string; size: number }>;
 }): string {
-    const norm = (s?: string) => (s ?? '').trim().toLowerCase();
-    const text = input.text.replace(/\r\n?/g, '\n').trim();
     const files = input.attachments.map((a) => `${a.filename}:${a.size}`).join('/');
-    return sha('sha256', JSON.stringify([input.messageId, norm(input.from), input.date.toISOString(), norm(input.subject), text, files]));
+    const parts = input.parts.map((p) => [p.type, p.text]);
+    return sha('sha256', JSON.stringify([input.messageId, input.from ?? '', input.date.toISOString(), input.subject ?? '', parts, files]));
 }
 
 /**
@@ -100,6 +99,8 @@ export type BodyStructureSummary = {
     attachments: AttachmentMeta[];
     textPart?: { part: string; charset?: string; size: number };
     htmlPart?: { part: string; charset?: string; size: number };
+    /** Wszystkie części tekstowe treści w kolejności struktury (także druga i kolejna tego samego typu): odcisk treści. */
+    textParts: Array<{ part: string; type: 'text/plain' | 'text/html' }>;
 };
 
 type Node = {
@@ -115,7 +116,7 @@ type Node = {
 
 /** Załączniki (część z nazwą albo disposition attachment/inline z cid) oraz części tekstowe treści. */
 export function attachmentsFromBodyStructure(root: Node | undefined): BodyStructureSummary {
-    const summary: BodyStructureSummary = { attachments: [] };
+    const summary: BodyStructureSummary = { attachments: [], textParts: [] };
     const walk = (node: Node) => {
         const type = (node.type ?? '').toLowerCase();
         // Załączony mail (.eml) to załącznik: jego treść nie może zostać treścią wiadomości nadrzędnej.
@@ -130,6 +131,7 @@ export function attachmentsFromBodyStructure(root: Node | undefined): BodyStruct
         const isTextBody = (type === 'text/plain' || type === 'text/html') && disposition !== 'attachment' && !filename;
         if (isTextBody) {
             const slot = type === 'text/plain' ? 'textPart' : 'htmlPart';
+            summary.textParts.push({ part, type: type as 'text/plain' | 'text/html' });
             if (!summary[slot]) summary[slot] = { part, charset: node.parameters?.charset?.toLowerCase(), size: node.size ?? 0 };
             return;
         }

@@ -22,8 +22,6 @@ export type MessageRow = {
     messageId: string;
     subject: string;
     from: string;
-    to: string;
-    cc: string | null;
     date: Date;
     inReplyTo: string | null;
     caseId: number | null;
@@ -43,6 +41,8 @@ export type MailboxRow = {
 };
 
 export type LocationRow = {
+    /** Numer położenia: kopię wybiera się deterministycznie (najniższy numer). */
+    locationId: number;
     incomingMailId: number;
     mailboxId: number;
     folder: string;
@@ -50,6 +50,9 @@ export type LocationRow = {
     deletedAt: Date | null;
     /** Adresy Do i DW z koperty tej kopii (dopasowanie pism wysłanych). */
     recipientAddresses: string | null;
+    /** Do i DW tej kopii do wyświetlenia: adresaci pokazywani są tylko z kopii czytelnej dla osoby. */
+    toText: string | null;
+    ccText: string | null;
 };
 
 /** Zawężenie ekranu (skrzynka, projekt, kontrakt) dla statusu i synchronizacji. */
@@ -81,7 +84,8 @@ export const escapeLike = (text: string) => text.replace(/[\\%_]/g, '\\$&');
 
 const THREAD = 'COALESCE(im.ThreadKey, im.MessageId)';
 
-const MESSAGE_COLUMNS = `im.Id AS id, im.MessageId AS messageId, im.Subject AS subject, im.\`From\` AS \`from\`, im.\`To\` AS \`to\`, im.Cc AS cc,
+// Bez Do i DW: wspólne pola wiadomości niosą adresatów pierwszej zapisanej kopii, także z cudzej skrzynki (LocationRow.toText).
+const MESSAGE_COLUMNS = `im.Id AS id, im.MessageId AS messageId, im.Subject AS subject, im.\`From\` AS \`from\`,
     im.Date AS date, im.InReplyTo AS inReplyTo, im.CaseId AS caseId, im.Attachments AS attachments`;
 
 /** SQL odczytu korespondencji i przypisań. Bez logiki biznesowej: reguły widoczności składa Controller z `readableIds` i zakresu. */
@@ -151,8 +155,11 @@ export default class CorrespondenceRepository {
             const like = mysql.escape(`%${escapeLike(c.searchText)}%`);
             // shortcut: LIKE po pełnej tabeli; przejść na FULLTEXT + LIKE dla numerów, gdy >50 tys. wierszy albo p95 > 1 s
             // Numery pism i nazwy spraw tylko z rekordów, które wołający widzi (zakres projektów roli).
+            // Adresaci tylko z kopii w czytelnych skrzynkach (przy wskazanej skrzynce - z niej), nie ze wspólnych pól wiadomości.
+            const copies = [mysql.format('rm.MailboxId IN (?)', [readableIds]), ...(c.mailboxId ? [mysql.format('rm.MailboxId = ?', [c.mailboxId])] : [])].join(' AND ');
             parts.push(
-                `(im.Subject LIKE ${like} OR im.Body LIKE ${like} OR im.\`From\` LIKE ${like} OR im.\`To\` LIKE ${like} OR im.Cc LIKE ${like} OR im.Attachments LIKE ${like}
+                `(im.Subject LIKE ${like} OR im.Body LIKE ${like} OR im.\`From\` LIKE ${like} OR im.Attachments LIKE ${like}
+                OR EXISTS (SELECT 1 FROM MailboxMessages rm WHERE rm.IncomingMailId = im.Id AND ${copies} AND (rm.ToText LIKE ${like} OR rm.CcText LIKE ${like}))
                 OR EXISTS (SELECT 1 FROM Letters sl WHERE sl.IncomingMailId = im.Id AND sl.Number LIKE ${like} AND ${this.letterScope(scope, 'sl')})
                 OR EXISTS (SELECT 1 FROM Cases sc WHERE sc.Id = im.CaseId AND (sc.Name LIKE ${like} OR CAST(sc.Number AS CHAR) LIKE ${like}) AND ${this.caseScope(scope, 'sc')})
                 OR EXISTS (SELECT 1 FROM Letters tl JOIN Letters_Cases tlc ON tlc.LetterId = tl.Id JOIN Cases tc ON tc.Id = tlc.CaseId
@@ -206,8 +213,8 @@ export default class CorrespondenceRepository {
     async locations(ids: number[], readableIds: number[]): Promise<LocationRow[]> {
         if (!ids.length || !readableIds.length) return [];
         return (await ToolsDb.getQueryCallbackAsync(
-            `SELECT IncomingMailId AS incomingMailId, MailboxId AS mailboxId, Folder AS folder, Direction AS direction, DeletedAt AS deletedAt,
-                RecipientAddresses AS recipientAddresses
+            `SELECT Id AS locationId, IncomingMailId AS incomingMailId, MailboxId AS mailboxId, Folder AS folder, Direction AS direction, DeletedAt AS deletedAt,
+                RecipientAddresses AS recipientAddresses, ToText AS toText, CcText AS ccText
              FROM MailboxMessages WHERE IncomingMailId IN (?) AND MailboxId IN (?) ORDER BY DeletedAt IS NOT NULL, Id`,
             undefined,
             [ids, readableIds],
@@ -376,19 +383,19 @@ export default class CorrespondenceRepository {
         );
     }
 
-    /** Kopie w Wysłanych czytelnych skrzynek TEGO projektu (pisma); wybór jednej - `pickOutLocation`. */
-    async visibleOutLocations(conn: mysql.PoolConnection, mailId: number, readableIds: number[], projectDbId: number): Promise<(MailboxRow & LocationRow)[]> {
+    /** Wszystkie kopie w Wysłanych czytelnych skrzynek (przed zawężeniem do projektu pisma); wybór jednej - `pickOutLocation`. */
+    async visibleOutLocations(conn: mysql.PoolConnection, mailId: number, readableIds: number[]): Promise<(MailboxRow & LocationRow)[]> {
         if (!readableIds.length) return [];
         return (await ToolsDb.getQueryCallbackAsync(
             `SELECT mb.Id AS mailboxId, mb.Address AS address, mb.ProjectId AS projectId, mb.ContractId AS contractId,
                 COALESCE(p.OurId, k.ProjectOurId) AS projectOurId, COALESCE(mb.ProjectId, pk.Id) AS projectDbId,
-                mm.IncomingMailId AS incomingMailId, mm.Folder AS folder, mm.Direction AS direction, mm.DeletedAt AS deletedAt, mm.RecipientAddresses AS recipientAddresses
+                mm.Id AS locationId, mm.IncomingMailId AS incomingMailId, mm.Folder AS folder, mm.Direction AS direction, mm.DeletedAt AS deletedAt,
+                mm.RecipientAddresses AS recipientAddresses, mm.ToText AS toText, mm.CcText AS ccText
              FROM MailboxMessages mm JOIN Mailboxes mb ON mb.Id = mm.MailboxId LEFT JOIN Projects p ON p.Id = mb.ProjectId
              LEFT JOIN Contracts k ON k.Id = mb.ContractId LEFT JOIN Projects pk ON pk.OurId = k.ProjectOurId
-             WHERE mm.IncomingMailId = ? AND mm.Direction = 'OUT' AND mm.DeletedAt IS NULL AND mm.MailboxId IN (?)
-               AND COALESCE(mb.ProjectId, pk.Id) = ? ORDER BY mm.Id`,
+             WHERE mm.IncomingMailId = ? AND mm.Direction = 'OUT' AND mm.DeletedAt IS NULL AND mm.MailboxId IN (?) ORDER BY mm.Id`,
             conn,
-            [mailId, readableIds, projectDbId],
+            [mailId, readableIds],
         )) as any[];
     }
 

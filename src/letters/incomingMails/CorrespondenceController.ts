@@ -10,7 +10,7 @@ import CorrespondenceValidator from './CorrespondenceValidator';
 import { connectMailbox, MailGateway, MailGatewayFactory } from './ImapMailboxGateway';
 import { AttachmentMeta } from './mailHeaders';
 import MailSyncController from './MailSyncController';
-import { matchSentLetter, pickOutLocation, SentMatch, warsawDay } from './matchSentLetter';
+import { matchSentLetter, pickOutLocation, pickRecipientCopy, SentMatch, warsawDay } from './matchSentLetter';
 
 /** Budżet synchronizacji z ekranu: limit żądania Heroku to 30 s. */
 const SCREEN_SYNC_BUDGET_MS = 20_000;
@@ -204,12 +204,13 @@ export default class CorrespondenceController {
             const state = primary && states.get(primary.mailboxId);
             const caseRow = cases.get(caseIdOf(row) ?? -1);
             const match = matches.get(row.id);
+            const copy = pickRecipientCopy(own, opts.mailboxId);
             return {
                 id: row.id,
                 subject: row.subject,
                 from: row.from,
-                to: row.to,
-                cc: row.cc,
+                to: copy?.toText ?? '',
+                cc: copy?.ccText ?? null,
                 date: new Date(row.date).toISOString(),
                 messagesInThread: row.messagesInThread,
                 hasAttachments: parseAttachments(row.attachments).some((a) => !a.inline),
@@ -356,10 +357,13 @@ export default class CorrespondenceController {
             const { repo } = this.deps;
             const letter = await repo.lockLetter(conn, letterId);
             if (!letter || !letter.IsOur) throw new CorrespondenceError('Nie znaleziono naszego pisma.', 404);
-            // Najpierw kopia w Wysłanych skrzynki projektu PISMA (ta sama reguła wyboru co w propozycji): także odpowiedź
-            // "już potwierdzone" jej wymaga, a adresaci do dopasowania pochodzą z tej kopii.
-            const location = letter.ProjectId ? pickOutLocation(await repo.visibleOutLocations(conn, id, readable, letter.ProjectId), mailboxId) : undefined;
-            if (!location) throw new CorrespondenceError('Ta wiadomość nie leży (jednoznacznie) w Wysłanych czytelnej skrzynki projektu tego pisma.', 409);
+            // Najpierw kopia w Wysłanych tą samą funkcją i na tym samym zbiorze co propozycja (wszystkie czytelne kopie OUT),
+            // dopiero potem projekt pisma: także odpowiedź "już potwierdzone" jej wymaga, a adresaci pochodzą z tej kopii.
+            const location = pickOutLocation(await repo.visibleOutLocations(conn, id, readable), mailboxId);
+            if (!location)
+                throw new CorrespondenceError('Nie da się jednoznacznie wskazać kopii tej wiadomości w Wysłanych (kilka kopii albo różni adresaci) - otwórz ją w skrzynce, z której wyszła.', 409);
+            if (!letter.ProjectId || location.projectDbId !== letter.ProjectId)
+                throw new CorrespondenceError('Ta wiadomość leży w Wysłanych skrzynki innego projektu niż projekt pisma.', 409);
             if (/anul|cancel/i.test(letter.Status)) throw new CorrespondenceError('Pismo jest anulowane.', 409);
             if (letter.IncomingMailId === id && letter.Status === 'Wysłany') return { id, letterId, status: 'Wysłany', alreadyConfirmed: true };
             const mail = await repo.mailForMatch(id, conn);

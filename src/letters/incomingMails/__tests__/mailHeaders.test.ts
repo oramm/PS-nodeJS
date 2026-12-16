@@ -57,12 +57,25 @@ describe('klucze tozsamosci', () => {
     });
     test('pkt 1: odcisk tresci - te same naglowki, rozmiary 800 i 1000 bajtow z inna trescia albo zalacznikiem daja rozne odciski', () => {
         const date = new Date(input.date);
-        const mail = { messageId: '<a@x>', from: 'A@x', date, subject: ' Temat ', text: 'Tresc A', attachments: [{ filename: 'a.pdf', size: 600 }] };
+        const mail = { messageId: '<a@x>', from: 'a@x', date, subject: 'Temat', parts: [{ type: 'text/plain', text: 'Tresc A' }], attachments: [{ filename: 'a.pdf', size: 600 }] };
         const a = contentHash(mail);
-        expect(contentHash({ ...mail, from: 'a@x', subject: 'temat', text: 'Tresc A\r\n' })).toBe(a); // wielkosc liter, spacje, konce linii
-        expect(contentHash({ ...mail, text: 'Tresc B' })).not.toBe(a);
+        expect(contentHash({ ...mail })).toBe(a);
+        expect(contentHash({ ...mail, parts: [{ type: 'text/plain', text: 'Tresc B' }] })).not.toBe(a);
         expect(contentHash({ ...mail, attachments: [{ filename: 'a.pdf', size: 800 }] })).not.toBe(a);
         expect(contentHash({ ...mail, messageId: '<b@x>' })).not.toBe(a);
+    });
+    test('r4 blad 1: odcisk z text/plain I text/html z typem, bez normalizacji tresci', () => {
+        const date = new Date(input.date);
+        const mail = (parts: Array<{ type: string; text: string }>) => contentHash({ messageId: '<a@x>', from: 'a@x', date, subject: 'T', parts, attachments: [] });
+        // pusta czesc text/plain nie ukrywa roznicy w HTML
+        expect(mail([{ type: 'text/plain', text: '' }, { type: 'text/html', text: '<a href="https://a">x</a>' }])).not.toBe(
+            mail([{ type: 'text/plain', text: '' }, { type: 'text/html', text: '<a href="https://b">x</a>' }]),
+        );
+        // konce linii i biale znaki sa czescia tresci
+        expect(mail([{ type: 'text/plain', text: 'A\r\n' }])).not.toBe(mail([{ type: 'text/plain', text: 'A\n' }]));
+        expect(mail([{ type: 'text/plain', text: 'A ' }])).not.toBe(mail([{ type: 'text/plain', text: 'A' }]));
+        // typ czesci jest czescia odcisku
+        expect(mail([{ type: 'text/plain', text: 'A' }])).not.toBe(mail([{ type: 'text/html', text: 'A' }]));
     });
     test('klucz kolizji zalezy od polozenia, takze od folderu (runda 3 pkt 6)', () => {
         expect(collisionMessageId('<a>', 1, 'INBOX', '5', 7)).not.toBe(collisionMessageId('<a>', 1, 'INBOX', '5', 8));
@@ -94,6 +107,7 @@ describe('attachmentsFromBodyStructure', () => {
         const s = attachmentsFromBodyStructure(tree);
         expect(s.textPart).toEqual({ part: '1.1', charset: 'utf-8', size: 20 });
         expect(s.htmlPart?.part).toBe('1.2.1');
+        expect(s.textParts).toEqual([{ part: '1.1', type: 'text/plain' }, { part: '1.2.1', type: 'text/html' }]);
         expect(s.attachments).toEqual([
             { part: '1.2.2', filename: 'zalacznik-1.2.2', contentType: 'image/png', size: 5, inline: true, cid: 'logo@x' },
             { part: '2', filename: 'Zażółć gęślą.pdf', contentType: 'application/pdf', size: 1000, inline: false },

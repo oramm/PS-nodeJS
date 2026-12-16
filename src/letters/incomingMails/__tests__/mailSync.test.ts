@@ -4,7 +4,7 @@ jest.mock('../../../mailboxes/MailboxPasswordService', () => ({ mailboxPassword:
 import MailSyncController, { MailSyncDeps, MailSyncStore } from '../MailSyncController';
 import { MailGateway, RawMeta } from '../ImapMailboxGateway';
 import { SyncedLocation, SyncedMessage, SyncMailbox } from '../MailboxMessageRepository';
-import { decideCollision, decideStore, ExistingMail } from '../mailSyncRules';
+import { decideCollision, decideStore, ExistingMail, MAX_COLLISION_DEPTH } from '../mailSyncRules';
 
 type Row = { id: number; msg: SyncedMessage; syncStatus: 'COMPLETE' | 'PARTIAL' | null };
 
@@ -52,7 +52,9 @@ class FakeStore implements MailSyncStore {
     async statuses(ids: number[]) {
         return ids.map((id) => {
             const own = [...this.states].filter(([k]) => k.startsWith(`${id}|`)).map(([, s]) => s);
-            const success = own.length > 0 && own.every((s) => s.success);
+            // jak w SQL: sukces skrzynki tylko przy wierszach obu folderów (Odebrane i Wysłane), wszystkich z sukcesem
+            const folders = [...this.states.keys()].filter((k) => k.startsWith(`${id}|`));
+            const success = folders.some((k) => k.endsWith('|INBOX')) && folders.some((k) => !k.endsWith('|INBOX')) && own.every((s) => s.success);
             return { mailboxId: id, lastAttemptAt: new Date(), lastSuccessAt: success ? new Date() : null, error: own.find((s) => s.error)?.error ?? null };
         });
     }
@@ -80,11 +82,11 @@ class FakeStore implements MailSyncStore {
         const at = this.locations.find((l) => l.mailboxId === loc.mailboxId && l.folder === loc.folder && l.uidValidity === loc.uidValidity && l.uid === loc.uid);
         let decision = decideStore(message, this.view(at && this.byId(at.mailId)), this.view(this.mails.get(message.messageId)));
         const collision = decision.action === 'collision';
-        if (decision.action === 'collision') {
-            const derived = collisionId(message.messageId);
-            decision = decideCollision(message, derived, this.view(this.mails.get(derived)));
+        for (let depth = 0, key = message.messageId; decision.action === 'collision' && depth < MAX_COLLISION_DEPTH; depth++) {
+            key = collisionId(key);
+            decision = decideCollision(message, key, this.view(this.mails.get(key)));
         }
-        if (decision.action === 'collision') throw new Error('nieosiagalne');
+        if (decision.action === 'collision') throw new Error('Kolizja: kolejne klucze pochodne zajete');
         const current = { ...message, messageId: decision.messageId, threadKey: decision.threadKey };
         let row: Row;
         if (decision.action === 'insert') {
@@ -108,6 +110,8 @@ class FakeStore implements MailSyncStore {
 type Msg = {
     uid: number; messageId?: string; subject?: string; inReplyTo?: string; size?: number; body?: string; date?: unknown; hidden?: boolean; refs?: string;
     html?: string; truncated?: boolean; noStructure?: boolean; to?: string; failBody?: boolean;
+    /** multipart/alternative: część 1 text/plain, część 2 text/html */
+    alt?: { plain: string; html: string };
 };
 class FakeGateway implements MailGateway {
     opened: Array<{ path: string; readOnly: boolean }> = [];
@@ -128,12 +132,17 @@ class FakeGateway implements MailGateway {
         return this.msgs().filter((m) => uids.includes(m.uid) && !m.hidden).sort((a, b) => a.uid - b.uid).map((m) => ({
             uid: m.uid, size: m.size ?? 100 + m.uid, internalDate: new Date('2026-01-01T10:00:00Z'), referencesHeader: m.refs ?? null,
             envelope: { messageId: m.messageId, subject: m.subject ?? 'Temat', date: (m.date ?? new Date('2026-01-01T09:00:00Z')) as Date, from: [{ address: 'a@x.pl' }], to: [{ name: 'a@x.pl', address: m.to ?? 'p1@envi.com.pl' }], inReplyTo: m.inReplyTo },
-            bodyStructure: m.noStructure ? undefined : { type: m.html ? 'text/html' : 'text/plain', size: 10, part: String(m.uid) },
+            bodyStructure: m.noStructure
+                ? undefined
+                : m.alt
+                  ? { type: 'multipart/alternative', childNodes: [{ type: 'text/plain', part: '1', size: 1 }, { type: 'text/html', part: '2', size: 1 }] }
+                  : { type: m.html ? 'text/html' : 'text/plain', size: 10, part: String(m.uid) },
         }));
     }
-    async downloadText(uid: number) {
+    async downloadText(uid: number, part: string) {
         const m = this.msgs().find((x) => x.uid === uid);
         if (this.failBody || m?.failBody) throw new Error('timeout');
+        if (m?.alt) return { text: part === '1' ? m.alt.plain : m.alt.html, truncated: false };
         return { text: m?.html ?? m?.body ?? 'treść', truncated: !!m?.truncated };
     }
     async downloadStream(): Promise<any> { throw new Error('nie uzywane'); }
@@ -465,4 +474,88 @@ test('r3 pkt 6: ponowny zapis wiersza kolizyjnego zachowuje klucz pochodny i wat
     expect(store.mails.size).toBe(2);
     expect(derived().msg).toMatchObject({ messageId: key, threadKey: key, status: 'COMPLETE', body: 'B' });
     expect(store.mails.get('<a@x>')!.msg).toMatchObject({ body: 'A', threadKey: '<a@x>' });
+});
+
+// ---- runda 4 (uwagi Astry po odbiorze rundy 3)
+
+test('r4 blad 1: pusta czesc text/plain i rozny HTML przy tym samym Message-ID - dwa wiersze', async () => {
+    gateway.folders.INBOX.messages = [{ uid: 1, messageId: '<a@x>', alt: { plain: '', html: '<a href="https://a.example/1">Pismo</a>' } }];
+    gateway.folders.Sent.messages = [{ uid: 5, messageId: '<a@x>', alt: { plain: '', html: '<a href="https://b.example/2">Pismo</a>' } }];
+    await run();
+    expect(store.mails.size).toBe(2);
+    expect(store.mails.get('<a@x>')!.msg.html).toContain('a.example');
+});
+
+test('r4 blad 1: ta sama tresc w obu czesciach - jeden wiersz (kopia w Odebranych i Wyslanych)', async () => {
+    gateway.folders.INBOX.messages = [{ uid: 1, messageId: '<a@x>', alt: { plain: 'Pismo', html: '<p>Pismo</p>' } }];
+    gateway.folders.Sent.messages = [{ uid: 5, messageId: '<a@x>', alt: { plain: 'Pismo', html: '<p>Pismo</p>' } }];
+    await run();
+    expect([store.mails.size, store.locations.length]).toEqual([1, 2]);
+    expect(store.mails.get('<a@x>')!.msg.body).toBe('Pismo');
+});
+
+test('r4 blad 1: wiadomosc niepelna nie laczy sie z dawna koperta skilla bez polozen', async () => {
+    // dawna koperta skilla: bez statusu synchronizacji, bez położeń, z treścią
+    store.mails.set('<a@x>', { id: 1, syncStatus: null, msg: { messageId: '<a@x>', account: 'envi', subject: 'S', from: 'a', to: 'b', cc: '', date: new Date(), inReplyTo: null, referencesHeader: null, threadKey: '<a@x>', body: 'Tresc skilla', html: null, size: null, attachments: null, contentHash: null, bodyTruncated: false, status: 'COMPLETE' } });
+    gateway.folders.INBOX.messages = [{ uid: 1, messageId: '<a@x>', failBody: true }];
+    await run();
+    expect(store.mails.size).toBe(2);
+    expect(store.locations.filter((l) => l.mailId === 1)).toEqual([]); // koperta skilla nie dostała położenia
+    expect(store.mails.get('<a@x>')!.msg.body).toBe('Tresc skilla');
+});
+
+test('r4 P2 4.1: ponowienie PARTIAL, ktorego serwer nie oddal, nie daje sukcesu', async () => {
+    gateway.folders.INBOX.messages = [{ uid: 1, messageId: '<a@x>', failBody: true }];
+    await run();
+    expect(store.mails.get('<a@x>')!.msg.status).toBe('PARTIAL');
+    gateway.folders.INBOX.messages[0].hidden = true; // FETCH przy ponowieniu nic nie zwraca, UID dalej istnieje
+    const runs: Array<[string, string | null, boolean | undefined]> = [];
+    const record = store.recordRun.bind(store);
+    store.recordRun = async (c, m, f, e, completed) => { runs.push([f, e, completed]); return record(c, m, f, e, completed); };
+    const report = await run();
+    expect(store.retried).toEqual([1]);
+    expect(report).toMatchObject({ held: 1, remaining: 1 });
+    const inbox = runs.find(([f]) => f === 'INBOX')!;
+    expect(inbox[1]).toMatch(/UID 1/); // brak zapisany jako błąd przebiegu
+    expect(inbox[2]).toBe(false); // ten przebieg nie zapisuje sukcesu
+});
+
+test('r4 P2 4.2: sukces skrzynki dopiero, gdy oba foldery maja zakonczony przebieg', async () => {
+    gateway.folders.INBOX.messages = [{ uid: 1, messageId: '<a@x>' }];
+    // INBOX kończy się sukcesem, a czas wyczerpuje się przed Wysłanymi
+    const record = store.recordRun.bind(store);
+    store.recordRun = async (c, m, f, e, completed) => { await record(c, m, f, e, completed); if (f === 'INBOX') clock += 100000; };
+    const first = await run(50000);
+    expect(store.states.get('1|INBOX')!.success).toBe(true);
+    expect(store.states.has('1|Sent')).toBe(false);
+    expect(first.mailboxes[0].lastSuccessAt).toBeNull();
+});
+
+test('r4 P2 4.2: zapytanie stanu - sukces tylko przy wierszach Odebranych i Wyslanych, proba = najnowsza', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const ToolsDb = require('../../../tools/ToolsDb').default;
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const MailboxMessageRepository = require('../MailboxMessageRepository').default;
+    (ToolsDb.getQueryCallbackAsync as jest.Mock).mockReset().mockResolvedValue([]);
+    await new MailboxMessageRepository().statuses([1]);
+    const sql = (ToolsDb.getQueryCallbackAsync as jest.Mock).mock.calls[0][0] as string;
+    expect(sql).toMatch(/MAX\(LastAttemptAt\) AS LastAttemptAt/);
+    expect(sql).toMatch(/IF\(SUM\(LastSuccessAt IS NULL\) > 0 OR SUM\(Folder = 'INBOX'\) = 0 OR SUM\(Folder <> 'INBOX'\) = 0, NULL, MIN\(LastSuccessAt\)\)/);
+});
+
+test('r4 proba na kopii: wiersz kolizyjny z pismem po cofnieciu i ponownym 006 nie zatrzymuje folderu - kolejny klucz pochodny', async () => {
+    gateway.folders.INBOX.messages = [{ uid: 1, messageId: '<a@x>', body: 'A' }, { uid: 2, messageId: '<a@x>', body: 'B' }];
+    await run();
+    const derived = [...store.mails.values()].find((r) => r.msg.messageId !== '<a@x>')!;
+    // stan po down -> up: wiersz pochodny zostaje (pismo), bez treści, odcisku, statusu i położeń; stan folderów usunięty
+    derived.msg = { ...derived.msg, body: '', to: '', contentHash: null };
+    derived.syncStatus = null;
+    store.locations = [];
+    store.states.clear();
+    const report = await run();
+    expect(report.mailboxes[0].error).toBeNull();
+    expect(store.states.get('1|INBOX')!.lastUid).toBe(2);
+    expect(store.mails.size).toBe(3); // trzeci wiersz pod kolejnym kluczem pochodnym, bez łączenia z wierszem bez odcisku
+    expect(derived.msg).toMatchObject({ body: '', contentHash: null });
+    expect(store.locations.some((l) => l.mailId === derived.id)).toBe(false);
 });
