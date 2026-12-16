@@ -50,13 +50,15 @@ test('błąd logowania i niepełne źródło mają różne odpowiedzi i bezpiecz
     const failure = new Error('tajna treść, do: ktos@example.org');
     try {
         (connectMailbox as jest.Mock).mockRejectedValueOnce(failure).mockRejectedValueOnce(failure)
+            .mockResolvedValueOnce({ openReadOnly: jest.fn().mockRejectedValue({ code: 'EConnectionClosed' }), logout: jest.fn() })
             .mockResolvedValueOnce({ openReadOnly: async () => ({ uidValidity: '1' }), fetchMeta: async () => [], logout: jest.fn() });
         await expect(fromSource(box, loc, 'REPLY', [])).rejects.toMatchObject({
             status: 503, message: 'Nie udało się połączyć ze skrzynką test@example.org. Spróbuj za chwilę.',
         });
         await expect(mailBytes(box, loc)).rejects.toMatchObject({ status: 503 });
+        await expect(fromSource(box, loc, 'REPLY', [])).rejects.toMatchObject({ status: 503 });
         await expect(fromSource(box, loc, 'REPLY', [])).rejects.toMatchObject({ status: 409 });
-        expect(log.mock.calls).toEqual(['IMAP_CONNECTION', 'IMAP_CONNECTION', 'INCOMPLETE'].map(kind =>
+        expect(log.mock.calls).toEqual(['IMAP_CONNECTION', 'IMAP_CONNECTION', 'IMAP_CONNECTION', 'INCOMPLETE'].map(kind =>
             ['[MailDispatch.source]', 'TEST', 'INBOX', 42, kind]));
     } finally { log.mockRestore(); }
 });

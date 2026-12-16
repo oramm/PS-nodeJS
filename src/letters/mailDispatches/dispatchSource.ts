@@ -17,8 +17,9 @@ async function readSource<T>(box: Box, loc: Location, read: (gateway: MailGatewa
         if ((await gateway.openReadOnly(loc.folder)).uidValidity !== loc.uidValidity) throw incomplete();
         return await read(gateway);
     } catch (error) {
-        const code = (error as { code?: string })?.code ?? '';
-        throw sourceError(box, loc, !gateway || ['ECONNRESET', 'ETIMEDOUT', 'EPIPE', 'NoConnection', 'ConnectionClosed', 'AUTHENTICATIONFAILED'].includes(code));
+        const imap = error as { code?: string; authenticationFailed?: boolean } | null;
+        const disconnected = ['ECONNRESET', 'ETIMEDOUT', 'EPIPE', 'EHOSTUNREACH', 'NoConnection', 'EConnectionClosed', 'AUTHENTICATIONFAILED'];
+        throw sourceError(box, loc, !gateway || !!imap?.authenticationFailed || disconnected.includes(imap?.code ?? ''));
     } finally { await gateway?.logout(); }
 }
 
