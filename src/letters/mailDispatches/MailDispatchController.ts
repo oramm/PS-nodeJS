@@ -222,10 +222,10 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         if (!ctx.letter?.folder || !meta.parents?.includes(ctx.letter.folder)) throw unavailable();
         checkDrive(pin, drivePin(meta));
     }
-    protected async content(pin: Pin, ctx: Context): Promise<FileContent> {
+    protected async content(pin: Pin, ctx: Context, signal?: AbortSignal): Promise<FileContent> {
         if (pin.kind === 'MAIL') return { filename: pin.filename, contentType: pin.contentType, content: await mailBytes(ctx.box, pin) };
         await this.current(pin, ctx);
-        const content = await MailDispatchController.withAuth((_, auth) => ToolsGd.getFileBytes(auth, pin.gdFileId));
+        const content = await MailDispatchController.withAuth((_, auth) => ToolsGd.getFileBytes(auth, pin.gdFileId, signal));
         checkDrive(pin, pin, content);
         return { filename: pin.name, contentType: pin.mimeType, content };
     }

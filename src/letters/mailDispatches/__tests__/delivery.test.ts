@@ -52,9 +52,11 @@ const setup = () => {
             if (old.state !== d.state || old.attempt !== d.attempt || old.version !== d.version) return 0;
             d = { ...d, ...next, version: d.version + 1, claimedBy: 3, claimedAt: new Date(), smtpStartedAt: patch.SmtpStartedAt ?? null };
             if ('RepliesToLetterId' in patch) d.repliesToLetterId = patch.RepliesToLetterId;
+            if ('ResolutionNote' in patch) d.resolutionNote = patch.ResolutionNote;
             return 1;
         }),
         refreshClaim: jest.fn(async () => { d.claimedAt = new Date(); return 1; }),
+        copyFailure: jest.fn().mockResolvedValue(undefined),
         startSmtp: jest.fn(async () => { d.smtpStartedAt = new Date(); return 1; }),
         outcome: jest.fn(), history: jest.fn().mockResolvedValue([]), evidence: jest.fn().mockResolvedValue(undefined),
     };
@@ -71,7 +73,7 @@ afterEach(() => {
     delete process.env.MAIL_DISPATCH_MAILBOX_IDS;
 });
 
-test('K6: druga wysyłka czeka na APPEND w innym kontrolerze, także ponad 15 minut', async () => {
+test('K6: druga wysyłka czeka na APPEND w innym kontrolerze najwyżej do limitu zadania', async () => {
     jest.useFakeTimers();
     let release!: () => void;
     const append = new Promise<void>(resolve => { release = resolve; });
@@ -86,10 +88,13 @@ test('K6: druga wysyłka czeka na APPEND w innym kontrolerze, także ponad 15 mi
         await jest.advanceTimersByTimeAsync(0);
         expect(first.copyRetries).toHaveBeenCalledTimes(1);
         d = second;
-        await jest.advanceTimersByTimeAsync(19 * 60_000);
+        await jest.advanceTimersByTimeAsync(9 * 60_000);
         expect(await service.details(actor, 10)).toMatchObject({ state: 'SENDING' });
         expect(repo.raw).toHaveBeenCalledTimes(1);
         expect(smtp).toHaveBeenCalledTimes(1);
+        await jest.advanceTimersByTimeAsync(60_000);
+        expect(repo.copyFailure).toHaveBeenCalledWith(expect.objectContaining({ id: 9 }), false);
+        expect(smtp).toHaveBeenCalledTimes(2);
     } finally {
         release();
         jest.useRealTimers();
@@ -99,6 +104,62 @@ test('K6: druga wysyłka czeka na APPEND w innym kontrolerze, także ponad 15 mi
     expect(smtp).toHaveBeenCalledTimes(2);
     expect(service.copyRetries).toHaveBeenCalledTimes(1);
     expect(d.state).toBe('SENT');
+});
+
+test('K6: po 10 minutach przygotowania wraca do szkicu, spóźniony plik nie uruchamia SMTP', async () => {
+    jest.useFakeTimers();
+    try {
+        let release!: () => void;
+        const content = jest.spyOn(service as any, 'content').mockReturnValue(new Promise<void>(resolve => { release = resolve; }));
+        const done = service.deliver({ ...d, rawSha256: null }, actor, ctx);
+        await jest.advanceTimersByTimeAsync(10 * 60_000);
+        await done;
+        expect(content.mock.calls[0][2]).toMatchObject({ aborted: true });
+        expect(d.state).toBe('DRAFT');
+        expect(repo.attempt).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ Outcome: 'PRE_FAILURE' }), {});
+        release();
+        await jest.advanceTimersByTimeAsync(0);
+        expect(repo.startSmtp).not.toHaveBeenCalled();
+        expect(smtp).not.toHaveBeenCalled();
+        expect(repo.change).toHaveBeenCalledTimes(1);
+    } finally { jest.useRealTimers(); }
+});
+
+test('K6: po limicie SMTP rozstrzyga przegląd, spóźnione 250 trafia tylko do historii', async () => {
+    jest.useFakeTimers();
+    try {
+        let release!: (value: typeof accepted) => void;
+        smtp.mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+        const done = service.deliver({ ...d }, actor, ctx);
+        await jest.advanceTimersByTimeAsync(10 * 60_000);
+        await done;
+        expect(repo.change).not.toHaveBeenCalled();
+        await jest.advanceTimersByTimeAsync(6 * 60_000);
+        expect(await service.details(actor, 9)).toMatchObject({ state: 'TO_CLARIFY', clarifyReason: 'UNKNOWN' });
+        release(accepted);
+        await jest.advanceTimersByTimeAsync(0);
+        expect(repo.attempt).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ Outcome: 'ACCEPTED' }));
+        expect(repo.change).toHaveBeenCalledTimes(1);
+        expect(mark).not.toHaveBeenCalled();
+        expect(service.copyRetries).not.toHaveBeenCalled();
+    } finally { jest.useRealTimers(); }
+});
+
+test('K6: po godzinie w kolejce ustają odnowienia i przeterminowana wysyłka nie rusza', async () => {
+    jest.useFakeTimers();
+    try {
+        const retry = new DeliveryController(repo);
+        jest.spyOn(retry as any, 'copyNow').mockReturnValue(new Promise(() => {}));
+        const copies = Array.from({ length: 7 }, () => retry.copyRetries({ ...d, id: 10 }, actor));
+        const done = service.deliver({ ...d }, actor, ctx);
+        await jest.advanceTimersByTimeAsync(55 * 60_000);
+        expect(repo.refreshClaim).toHaveBeenCalledTimes(11);
+        await jest.advanceTimersByTimeAsync(15 * 60_000);
+        await Promise.all([...copies, done]);
+        expect(repo.refreshClaim).toHaveBeenCalledTimes(11);
+        expect(d.state).toBe('DRAFT');
+        expect(smtp).not.toHaveBeenCalled();
+    } finally { jest.useRealTimers(); }
 });
 
 test('K6: awaria zadania nie blokuje kolejki, utracona próba nie składa wiadomości', async () => {
@@ -128,7 +189,7 @@ test('K5: zapis, SHA-256, SMTP i kopia używają tych samych bajtów MIME z CRLF
     expect(hash).toBe(createHash('sha256').update(mime).digest('hex'));
     expect(message).toMatchObject({ rawSha256: hash, rawSize: mime.length });
     expect(smtp).toHaveBeenCalledWith(box, message, mime);
-    expect(service.copyRetries).toHaveBeenCalledWith(message, actor, mime);
+    expect(service.copyRetries).toHaveBeenCalledWith(message, actor, mime, expect.objectContaining({ stage: 'COPY' }));
 });
 test('bramka SMTP: stary proces po cofnięciu, zero wysyłek', async () => {
     repo.startSmtp.mockResolvedValue(0);
@@ -363,12 +424,28 @@ describe.each(['PARTIAL', 'UNKNOWN'] as const)('częściowe przyjęcie, powód %
         await service.resolve(actor, 9, { action: 'BACK_TO_DRAFT', version: 1 });
         expect(d).toMatchObject({ state: 'DRAFT', attempt: 2 });
         expect(repo.change.mock.calls[0][3]).toMatchObject({ MessageId: null, RawSha256: null, CopyState: 'NONE', IncomingMailId: null });
-        expect(repo.attempt.mock.calls[0][1]).toEqual({ ResolvedBy: 3, Resolution: 'BACK_TO_DRAFT', ResolutionNote: null, ResolvedAt: expect.any(Date) });
+        expect(repo.attempt.mock.calls[0][1]).toEqual({ ResolvedBy: 3, Resolution: 'BACK_TO_DRAFT',
+            ResolutionNote: 'Pismo źródłowe nr 42 (Id 8).', ResolvedAt: expect.any(Date) });
         expect(mark).not.toHaveBeenCalled();
         expect(smtp).not.toHaveBeenCalled();
     });
 });
 
+test('limit w przerwie przed ponowieniem nie nalicza drugiej awarii kopii', async () => {
+    jest.useFakeTimers();
+    try {
+        d.copyState = 'PENDING';
+        const retry = new DeliveryController(repo);
+        jest.spyOn(retry as any, 'access').mockResolvedValue(ctx);
+        const copy = jest.spyOn(retry as any, 'copyOnce').mockImplementation(() =>
+            new Promise((_, reject) => setTimeout(() => reject(new Error('IMAP')), 599_000)));
+        const done = retry.copyRetries(d, actor);
+        await jest.advanceTimersByTimeAsync(610_000);
+        await done;
+        expect(copy).toHaveBeenCalledTimes(1);
+        expect(repo.copyFailure).toHaveBeenCalledTimes(1);
+    } finally { jest.useRealTimers(); }
+});
 test('po restarcie, przepięciu źródła i podmianie PDF ponowienie kopii nie pobiera pliku z Dysku', async () => {
     const { default: Appender, CopyMismatch } = await import('../ImapSentAppender');
     const { default: Store } = await import('../../incomingMails/MailboxMessageRepository');
@@ -384,9 +461,21 @@ test('po restarcie, przepięciu źródła i podmianie PDF ponowienie kopii nie p
     d.state = 'SENT';
     d.copyState = 'PENDING';
     await retry.copyRetries(d, actor);
-    expect(ensure).toHaveBeenCalledWith('Sent', d.messageId, d.rawSha256, raw);
+    expect(ensure).toHaveBeenCalledWith('Sent', d.messageId, d.rawSha256, raw, expect.objectContaining({ aborted: false }));
     expect(repo.copyFailure).toHaveBeenCalledWith(d, true);
     expect(content).not.toHaveBeenCalled();
+    expect(smtp).not.toHaveBeenCalled();
+});
+test('BACK_TO_DRAFT po częściowej wysyłce zachowuje numer i Id źródła utraconego po przejęciu', async () => {
+    d.state = 'DRAFT'; d.attempt = 0;
+    await (service as any).claim({ ...d }, actor, { box, letter: { folder: 'folder' } });
+    d.state = 'TO_CLARIFY'; d.clarifyReason = 'PARTIAL'; d.copyState = 'FAILED';
+    (service as any).access.mockResolvedValue({ box });
+    await service.resolve(actor, 9, { action: 'BACK_TO_DRAFT', version: d.version });
+    expect(d).toMatchObject({ state: 'DRAFT', repliesToLetterId: null });
+    expect(repo.attempt.mock.calls[0][1]).toMatchObject({
+        Resolution: 'BACK_TO_DRAFT', ResolutionNote: expect.stringContaining('Pismo źródłowe nr 42 (Id 8).'),
+    });
     expect(smtp).not.toHaveBeenCalled();
 });
 test('RESEND nie wysyła samoczynnie i wyklucza spóźnione 250 poprzedniej próby', async () => {

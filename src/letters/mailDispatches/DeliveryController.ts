@@ -28,13 +28,33 @@ const evidence = (outcome: Outcome) => ({
 });
 const acceptedButUnsaved = 'Serwer przyjął wiadomość, ale zapis wyniku w PS nie powiódł się. Sprawdź historię próby.';
 const sourceWarning = 'Pismo źródłowe zmieniło się lub jest poza zakresem skrzynki. PS nie oznaczył odpowiedzi jako wysłanej.';
+const sourceNote = (id: number, number?: string) => `Pismo źródłowe nr ${number || 'nieznany'} (Id ${id}).`;
 
-// Jeden bufor MIME w obsłudze na proces, również przy osobnym ponowieniu APPEND.
+// Limit biegnie od wejścia do obsługi, również przy osobnym ponowieniu APPEND.
+const JOB_MS = 10 * 60_000;
+const MAX_WAIT_MS = 60 * 60_000;
+type Job = { signal: AbortSignal; stage: 'PREPARE' | 'SMTP' | 'COPY' | 'RETRY_WAIT' };
 let tail = Promise.resolve();
-function enqueue(work: () => Promise<void>) {
-    const job = tail.then(work);
-    tail = job.catch(() => undefined);
-    return job;
+function enqueue(work: (job: Job) => Promise<void>, onTimeout: (stage: Job['stage']) => Promise<void>) {
+    const controller = new AbortController();
+    const job: Job = { signal: controller.signal, stage: 'PREPARE' };
+    const result = tail.then(async () => {
+        let timer: NodeJS.Timeout;
+        const timeout = new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+                controller.abort();
+                reject(controller.signal.reason);
+            }, JOB_MS);
+        });
+        try { await Promise.race([work(job), timeout]); }
+        finally { clearTimeout(timer!); }
+    });
+    // Nawet zapis błędu do bazy nie może zatrzymać kolejnego zadania.
+    tail = result.catch(() => undefined);
+    return result.catch(error => {
+        if (!job.signal.aborted) throw error;
+        return onTimeout(job.stage);
+    });
 }
 
 export default class DeliveryController extends MailDispatchController {
@@ -65,7 +85,9 @@ export default class DeliveryController extends MailDispatchController {
             const affected = await this.repository.change(c, d, next, {
                 ClaimedBy: claimed.claimedBy, ClaimedAt: now, SmtpStartedAt: null, MessageId: claimed.messageId, DateHeader: claimed.dateHeader,
                 FromName: d.fromName, Footer: d.footer, RawSha256: d.rawSha256, RawSize: d.rawSize,
-                SmtpResponse: null, AcceptedRecipients: null, RejectedRecipients: null, LastError: null, ResolvedBy: null, ResolutionNote: null,
+                SmtpResponse: null, AcceptedRecipients: null, RejectedRecipients: null, LastError: null, ResolvedBy: null,
+                // Po zmianie zakresu skrzynki numer może już nie być dostępny przy rozstrzygnięciu.
+                ResolutionNote: d.repliesToLetterId ? sourceNote(d.repliesToLetterId, incoming?.number) : null,
             });
             if (affected !== 1) throw conflict();
             await this.repository.beginAttempt(c, claimed, !!d.messageId);
@@ -84,7 +106,7 @@ export default class DeliveryController extends MailDispatchController {
         return { state: claimed.state, attempt: claimed.attempt, version: claimed.version };
     }
 
-    private async prepare(d: Dispatch, ctx: Context) {
+    private async prepare(d: Dispatch, ctx: Context, signal: AbortSignal) {
         if (d.rawSha256) {
             const saved = await this.repository.raw(d.messageId!);
             if (sha256(saved) !== d.rawSha256) throw conflict();
@@ -92,8 +114,13 @@ export default class DeliveryController extends MailDispatchController {
             return saved;
         }
         const files = [];
-        for (const p of d.attachments) files.push(await this.content(p, ctx));
+        for (const p of d.attachments) {
+            signal.throwIfAborted();
+            files.push(await this.content(p, ctx, signal));
+        }
+        signal.throwIfAborted();
         const raw = await compose(d, d.messageId!, d.dateHeader!, files);
+        signal.throwIfAborted();
         d.rawSha256 = sha256(raw);
         d.rawSize = raw.length;
         await ToolsDb.transaction(async c => {
@@ -105,48 +132,69 @@ export default class DeliveryController extends MailDispatchController {
 
     deliver(d: Dispatch, actor: Actor, ctx: Context) {
         // Przegląd zawieszonych działa też w osobnym procesie. Odnawiamy tylko czekającą próbę.
+        const expires = Date.now() + MAX_WAIT_MS;
         const timer = setInterval(() => {
+            if (Date.now() >= expires) return clearInterval(timer);
             void this.repository.refreshClaim(d).catch(() => report(d, 'CLAIM_REFRESH_ERROR'));
         }, STALLED_MINUTES * 60_000 / 3);
-        return enqueue(async () => {
+        return enqueue(async job => {
             clearInterval(timer);
+            if (Date.now() >= expires) {
+                await this.finish(d, ctx, 'PRE_FAILURE', { LastError: 'Przekroczono 60 minut oczekiwania na wysyłkę.' });
+                return;
+            }
             if (await this.repository.refreshClaim(d) !== 1) return;
-            await this.deliverNow(d, actor, ctx);
+            job.signal.throwIfAborted();
+            await this.deliverNow(d, actor, ctx, job);
+        }, async stage => {
+            report(d, 'TIMEOUT_' + stage);
+            if (stage === 'PREPARE')
+                await this.finish(d, ctx, 'PRE_FAILURE', { LastError: 'Przekroczono limit 10 minut na przygotowanie wiadomości.' });
+            if (stage === 'COPY') await this.repository.copyFailure(d, false);
         });
     }
 
-    private async deliverNow(d: Dispatch, actor: Actor, ctx: Context) {
+    private async deliverNow(d: Dispatch, actor: Actor, ctx: Context, job: Job) {
+        const { signal } = job;
         const atClaim = ctx;
         let raw: Buffer;
         try {
-            raw = await this.prepare(d, ctx);
+            raw = await this.prepare(d, ctx, signal);
+            signal.throwIfAborted();
             ctx = await this.access(actor, d);
             ready(d, await this.warning(d, ctx));
             for (const p of d.attachments) if (p.kind === 'DRIVE') await this.current(p, ctx);
             finalEnvelope(d);
         } catch (e) {
+            if (signal.aborted) return;
             const error = e instanceof DispatchError ? e.message : 'Nie udało się przygotować wiadomości.';
             await this.finish(d, atClaim, 'PRE_FAILURE', { LastError: error });
             return;
         }
 
         // Po utracie odpowiedzi COMMIT nie wysyłamy. Przegląd zawieszonych sprawdzi SmtpStartedAt.
+        signal.throwIfAborted();
         const owns = await ToolsDb.transaction<boolean>(async c => {
+            signal.throwIfAborted();
             if (await this.repository.startSmtp(c, d) !== 1) return false;
             await this.repository.attempt(d, { SmtpStartedAt: new Date(), RawSha256: d.rawSha256 }, c);
+            signal.throwIfAborted();
             return true;
         });
-        if (!owns) return;
+        if (!owns || signal.aborted) return;
+        job.stage = 'SMTP';
         const outcome = await SmtpDispatchGateway.send(ctx.box, d, raw).catch(() => unknown);
         const sentAt = new Date();
         const fields = evidence(outcome);
         const copy = effects(outcome.result).copy;
         // Zachowaj dowód niezależnie od transakcji pisma. Późny wynik nie zmienia decyzji człowieka.
         await this.repository.attempt(d, { ...fields, Outcome: outcome.result, FinishedAt: sentAt }).catch(() => report(d, 'HISTORY_ERROR'));
+        if (signal.aborted) return;
         const proof = { ...fields, CopyState: 'PENDING', LastError: acceptedButUnsaved };
         if (copy) await this.repository.evidence(d, proof).catch(() => report(d, 'EVIDENCE_ERROR'));
         for (const delay of [0, 1000, 5000, 20000]) {
             if (delay) await wait(delay);
+            if (signal.aborted) return;
             try {
                 await this.finish(d, atClaim, outcome.result, { ...fields, LastError: null }, sentAt);
                 break;
@@ -157,7 +205,10 @@ export default class DeliveryController extends MailDispatchController {
                 }
             }
         }
-        if (copy) await this.copyRetries(d, actor, raw);
+        if (copy && !signal.aborted) {
+            job.stage = 'COPY';
+            await this.copyRetries(d, actor, raw, job);
+        }
     }
 
     private async finish(d: Dispatch, { box, incoming }: Context, event: Event, fields: object, at = new Date(),
@@ -195,7 +246,9 @@ export default class DeliveryController extends MailDispatchController {
             // Szkic znów wymaga dostępnego źródła. Odłącz tylko niedostępne powiązanie.
             const stale = sourceId && (next.state === 'DRAFT' ? !source || source.isOur
                 : !sameReplySource(incoming, source, current.claimedAt));
-            const note = [current.resolutionNote, manual?.note, stale && sourceWarning].filter(Boolean).join('\n') || null;
+            const original = current.resolutionNote ?? (sourceId && (stale || event === 'BACK_TO_DRAFT')
+                ? sourceNote(sourceId, incoming?.number) : null);
+            const note = [original, manual?.note, stale && sourceWarning].filter(Boolean).join('\n') || null;
             const patch = {
                 ...fields,
                 // Zachowaj dostępne powiązanie w historii SENT. Nie zamykaj zmienionego źródła przy późniejszej decyzji.
@@ -264,28 +317,37 @@ export default class DeliveryController extends MailDispatchController {
         return { copyState: d.copyState };
     }
 
-    copyRetries(d: Dispatch, actor: Actor, raw?: Buffer) {
+    copyRetries(d: Dispatch, actor: Actor, raw?: Buffer, job?: Job) {
         // Z buforem wywołuje nas deliverNow, które już zajmuje miejsce w kolejce.
-        return raw ? this.copyNow(d, actor, raw) : enqueue(() => this.copyNow(d, actor));
+        if (job) return this.copyNow(d, actor, job, raw);
+        return enqueue(task => this.copyNow(d, actor, task, raw), async stage => {
+            if (stage === 'COPY') await this.repository.copyFailure(d, false);
+        });
     }
 
-    private async copyNow(d: Dispatch, actor: Actor, raw?: Buffer) {
+    private async copyNow(d: Dispatch, actor: Actor, job: Job, raw?: Buffer) {
+        const { signal } = job;
         for (const delay of [0, 5000, 30000]) {
             if (delay) await wait(delay);
+            if (signal.aborted) return;
+            job.stage = 'COPY';
             try {
                 const [current] = await this.repository.find({ id: d.id });
                 if (!current || current.attempt !== d.attempt || current.copyState !== 'PENDING') return;
                 const { box } = await this.access(actor, current);
-                await this.copyOnce(current, box, raw);
+                if (!signal.aborted) await this.copyOnce(current, box, signal, raw);
                 return;
             } catch (e) {
+                if (signal.aborted) return;
+                // Limit w trakcie zapisu błędu lub przerwy nie jest kolejną próbą.
+                job.stage = 'RETRY_WAIT';
                 await this.repository.copyFailure(d, e instanceof CopyMismatch).catch(() => report(d, 'COPY_ERROR'));
                 if (e instanceof CopyMismatch) return;
             }
         }
     }
 
-    private async copyOnce(d: Dispatch, box: Box, raw?: Buffer) {
+    private async copyOnce(d: Dispatch, box: Box, signal: AbortSignal, raw?: Buffer) {
         const appender = await ImapSentAppender.connect(box);
         try {
             const folder = await appender.reader.sentFolderPath();
@@ -295,7 +357,10 @@ export default class DeliveryController extends MailDispatchController {
                 const [current] = await this.repository.find({ id: d.id }, lock.conn);
                 if (current?.attempt !== d.attempt || current.copyState !== 'PENDING') return;
                 const { uidValidity } = await appender.reader.openReadOnly(folder);
-                const uid = await appender.ensure(folder, d.messageId!, d.rawSha256!, raw ?? await this.repository.raw(d.messageId!, lock.conn));
+                const bytes = raw ?? await this.repository.raw(d.messageId!, lock.conn);
+                signal.throwIfAborted();
+                const uid = await appender.ensure(folder, d.messageId!, d.rawSha256!, bytes, signal);
+                signal.throwIfAborted();
                 const ctx = { gateway: appender.reader, mailbox: box, folder, uidValidity, direction: 'OUT' as const, conn: lock.conn };
                 await new MailSyncController().recordOwnSentCopy(ctx, uid, d.messageId!, async (conn, mailId) => {
                     if (!await this.repository.confirmCopy(conn, d, folder, uidValidity, uid, mailId)) throw new CopyMismatch();

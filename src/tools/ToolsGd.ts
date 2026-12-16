@@ -64,9 +64,9 @@ export default class ToolsGd {
         return files;
     }
 
-    static async getFileBytes(auth: OAuth2Client, fileId: string): Promise<Buffer> {
+    static async getFileBytes(auth: OAuth2Client, fileId: string, signal?: AbortSignal): Promise<Buffer> {
         const { data } = await google.drive({ version: 'v3', auth }).files.get(
-            { fileId, alt: 'media', supportsAllDrives: true }, { responseType: 'arraybuffer' },
+            { fileId, alt: 'media', supportsAllDrives: true }, { responseType: 'arraybuffer', signal },
         );
         return Buffer.from(data as ArrayBuffer);
     }

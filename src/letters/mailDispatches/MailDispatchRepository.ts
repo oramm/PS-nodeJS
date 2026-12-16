@@ -166,11 +166,16 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
             `UPDATE MailDispatches SET ? WHERE Id=? AND Attempt=? AND State IN ('SENDING','TO_CLARIFY') AND CopyState='NONE'`,
             [fields, d.id, d.attempt]);
     }
-    async copyFailure(d: Dispatch, failed: boolean) {
+    async copyFailure(d: Dispatch, mismatch: boolean) {
         await ToolsDb.pool.query(
-            `UPDATE MailDispatches SET CopyAttempts=CopyAttempts+1,CopyState=?,CopyError=?
+            `UPDATE MailDispatches SET
+                CopyState=CASE WHEN ? OR CopyAttempts+1>=5 THEN 'FAILED' ELSE 'PENDING' END,
+                CopyError=CASE WHEN ? THEN 'Niezgodna lub wielokrotna kopia. Wymaga sprawdzenia.'
+                    WHEN CopyAttempts+1>=5 THEN 'Po 5 próbach PS nie potwierdził zapisu kopii. Zakończono ponawianie.'
+                    ELSE 'Nie potwierdzono kopii.' END,
+                CopyAttempts=CopyAttempts+1
              WHERE Id=? AND Attempt=? AND CopyState='PENDING'`,
-            [failed ? 'FAILED' : 'PENDING', failed ? 'Niezgodna lub wielokrotna kopia. Wymaga sprawdzenia.' : 'Nie potwierdzono kopii.', d.id, d.attempt]);
+            [Number(mismatch), Number(mismatch), d.id, d.attempt]);
     }
     async confirmCopy(conn: Conn, d: Dispatch, folder: string, validity: string, uid: number, mailId: number) {
         const [rows] = await conn.query<mysql.RowDataPacket[]>(

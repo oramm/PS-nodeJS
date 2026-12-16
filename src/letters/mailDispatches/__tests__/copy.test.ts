@@ -23,6 +23,15 @@ test('utrata odpowiedzi po APPEND, ponowienie po restarcie znajduje te same bajt
     expect(client.append).toHaveBeenCalledWith('Sent', raw, ['\\Seen']);
     expect(client.search).toHaveBeenCalledWith({ header: { 'Message-ID': id } }, { uid: true });
 });
+test('spóźniony wynik SEARCH po limicie zadania nie uruchamia APPEND', async () => {
+    const { client } = fake();
+    client.search.mockResolvedValueOnce([]);
+    const controller = new AbortController();
+    const pending = new ImapSentAppender(client as any).ensure('Sent', id, hash, raw, controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(client.append).not.toHaveBeenCalled();
+});
 test('false i błąd SEARCH nie uprawniają do APPEND', async () => {
     const { client, ensure } = fake();
     client.search.mockResolvedValueOnce(false).mockRejectedValueOnce(new Error());

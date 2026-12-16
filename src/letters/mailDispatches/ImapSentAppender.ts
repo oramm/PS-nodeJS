@@ -25,10 +25,11 @@ export default class ImapSentAppender {
             sha256(found.source) !== hash) throw new CopyMismatch();
         return uid;
     }
-    async ensure(folder: string, messageId: string, hash: string, raw: Buffer) {
+    async ensure(folder: string, messageId: string, hash: string, raw: Buffer, signal?: AbortSignal) {
         if (sha256(raw) !== hash) throw new CopyMismatch();
         const existing = await this.findByMessageId(messageId, hash);
         if (existing) return existing;
+        signal?.throwIfAborted();
         await this.client.append(folder, raw, ['\\Seen']);
         const uid = await this.findByMessageId(messageId, hash);
         if (!uid) throw new Error('Kopia jeszcze niewidoczna');
