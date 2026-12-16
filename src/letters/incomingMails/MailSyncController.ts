@@ -341,7 +341,8 @@ export default class MailSyncController {
                   attachments: summary.attachments,
               });
         const body = summary.textPart ? plain : html ? htmlToSearchText(html) : '';
-        return { ...message, body, html, bodyTruncated: truncated, attachments: attachmentsJson(summary.attachments), contentHash: hash, status: 'COMPLETE' };
+        const cleanDecode = parts.every((p) => p.cleanDecode);
+        return { ...message, body, html, bodyTruncated: truncated, attachments: attachmentsJson(summary.attachments), contentHash: hash, cleanDecode, status: 'COMPLETE' };
     }
 
     /** Sama koperta (PARTIAL): z pól, które nie wymagają pobrania treści; każda zła wartość ma zastępczą. */
@@ -373,6 +374,7 @@ export default class MailSyncController {
             size: meta.size,
             attachments: null,
             contentHash: null,
+            cleanDecode: false,
             bodyTruncated: false,
             status: 'PARTIAL',
         };

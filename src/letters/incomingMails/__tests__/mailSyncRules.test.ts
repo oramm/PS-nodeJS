@@ -2,7 +2,7 @@ import { decideCollision, decideStore, planFill, safeCursor, SYNC_WRITTEN_ON_INS
 
 const row = (o: Partial<Parameters<typeof decideStore>[1] & object> = {}) =>
     ({ id: 2, messageId: '<a>', contentHash: 'h1', syncStatus: 'COMPLETE' as const, locations: 1, bodyEmpty: false, toEmpty: false, envelopeCleared: false, ...o });
-const msg = (o: object = {}) => ({ messageId: '<a>', threadKey: '<a>', contentHash: 'h1' as string | null, status: 'COMPLETE' as const, ...o }) as Parameters<typeof decideStore>[0];
+const msg = (o: object = {}) => ({ messageId: '<a>', threadKey: '<a>', contentHash: 'h1' as string | null, cleanDecode: true, status: 'COMPLETE' as const, ...o }) as Parameters<typeof decideStore>[0];
 const partial = msg({ contentHash: null, status: 'PARTIAL' });
 
 /** Reguły kolizji, nadpisywania PARTIAL i uzupełniania testowane bez SQL (runda 2 pkt 21, runda 3 pkt 2, 6, 17, 18). */

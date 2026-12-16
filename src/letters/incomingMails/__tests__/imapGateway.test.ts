@@ -41,16 +41,16 @@ test('gateway otwiera folder read-only i kazde zapytanie adresuje po UID', async
 test('pkt 11 / r5 B1: Windows-1250 w quoted-printable dekodowany raz; base64; uciecie z rozmiaru czesci', () => {
     const qp = Buffer.from('=A3=F3d=9F=\r\n', 'latin1'); // "Łódź" w windows-1250, miękkie złamanie linii
     expect(decodeTextPart(qp, { part: '1', size: qp.length, encoding: 'quoted-printable', charset: 'windows-1250' }, 1024)).toEqual({
-        bytes: Buffer.from([0xa3, 0xf3, 0x64, 0x9f]), text: 'Łódź', truncated: false,
+        bytes: Buffer.from([0xa3, 0xf3, 0x64, 0x9f]), text: 'Łódź', cleanDecode: true, truncated: false,
     });
     const b64 = Buffer.from(Buffer.from('Zażółć', 'utf8').toString('base64'));
     expect(decodeTextPart(b64, { part: '1', size: b64.length, encoding: 'base64', charset: 'utf-8' }, 1024).text).toBe('Zażółć');
-    expect(decodeTextPart(Buffer.from('abcd'), { part: '1', size: 6 }, 4)).toEqual({ bytes: Buffer.from('abcd'), text: 'abcd', truncated: true });
+    expect(decodeTextPart(Buffer.from('abcd'), { part: '1', size: 6 }, 4)).toEqual({ bytes: Buffer.from('abcd'), text: 'abcd', cleanDecode: true, truncated: true });
 });
 
 test('r7 P1: limit pobrania może uciąć base64 w środku czwórki', () => {
     const part = { part: '1', size: 8, encoding: 'base64' };
-    expect(decodeTextPart(Buffer.from('QUJDR'), part, 5)).toEqual({ bytes: Buffer.from('ABC'), text: 'ABC', truncated: true });
+    expect(decodeTextPart(Buffer.from('QUJDR'), part, 5)).toEqual({ bytes: Buffer.from('ABC'), text: 'ABC', cleanDecode: true, truncated: true });
 });
 
 test('r5 B1: przerwany strumien 65 536 z 70 000 B to pobranie niepelne (blad -> PARTIAL bez odcisku)', () => {

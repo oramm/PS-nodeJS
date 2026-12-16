@@ -23,7 +23,14 @@ export type ExistingMail = {
     envelopeCleared: boolean;
 };
 
-export type IncomingMessage = { messageId: string; threadKey: string; contentHash: string | null; status: SyncStatus };
+export type IncomingMessage = {
+    messageId: string;
+    threadKey: string;
+    /** NULL przy PARTIAL i przy treści uciętej: bez pełnej treści nie da się porównać wiadomości. */
+    contentHash: string | null;
+    status: SyncStatus;
+    cleanDecode: boolean;
+};
 
 /** Co zapis zmienia w istniejącym wierszu poza kolumnami uzupełnianymi tylko w puste pola. */
 export type FillPlan = {
@@ -94,7 +101,7 @@ export function planFill(row: Pick<ExistingMail, 'syncStatus' | 'bodyEmpty' | 't
  * - to samo położenie już jest w bazie -> ten sam wiersz, z jego zapisanym kluczem (także pochodnym po kolizji);
  *   ponowienie PARTIAL nadpisuje pustą treść;
  * - brak wiersza z tym Message-ID -> nowy wiersz;
- * - wiadomość pełna (z odciskiem) i wiersz agenta bez położeń -> dawna koperta skilla przyjmuje położenie (nie ma odcisku);
+ * - wiersz agenta bez położeń przyjmuje tylko pełną wiadomość z odciskiem i bez błędów dekodowania znaków;
  * - ten sam pełny odcisk treści -> ta sama wiadomość w innym miejscu (np. Odebrane i Wysłane);
  * - w każdym innym razie (inny odcisk albo nie da się porównać: sama koperta, treść ucięta - także wobec dawnej koperty)
  *   -> kolizja: osobny wiersz pod kluczem pochodnym. Wątpliwość rozstrzyga się na korzyść rozdzielenia,
@@ -110,7 +117,7 @@ export function decideStore(message: IncomingMessage, byLocation: ExistingMail |
     const update = (): StoreDecision => ({ action: 'update', id: existing.id, messageId: message.messageId, threadKey: message.threadKey, fill: planFill(existing, message, false) });
     // Wiadomość niepełna albo ucięta nigdy nie łączy się z innym wierszem.
     if (!message.contentHash) return { action: 'collision' };
-    if (existing.syncStatus === null && existing.locations === 0) return update();
+    if (existing.syncStatus === null && existing.locations === 0 && message.cleanDecode) return update();
     if (existing.contentHash === message.contentHash) return update();
     return { action: 'collision' };
 }

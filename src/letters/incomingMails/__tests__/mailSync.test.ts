@@ -504,9 +504,12 @@ test('r4 blad 1: ta sama tresc w obu czesciach - jeden wiersz (kopia w Odebranyc
     expect(store.mails.get('<a@x>')!.msg.body).toBe('Pismo');
 });
 
+function addAgentMail(body: string) {
+    store.mails.set('<a@x>', { id: 1, syncStatus: null, msg: { messageId: '<a@x>', account: 'envi', subject: 'S', from: 'a', to: 'b', cc: '', date: new Date(), inReplyTo: null, referencesHeader: null, threadKey: '<a@x>', body, html: null, size: null, attachments: null, contentHash: null, cleanDecode: false, bodyTruncated: false, status: 'COMPLETE' } });
+}
+
 test('r4 blad 1: wiadomosc niepelna nie laczy sie z dawna koperta skilla bez polozen', async () => {
-    // dawna koperta skilla: bez statusu synchronizacji, bez położeń, z treścią
-    store.mails.set('<a@x>', { id: 1, syncStatus: null, msg: { messageId: '<a@x>', account: 'envi', subject: 'S', from: 'a', to: 'b', cc: '', date: new Date(), inReplyTo: null, referencesHeader: null, threadKey: '<a@x>', body: 'Tresc skilla', html: null, size: null, attachments: null, contentHash: null, bodyTruncated: false, status: 'COMPLETE' } });
+    addAgentMail('Tresc skilla');
     gateway.folders.INBOX.messages = [{ uid: 1, messageId: '<a@x>', failBody: true }];
     await run();
     expect(store.mails.size).toBe(2);
@@ -573,7 +576,7 @@ test('r4 proba na kopii: wiersz kolizyjny z pismem po cofnieciu i ponownym 006 n
 // ---- runda 5
 
 test('r5 B1: przerwany strumien (65 536 z 70 000 B) - sama koperta PARTIAL bez odcisku, nie laczy sie z dawna koperta', async () => {
-    store.mails.set('<a@x>', { id: 1, syncStatus: null, msg: { messageId: '<a@x>', account: 'envi', subject: 'S', from: 'a', to: 'b', cc: '', date: new Date(), inReplyTo: null, referencesHeader: null, threadKey: '<a@x>', body: '', html: null, size: null, attachments: null, contentHash: null, bodyTruncated: false, status: 'COMPLETE' } });
+    addAgentMail('');
     gateway.folders.INBOX.messages = [{ uid: 1, messageId: '<a@x>', html: 'x'.repeat(70000), cutAt: 65536 }];
     await run();
     const derived = [...store.mails.values()].find((r) => r.id !== 1)!;
@@ -586,7 +589,7 @@ test('r5 B1: przerwany strumien (65 536 z 70 000 B) - sama koperta PARTIAL bez o
 });
 
 test('r5 B4: wiersz z pismem po cofnieciu 006 (koperta wyczyszczona) odzyskuje temat, nadawce i skrzynke z synchronizacji', async () => {
-    store.mails.set('<a@x>', { id: 1, syncStatus: null, msg: { messageId: '<a@x>', account: CLEARED_ACCOUNT, subject: '', from: '', to: '', cc: '', date: new Date(0), inReplyTo: null, referencesHeader: null, threadKey: '<a@x>', body: '', html: null, size: null, attachments: null, contentHash: null, bodyTruncated: false, status: 'COMPLETE' } });
+    store.mails.set('<a@x>', { id: 1, syncStatus: null, msg: { messageId: '<a@x>', account: CLEARED_ACCOUNT, subject: '', from: '', to: '', cc: '', date: new Date(0), inReplyTo: null, referencesHeader: null, threadKey: '<a@x>', body: '', html: null, size: null, attachments: null, contentHash: null, cleanDecode: false, bodyTruncated: false, status: 'COMPLETE' } });
     gateway.folders.INBOX.messages = [{ uid: 1, messageId: '<a@x>', body: 'treść' }];
     await run();
     expect(store.byId(1)!.msg).toMatchObject({ account: 'p1', body: 'treść' });
@@ -668,4 +671,35 @@ test('r7 P1: kopie w INBOX i Sent mają ten sam odcisk mimo różnych transferó
     const hashes = save.mock.calls.map(([, message]) => message.contentHash);
     expect(hashes).toEqual([expect.any(String), hashes[0]]);
     expect(store.locations.map((l) => l.mailId)).toEqual([1, 1]);
+});
+
+// ---- runda 8
+
+test.each([
+    ['x-unknown', 'BETA'],
+    ['utf-8', 'BETA=FF'],
+    ['utf-16le', 'B=00E=00T=00A=00X'],
+    ['utf-16be', '=00B=00E=00T=00A=00'],
+    ['utf-16le', 'B=00E=00T=00A=00=00=D8'],
+    ['windows-1250', 'BETA=98'],
+])('r8: błąd dekodowania (%s, %s) zostawia ALFA agenta bez odcisku i położenia', async (charset, body) => {
+    addAgentMail('ALFA');
+    gateway.folders.INBOX.messages = [{ uid: 1, messageId: '<a@x>', charset, encoding: 'quoted-printable', body }];
+    await run();
+    expect(store.locations.map((l) => l.mailId)).toEqual([2]);
+    expect(store.byId(1)).toMatchObject({ syncStatus: null, msg: { body: 'ALFA', contentHash: null } });
+    expect(store.byId(2)!.msg).toMatchObject({ body: expect.stringMatching(/^BETA/), status: 'COMPLETE', contentHash: expect.any(String) });
+});
+
+test.each([
+    ['utf-8', 'ALFA'],
+    ['utf-8', '=EF=BB=BFALFA=EF=BF=BD'],
+    ['utf-16', '=FE=FF=00A=00L=00F=00A'],
+])('r8: poprawne dekodowanie (%s, %s) pozwala przejąć wiersz agenta', async (charset, body) => {
+    addAgentMail('ALFA');
+    gateway.folders.INBOX.messages = [{ uid: 1, messageId: '<a@x>', charset, encoding: 'quoted-printable', body }];
+    await run();
+    expect(store.mails.size).toBe(1);
+    expect(store.locations.map((l) => l.mailId)).toEqual([1]);
+    expect(store.byId(1)).toMatchObject({ syncStatus: 'COMPLETE', msg: { body: 'ALFA', contentHash: expect.any(String) } });
 });

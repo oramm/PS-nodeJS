@@ -1,7 +1,7 @@
 import { createHash } from 'crypto';
 import mysql from 'mysql2/promise';
 import ToolsDb from '../../tools/ToolsDb';
-import { CLEARED_ACCOUNT, decideCollision, decideStore, ExistingMail, FillPlan, MAX_COLLISION_DEPTH, SYNC_WRITTEN_ON_INSERT } from './mailSyncRules';
+import { CLEARED_ACCOUNT, decideCollision, decideStore, ExistingMail, FillPlan, IncomingMessage, MAX_COLLISION_DEPTH, SYNC_WRITTEN_ON_INSERT } from './mailSyncRules';
 
 type Conn = mysql.PoolConnection | undefined;
 
@@ -10,8 +10,7 @@ export type SyncMailbox = { id: number; code: string; address: string; passwordV
 
 export type SyncState = { uidValidity: string; lastUid: number };
 
-export type SyncedMessage = {
-    messageId: string;
+export type SyncedMessage = IncomingMessage & {
     account: string;
     subject: string;
     from: string;
@@ -20,15 +19,11 @@ export type SyncedMessage = {
     date: Date;
     inReplyTo: string | null;
     referencesHeader: string | null;
-    threadKey: string;
     body: string;
     html: string | null;
     size: number | null;
     attachments: string | null;
-    /** NULL przy PARTIAL i przy treści uciętej: bez pełnej treści nie da się porównać wiadomości. */
-    contentHash: string | null;
     bodyTruncated: boolean;
-    status: 'COMPLETE' | 'PARTIAL';
 };
 
 export type SyncedLocation = {

@@ -1,3 +1,4 @@
+import { isUtf8 } from 'buffer';
 import { createHash } from 'crypto';
 import iconv from 'iconv-lite';
 
@@ -160,7 +161,7 @@ export function attachmentsFromBodyStructure(root: Node | undefined): BodyStruct
  * każdy znak). Pobranie jest pełne tylko, gdy liczba bajtów zgadza się z rozmiarem ze struktury (do limitu `maxBytes`):
  * inaczej błąd, a wiadomość zostaje samą kopertą (PARTIAL) bez odcisku.
  */
-export function decodeTextPart(raw: Buffer, p: Pick<TextPart, 'part' | 'size' | 'encoding' | 'charset'>, maxBytes: number): { bytes: Buffer; text: string; truncated: boolean } {
+export function decodeTextPart(raw: Buffer, p: Pick<TextPart, 'part' | 'size' | 'encoding' | 'charset'>, maxBytes: number): { bytes: Buffer; text: string; truncated: boolean; cleanDecode: boolean } {
     const truncated = p.size > maxBytes;
     const expected = Math.min(p.size, maxBytes);
     if (raw.length !== expected) throw new Error(`Niepełne pobranie części ${p.part}: ${raw.length} z ${expected} B.`);
@@ -177,8 +178,18 @@ export function decodeTextPart(raw: Buffer, p: Pick<TextPart, 'part' | 'size' | 
         bytes = Buffer.from(raw.toString('latin1').replace(/=\r?\n/g, '').replace(/=([0-9A-Fa-f]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16))), 'latin1');
     // Przy nieznanej etykiecie latin1 odwzorowuje każdy bajt na jeden znak wyłącznie do wyświetlenia.
     const charset = p.charset?.trim() || 'utf-8';
-    const text = iconv.encodingExists(charset) ? iconv.decode(bytes, charset) : bytes.toString('latin1');
-    return { bytes, text, truncated };
+    if (!iconv.encodingExists(charset)) return { bytes, text: bytes.toString('latin1'), truncated, cleanDecode: false };
+    const text = iconv.decode(bytes, charset);
+    return { bytes, text, truncated, cleanDecode: decodedCleanly(bytes, charset, text) };
+}
+
+function decodedCleanly(bytes: Buffer, charset: string, text: string): boolean {
+    // UTF: dekoder usuwa BOM, a poprawnie zapisany U+FFFD nie jest błędem.
+    const name = charset.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (name === 'utf8' || name === 'unicode11utf8') return isUtf8(bytes);
+    if (/^(utf16(le|be)?|ucs2)$/.test(name)) return bytes.length % 2 === 0 && !/[\uD800-\uDFFF]/u.test(text);
+    // Dla niektórych stron kodowych iconv potrafi zakodować znak zastępczy z powrotem na błędny bajt.
+    return !text.includes('\uFFFD') && iconv.encode(text, charset).equals(bytes);
 }
 
 const MAX_ATTACHMENTS_JSON = 200_000;
