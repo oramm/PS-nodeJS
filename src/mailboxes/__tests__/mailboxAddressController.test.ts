@@ -46,8 +46,10 @@ describe('zmiana adresu skrzynki (Controller, atrapy repozytorium, serwera i poc
                         copyState: null, cleanupStatus: null, cleanupDetail: null, detail: null, requestedByPersonId: personId, startedAt: new Date(), updatedAt: new Date(), finishedAt: null });
                     return changes.length;
                 },
+                keptOldAddresses: async () => changes.filter(c => c.statusCode === 'DONE').map(c => c.oldAddress),
                 updateChange: async (id: number, patch: any) => {
-                    const { finished, cleanupRequestedByPersonId, ...rest } = patch;
+                    const { finished, cleanupRequestedByPersonId, unlessDone, ...rest } = patch;
+                    if (unlessDone && changes.find(c => c.id === id)!.statusCode === 'DONE') return;
                     Object.assign(changes.find(c => c.id === id)!, Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined)));
                     if (patch.statusCode === 'DONE') calls.push('done');
                 },
@@ -302,6 +304,75 @@ describe('zmiana adresu skrzynki (Controller, atrapy repozytorium, serwera i poc
         const done = await go();
         expect(done).toMatchObject({ statusCode: 'DONE', step: 'SWITCHED' });
         expect(changes[0]).toMatchObject({ statusCode: 'DONE', step: 'SWITCHED', detail: null });
+    });
+
+    it('R5 B1: zmiana adresu odmawia startu (409), dopóki rotacja hasła jest w toku; po jej dokończeniu przechodzi', async () => {
+        mailbox.passwordRotationTarget = 4;
+        await expect(controller.start(4, NEW, 7)).rejects.toMatchObject({ status: 409, message: expect.stringContaining('zmiana hasła') });
+        expect(changes).toHaveLength(0);
+        mailbox.passwordRotationTarget = null;
+        await expect(controller.start(4, NEW, 7)).resolves.toMatchObject({ running: true });
+    });
+
+    it('R5 B2: wykaz folderów jest zapisany od razu po odczycie folderu, przed kopiowaniem; wznowienie dostaje zapisaną wiedzę', async () => {
+        copy.mockImplementationOnce(async (_f: any, _t: any, _p: any, _k: any, found: any) => {
+            await found('Drafts', '7');
+            expect(JSON.parse(changes[0].copyState!)).toEqual({ Drafts: '7' }); // zapisane, zanim kopia się skończyła
+            return { ok: false, copied: 0, uidValidity: {}, detail: 'Odczyt celu nie powiódł się.' };
+        });
+        const first = await go();
+        expect(first!.statusCode).toBe('UNCLEAR');
+        copy.mockResolvedValue({ ok: true, copied: 0, uidValidity: { INBOX: '1' } });
+        await controller.run(first!.id);
+        expect(copy).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), expect.anything(), { Drafts: '7' }, expect.anything());
+        expect(verify).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), { Drafts: '7', INBOX: '1' });
+    });
+
+    it('R5 B2: zapisany folder, którego nie ma przy kopii albo kontroli (incomplete) = UNCLEAR bez ponawiania i bez przełączenia', async () => {
+        verify.mockResolvedValue({ ok: false, incomplete: true, detail: 'Niepełny odczyt poczty: Znany folder nie występuje na starym koncie: Drafts.' });
+        const done = await go();
+        expect(done!.statusCode).toBe('UNCLEAR');
+        expect(verify).toHaveBeenCalledTimes(1);
+        expect(mailbox.address).toBe(OLD);
+    });
+
+    it('R5 B3: utrata potwierdzenia COMMIT (transakcja zatwierdzona, wykonawca dostaje błąd) nie cofa DONE w bazie i nie zgłasza awarii', async () => {
+        const run = deps.transaction;
+        (deps as any).transaction = async (cb: any) => { const result = await run(cb); if (changes[0]?.statusCode === 'DONE') throw new Error('połączenie zerwane po COMMIT'); return result; };
+        const done = await go();
+        expect(done).toMatchObject({ statusCode: 'DONE', step: 'SWITCHED' });
+        expect(changes[0]).toMatchObject({ statusCode: 'DONE', step: 'SWITCHED', detail: null });
+        expect(reports).toEqual([]);
+    });
+
+    it('R5 B4: dawne przekierowanie A -> B zniknęło: przy zmianie B -> C zostaje odtworzone na C i potwierdzone odczytem', async () => {
+        await go();
+        forwarders.delete('nys.gws.01.kpo');
+        const next = 'nysa.ik.2@envi.com.pl';
+        calls.length = 0;
+        const done = await go(next);
+        expect(done!.statusCode).toBe('DONE');
+        expect(calls).toContain(`redirect ${OLD}->${next}`);
+        expect(forwarders.get('nys.gws.01.kpo')).toContain(next);
+    });
+
+    it('R5 B4: dawne przekierowanie dochodzi do nowego adresu łańcuchem A -> B -> C: nic nie odtwarzamy (bez zdublowanej dostawy)', async () => {
+        await go();
+        calls.length = 0;
+        const done = await go('nysa.ik.2@envi.com.pl');
+        expect(done!.statusCode).toBe('DONE');
+        expect(calls.filter(c => c.startsWith('redirect'))).toEqual([`redirect ${NEW}->nysa.ik.2@envi.com.pl`]);
+    });
+
+    it('R5 B4: odtworzenie dawnego przekierowania niepotwierdzone odczytem = UNCLEAR, adres w PS bez zmiany', async () => {
+        await go();
+        forwarders.delete('nys.gws.01.kpo');
+        const next = 'nysa.ik.2@envi.com.pl';
+        (deps.gateway.redirectTo as jest.Mock<any>).mockImplementation(async (o: string, n: string) => { if (o !== OLD) forwarders.set(o.split('@')[0], [n]); });
+        const done = await go(next);
+        expect(done!.statusCode).toBe('UNCLEAR');
+        expect(done!.detail).toContain('nie jest potwierdzone');
+        expect(mailbox.address).toBe(NEW);
     });
 
     it('R4 pkt 3: zlecenie zmiany adresu trzyma blokadę adresu od przed transakcją do jej zatwierdzenia i zwalnia ją po COMMIT', async () => {

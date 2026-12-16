@@ -88,11 +88,13 @@ describe('SKO-2 hasła skrzynek zarządzanych', () => {
             ...h, statusCode: people[h.personId]?.statusCode ?? null, isActive: !!people[h.personId]?.isActive,
             systemRoleName: people[h.personId]?.role ?? null, manualCodes: people[h.personId]?.mail ?? [],
         })));
+        jest.spyOn(MailboxRepository.prototype, 'startRotation').mockImplementation(async (id: number, target: number) => { byId(id)!.passwordRotationTarget = target; });
         jest.spyOn(MailboxRepository.prototype, 'setHolder').mockImplementation(async (_c, mailboxId: number, personId: number, version: number) => {
             holders = [...holders.filter((h) => h.mailboxId !== mailboxId || h.personId !== personId), { mailboxId, personId, version }];
         });
         jest.spyOn(MailboxRepository.prototype, 'setPasswordVersion').mockImplementation(async (id: number, version: number) => {
             byId(id)!.passwordVersion = version;
+            byId(id)!.passwordRotationTarget = null;
             holders = holders.filter((h) => h.mailboxId !== id || h.version >= version);
         });
         jest.spyOn(MailboxRepository.prototype, 'setAgentCopyState').mockImplementation(async (id: number, agentCopyStatus: any, agentCopyLastError: any) => {
@@ -313,6 +315,27 @@ describe('SKO-2 hasła skrzynek zarządzanych', () => {
             });
             await expect(MailboxPasswordService.rotate(1)).rejects.toThrow('Serwer poczty odrzucił');
             expect(mailboxes[0].passwordVersion).toBe(2);
+        });
+
+        it('R5 B1: odmowa serwera na koncie A po zmianie B: stan "w toku" zostaje, ponowienie dokańcza TĘ SAMĄ rotację na A i B', async () => {
+            mailboxes = [mailbox(1, 'proj', { address: 'b@envi.com.pl' })];
+            kept = ['a@envi.com.pl'];
+            const v1 = mailboxPassword('proj', 1), v2 = mailboxPassword('proj', 2);
+            server = { 'a@envi.com.pl': v1, 'b@envi.com.pl': v1 };
+            const set = jest.mocked(DirectAdminGateway.changePassword);
+            set.mockImplementation(async (address, password) => {
+                if (address === 'a@envi.com.pl' && server['a@envi.com.pl'] === v1) throw new Error('Serwer poczty odrzucił operację. Skontaktuj się z administratorem');
+                server[address] = password;
+            });
+            await expect(MailboxPasswordService.rotate(1)).rejects.toThrow('Serwer poczty odrzucił');
+            expect(server).toEqual({ 'a@envi.com.pl': v1, 'b@envi.com.pl': v2 });
+            expect(mailboxes[0]).toMatchObject({ passwordVersion: 1, passwordRotationTarget: 2 });
+            // ponowienie: odmowa mija
+            set.mockImplementation(async (address, password) => { server[address] = password; });
+            await MailboxPasswordService.rotate(1);
+            expect(server).toEqual({ 'a@envi.com.pl': v2, 'b@envi.com.pl': v2 });
+            expect(mailboxes[0]).toMatchObject({ passwordVersion: 2, passwordRotationTarget: null });
+            expect(MailboxRepository.prototype.startRotation).toHaveBeenCalledTimes(1);
         });
 
         it('R4 pkt 6: zakończona zmiana adresu nie blokuje zmiany hasła (blokuje tylko trwająca)', async () => {

@@ -63,13 +63,15 @@ export interface MailboxRecord {
     agentCopyLastError: string | null;
     /** null albo brak = PS nie zna hasła tej skrzynki (SKO-2). */
     passwordVersion?: number | null;
+    /** Wersja hasła, której zmiana jest w toku (zapisana przed zmianą na serwerze); NULL = brak rotacji w toku. */
+    passwordRotationTarget?: number | null;
     allEmployees?: boolean;
 }
 
 const COLUMNS = `Id AS id, Code AS code, Address AS address, ProjectId AS projectId,
     ContractId AS contractId, CreatedByPersonId AS createdByPersonId, StatusCode AS statusCode, LastError AS lastError,
     AgentCopyStatus AS agentCopyStatus, AgentCopyLastError AS agentCopyLastError,
-    PasswordVersion AS passwordVersion, AllEmployees AS allEmployees`;
+    PasswordVersion AS passwordVersion, PasswordRotationTarget AS passwordRotationTarget, AllEmployees AS allEmployees`;
 
 const record = (row: any): MailboxRecord => ({ ...row, allEmployees: !!row.allEmployees });
 
@@ -154,9 +156,14 @@ export default class MailboxRepository {
         await ToolsDb.executeSQL('UPDATE Mailboxes SET AllEmployees = ? WHERE Id = ?', [allEmployees ? 1 : 0, id]);
     }
 
-    /** Nowa wersja hasła; posiadacze starszych wersji przestają być posiadaczami. */
+    /** Rotacja hasła do wersji `target` w toku (zapis przed zmianą na serwerze poczty). */
+    async startRotation(id: number, target: number, conn: mysql.PoolConnection): Promise<void> {
+        await ToolsDb.executeSQL('UPDATE Mailboxes SET PasswordRotationTarget = ? WHERE Id = ?', [target, id], conn);
+    }
+
+    /** Nowa wersja hasła (zamyka rotację w toku); posiadacze starszych wersji przestają być posiadaczami. */
     async setPasswordVersion(id: number, version: number, conn: mysql.PoolConnection): Promise<void> {
-        await ToolsDb.executeSQL('UPDATE Mailboxes SET PasswordVersion = ? WHERE Id = ?', [version, id], conn);
+        await ToolsDb.executeSQL('UPDATE Mailboxes SET PasswordVersion = ?, PasswordRotationTarget = NULL WHERE Id = ?', [version, id], conn);
         await ToolsDb.executeSQL('DELETE FROM MailboxPasswordHolders WHERE MailboxId = ? AND Version < ?', [id, version], conn);
     }
 
@@ -260,14 +267,15 @@ export default class MailboxRepository {
     /** Zapis kroku, stanu, opisu albo stanu kopii; każdy zapis odnawia czas postępu. */
     async updateChange(id: number, patch: { step?: AddressChangeStep; statusCode?: AddressChangeStatus; detail?: string | null;
         copyState?: string | null; finished?: boolean; cleanupStatus?: CleanupStatus | null;
-        cleanupDetail?: string | null; cleanupRequestedByPersonId?: number | null }, conn?: mysql.PoolConnection): Promise<void> {
+        cleanupDetail?: string | null; cleanupRequestedByPersonId?: number | null; unlessDone?: boolean }, conn?: mysql.PoolConnection): Promise<void> {
         const sets = ['UpdatedAt = NOW()'];
         const values: any[] = [];
         for (const [column, value] of [['Step', patch.step], ['StatusCode', patch.statusCode], ['Detail', patch.detail], ['CopyState', patch.copyState],
             ['CleanupStatus', patch.cleanupStatus], ['CleanupDetail', patch.cleanupDetail], ['CleanupRequestedByPersonId', patch.cleanupRequestedByPersonId]] as const)
             if (value !== undefined) { sets.push(`${column} = ?`); values.push(value); }
         if (patch.finished) sets.push('FinishedAt = NOW()');
-        await ToolsDb.executeSQL(`UPDATE MailboxAddressChanges SET ${sets.join(', ')} WHERE Id = ?`, [...values, id], conn);
+        // unlessDone: zapis błędu nie może zmienić rekordu, który w bazie ma już DONE (np. po utracie potwierdzenia COMMIT).
+        await ToolsDb.executeSQL(`UPDATE MailboxAddressChanges SET ${sets.join(', ')} WHERE Id = ?${patch.unlessDone ? " AND StatusCode <> 'DONE'" : ''}`, [...values, id], conn);
     }
 
     /** Nowy adres skrzynki; Id, Code i wersja hasła bez zmian; skrzynka zarządzana nie ma kopii dla agenta. */

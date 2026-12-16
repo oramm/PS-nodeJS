@@ -264,6 +264,21 @@ describe('DirectAdminGateway (wyłącznie atrapa sieci)', () => {
         expect(fetchMock).toHaveBeenCalledTimes(3);
     });
 
+    it('R5 B4: ścisły parser: odpowiedzi niebędące listą przekierowań ani listą kont z pojemnością to wynik niejasny', async () => {
+        for (const body of ['maintenance', 'status=offline', 'error=0&text=temporarily+unavailable', 'projekt=nie-adres', 'projekt=a%40x.pl%2Cbrak']) {
+            fetchMock.mockResolvedValue({ ok: true, text: async () => body });
+            await expect(DirectAdminGateway.forwarderTargets(address)).rejects.toBeInstanceOf(DirectAdminUnknownResultError);
+            await expect(DirectAdminGateway.forwarderExists(address)).rejects.toBeInstanceOf(DirectAdminUnknownResultError);
+        }
+        for (const body of ['<html>maintenance</html>', 'maintenance', 'status=offline', 'error=0&text=temporarily+unavailable', `projekt.ik.01=${encodeURIComponent('limit=1')}`]) {
+            fetchMock.mockResolvedValue({ ok: true, text: async () => body });
+            await expect(DirectAdminGateway.accountQuota(address)).rejects.toBeInstanceOf(DirectAdminUnknownResultError);
+        }
+        fetchMock.mockResolvedValue({ ok: true, text: async () => `*=a%40x.pl&projekt.ik.01=b%40x.pl&error=0` });
+        await expect(DirectAdminGateway.forwarderTargets('x@envi.com.pl')).resolves.toEqual([]);
+        await expect(DirectAdminGateway.forwarderTargets('*@envi.com.pl')).resolves.toEqual(['a@x.pl']);
+    });
+
     it('R4 pkt 5: odpowiedź HTML zamiast listy przekierowań to wynik niejasny, nie pusta lista adresatów', async () => {
         for (const body of ['<html><body>Panel niedostepny</body></html>', '<!DOCTYPE html><title>503</title>', 'error=0&<html>x</html>']) {
             fetchMock.mockResolvedValue({ ok: true, text: async () => body });

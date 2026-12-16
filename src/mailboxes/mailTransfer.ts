@@ -10,7 +10,12 @@ export type VerifyResult = { ok: boolean; detail?: string; incomplete?: boolean 
 
 /** Operacje na poczcie, których używa zmiana adresu (do podmiany w testach). */
 export interface MailOps {
-    copyMissing(from: MailLogin, to: MailLogin, progress?: () => Promise<void>): Promise<CopyResult>;
+    /**
+     * known = foldery znane z wcześniejszych odczytów (muszą nadal istnieć w źródle); folderFound jest wołane od razu po odczycie
+     * folderu źródła, przed kopiowaniem jego wiadomości, żeby wiedza o folderze przetrwała przerwanie.
+     */
+    copyMissing(from: MailLogin, to: MailLogin, progress?: () => Promise<void>, known?: UidValidityMap,
+        folderFound?: (path: string, uidValidity: string) => Promise<void>): Promise<CopyResult>;
     verifyCopied(from: MailLogin, to: MailLogin, uidValidity: UidValidityMap): Promise<VerifyResult>;
     canLogin(login: MailLogin): Promise<boolean>;
 }
@@ -94,16 +99,20 @@ export const mailOps: MailOps = {
      * Kopiuje do `to` wiadomości z `from`, których tam jeszcze nie ma (klucz Message-ID + SHA-256 treści, z krotnością),
      * po UID, z flagami i datą przyjęcia. Niczego nie kasuje; powtórzenie nie dubluje.
      */
-    async copyMissing(from, to, progress) {
+    async copyMissing(from, to, progress, known = {}, folderFound) {
         const uidValidity: UidValidityMap = {};
         let copied = 0;
         try {
             await withClients([from, to], async ([src, dst]) => {
                 const existing = new Set(await folderPaths(dst));
-                for (const path of await folderPaths(src)) {
+                const sourcePaths = await folderPaths(src);
+                const vanished = Object.keys(known).filter(path => !sourcePaths.includes(path));
+                if (vanished.length) throw new IncompleteReadError(`Znany folder nie występuje na starym koncie: ${vanished.join(', ')}.`);
+                for (const path of sourcePaths) {
                     if (!existing.has(path)) { await dst.mailboxCreate(path); existing.add(path); }
                     const source = await scanFolder(src as unknown as FolderReader, path);
                     uidValidity[path] = source.uidValidity;
+                    if (folderFound) await folderFound(path, source.uidValidity);
                     const target = await scanFolder(dst as unknown as FolderReader, path);
                     for (const item of uncovered(source.items, target.items)) {
                         const lock = await src.getMailboxLock(path, { readOnly: true });
@@ -143,7 +152,11 @@ export const mailOps: MailOps = {
                 const now: UidValidityMap = {};
                 const missing: string[] = [];
                 const targetPaths = new Set(await folderPaths(dst));
-                for (const path of await folderPaths(src)) {
+                const sourcePaths = await folderPaths(src);
+                // Znany folder, którego nie ma przy kontroli, to nie zwykła niezgodność: nie ponawiamy do skutku.
+                const vanished = Object.keys(uidValidity).filter(path => !sourcePaths.includes(path));
+                if (vanished.length) throw new IncompleteReadError(`Znany folder nie występuje na starym koncie: ${vanished.join(', ')}.`);
+                for (const path of sourcePaths) {
                     const source = await scanFolder(src as unknown as FolderReader, path);
                     now[path] = source.uidValidity;
                     if (!targetPaths.has(path)) { if (source.items.length) missing.push(`${path} (brak folderu)`); continue; }

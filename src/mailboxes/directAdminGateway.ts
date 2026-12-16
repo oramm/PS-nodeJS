@@ -1,5 +1,7 @@
 const NOT_CONFIGURED = 'Serwer poczty nie jest skonfigurowany';
 
+const MAILBOX_NAME = /^[a-z0-9][a-z0-9._+-]*$/i;
+
 export class DirectAdminUnknownResultError extends Error {}
 export class DirectAdminRejectionError extends Error {
     constructor(message: string, readonly addressTaken: boolean) { super(message); }
@@ -24,7 +26,9 @@ export default class DirectAdminGateway {
     /** Pojemność konta w MB jako tekst (np. "2048" albo "unlimited"); undefined = konta nie ma na liście. */
     static async accountQuota(address: string): Promise<string | undefined> {
         const result = await this.send('CMD_API_POP', new URLSearchParams({ action: 'full_list', domain: 'envi.com.pl' }), true);
-        if ([...result.keys()].every(key => key === 'error'))
+        // Ścisły format: każdy wpis to nazwa skrzynki = parametry zawierające quota; każda inna odpowiedź = wynik niejasny.
+        const rows = [...result].filter(([key]) => key !== 'error');
+        if (!rows.length || rows.some(([name, row]) => !MAILBOX_NAME.test(name) || !new URLSearchParams(row).has('quota')))
             throw new DirectAdminUnknownResultError('Nie udało się odczytać listy skrzynek z serwera poczty.');
         const row = result.get(address.split('@')[0]);
         return row === null ? undefined : new URLSearchParams(row).get('quota') ?? undefined;
@@ -63,8 +67,10 @@ export default class DirectAdminGateway {
      */
     private static async forwarderList(): Promise<URLSearchParams> {
         const list = await this.send('CMD_API_EMAIL_FORWARDERS', new URLSearchParams({ action: 'list', domain: 'envi.com.pl' }), true);
-        const names = [...list.keys()].filter(key => key !== 'error');
-        if (!names.length || names.some(name => !/^(\*|[a-z0-9][a-z0-9._+-]*)$/i.test(name)))
+        // Ścisły format: każdy wpis to nazwa (albo `*`) = lista adresów e-mail; każda inna niepusta odpowiedź = wynik niejasny.
+        const rows = [...list].filter(([key]) => key !== 'error');
+        if (!rows.length || rows.some(([name, targets]) => !(name === '*' || MAILBOX_NAME.test(name))
+            || !targets.split(',').every(target => /^[^\s@,]+@[^\s@,]+$/.test(target.trim()))))
             throw new DirectAdminUnknownResultError('Nie udało się odczytać listy przekierowań z serwera poczty.');
         return list;
     }

@@ -10,7 +10,7 @@ import { mergeUidValidity, parseUidValidity } from './mailCompare';
 
 export interface AddressChangeDeps {
     repo: Pick<MailboxRepository, 'get' | 'openChange' | 'change' | 'history' | 'addressExists' | 'insertChange' | 'updateChange' | 'setAddress'
-        | 'acquireRunLock' | 'releaseRunLock' | 'isRunning' | 'acquireAddressLock' | 'releaseAddressLock'>;
+        | 'acquireRunLock' | 'releaseRunLock' | 'isRunning' | 'acquireAddressLock' | 'releaseAddressLock' | 'keptOldAddresses'>;
     gateway: Pick<typeof DirectAdminGateway, 'accountExists' | 'forwarderExists' | 'forwarderTargets' | 'create' | 'accountQuota' | 'redirectTo'>;
     mail: MailOps;
     password: (code: string, version: number) => string;
@@ -90,6 +90,8 @@ export default class MailboxAddressController {
             if (mailbox.statusCode !== 'ACTIVE') throw new MailboxError('Najpierw załóż skrzynkę przyciskiem „Ponów”.', 409);
             if (mailbox.passwordVersion == null)
                 throw new MailboxError('PS nie zna hasła tej skrzynki, więc nie przeniesie jej poczty. Najpierw PS musi przejąć hasło skrzynki.', 409);
+            if (mailbox.passwordRotationTarget != null)
+                throw new MailboxError('Trwa zmiana hasła tej skrzynki, która nie została dokończona. Dokończ ją („Zmień hasło”), potem zmień adres.', 409);
             const current = await repo.openChange(mailboxId, conn);
             if (current) {
                 if (current.newAddress !== address)
@@ -147,17 +149,44 @@ export default class MailboxAddressController {
     private async syncOld(changeId: number, from: MailLogin, to: MailLogin): Promise<void> {
         const { repo, mail } = this.deps;
         let detail = 'Kontrola kopii nie powiodła się.';
-        for (let attempt = 1; attempt <= 3; attempt++) {
-            const copy = await mail.copyMissing(from, to, () => repo.updateChange(changeId, {}));
-            if (!copy.ok) throw new Unclear(copy.detail ?? 'Kopiowanie poczty nie powiodło się.');
-            const known = mergeUidValidity(parseUidValidity((await repo.change(changeId))?.copyState), copy.uidValidity);
+        let known = parseUidValidity((await repo.change(changeId))?.copyState);
+        // Wykaz folderów zapisywany od razu po odczycie folderu źródła (przed kopiowaniem), więc przerwanie go nie gubi.
+        const remember = async (found: Record<string, string>) => {
+            known = mergeUidValidity(known, found);
             await repo.updateChange(changeId, { copyState: JSON.stringify(known) });
+        };
+        for (let attempt = 1; attempt <= 3; attempt++) {
+            const copy = await mail.copyMissing(from, to, () => repo.updateChange(changeId, {}), known, (path, uidValidity) => remember({ [path]: uidValidity }));
+            if (!copy.ok) throw new Unclear(copy.detail ?? 'Kopiowanie poczty nie powiodło się.');
+            await remember(copy.uidValidity);
             const check = await mail.verifyCopied(from, to, known);
             if (check.ok) return;
             detail = check.detail ?? detail;
             if (check.incomplete) throw new Unclear(detail);
         }
         throw new Unclear(`${detail} (po 3 próbach dokopiowania)`);
+    }
+
+    /**
+     * Przekierowania wszystkich wcześniejszych adresów tej skrzynki muszą dochodzić do nowego adresu (bezpośrednio albo łańcuchem
+     * przez zachowane konta). Brak = odtworzenie z ponownym odczytem; niepotwierdzone = UNCLEAR.
+     */
+    private async ensureEarlierRedirects(change: AddressChange): Promise<void> {
+        const { repo, gateway } = this.deps;
+        const earlier = (await repo.keptOldAddresses(change.mailboxId)).filter(address => address !== change.oldAddress && address !== change.newAddress);
+        const chain = new Set([...earlier, change.oldAddress]);
+        const reaches = async (from: string, seen = new Set<string>()): Promise<boolean> => {
+            seen.add(from);
+            const targets = await gateway.forwarderTargets(from);
+            if (targets.includes(change.newAddress)) return true;
+            for (const target of targets) if (chain.has(target) && !seen.has(target) && await reaches(target, seen)) return true;
+            return false;
+        };
+        for (const address of earlier) {
+            if (await reaches(address)) continue;
+            await gateway.redirectTo(address, change.newAddress);
+            if (!await reaches(address)) throw new Unclear(`Przekierowanie dawnego adresu ${address} na nowy adres nie jest potwierdzone.`);
+        }
     }
 
     private async execute(changeId: number): Promise<AddressChange | undefined> {
@@ -214,6 +243,7 @@ export default class MailboxAddressController {
                 await this.syncOld(changeId, oldLogin, newLogin);
                 await mark('VERIFIED');
             }
+            await this.ensureEarlierRedirects(change);
             // 5. Zapis w PS pod blokadą wiersza: nowy adres, krok SWITCHED, DONE. Stare konto zostaje (usuwa je osobna czynność).
             if (!(await gateway.forwarderTargets(change.oldAddress)).includes(change.newAddress))
                 throw new Unclear('Przekierowanie starego adresu nie istnieje na serwerze poczty.');
@@ -232,9 +262,12 @@ export default class MailboxAddressController {
             if (committed) { console.error('[MBX] Błąd po zapisie wyniku zmiany adresu:', safeMessage(error)); return { ...change, statusCode: 'DONE', step: 'SWITCHED' }; }
             const text = `${safeMessage(error)} Ostatni potwierdzony krok: ${STEP_LABEL[step]}. ${await this.accountsState(change)}`.slice(0, 950);
             if (!(error instanceof Unclear)) console.error('[MBX] Zmiana adresu przerwana:', safeMessage(error));
+            // unlessDone: utrata potwierdzenia COMMIT nie może cofnąć rekordu, który w bazie ma już DONE.
+            await repo.updateChange(changeId, { statusCode: 'UNCLEAR', detail: text, unlessDone: true });
+            const stored = await repo.change(changeId);
+            if (stored?.statusCode === 'DONE') { console.error('[MBX] Błąd po zatwierdzeniu zapisu wyniku zmiany adresu:', safeMessage(error)); return stored; }
             try { await this.deps.report(`Zmiana adresu skrzynki ${change.oldAddress} -> ${change.newAddress} do wyjaśnienia: ${text}`); } catch { /* zgłoszenie jest dodatkiem */ }
-            await repo.updateChange(changeId, { statusCode: 'UNCLEAR', detail: text });
-            return await repo.change(changeId);
+            return stored;
         }
     }
 

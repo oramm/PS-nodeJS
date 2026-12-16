@@ -111,30 +111,38 @@ export default class MailboxPasswordService {
     }
 
     /**
-     * Zmiana hasła skrzynki: wersja + 1 (NULL -> 1 = przejęcie skrzynki przez PS). Niepowodzenie serwera poczty = nic się nie zmienia.
-     * `expectedVersion` podany i już nieaktualny = ktoś zmienił hasło w międzyczasie, bez drugiej zmiany.
+     * Zmiana hasła skrzynki: wersja + 1 (NULL -> 1 = przejęcie skrzynki przez PS) jako operacja z trwałym stanem. Najpierw osobna
+     * transakcja zapisuje "rotacja do wersji N+1 w toku", potem hasło N+1 (wynika z wersji) idzie na konto bieżące i na każde zachowane
+     * stare konto, na końcu zapis wersji zamyka rotację. Błąd w środku zostawia stan "w toku": ponowienie dokańcza TĘ SAMĄ rotację
+     * (zmiana adresu odmawia, dopóki rotacja trwa). `expectedVersion` podany i już nieaktualny = ktoś zmienił hasło, bez drugiej zmiany.
      */
     static async rotate(mailboxId: number, expectedVersion?: number | null): Promise<MailboxRecord> {
-        const rotated = await ToolsDb.transaction<MailboxRecord | null>(async (conn) => {
+        const begun = await ToolsDb.transaction<{ mailbox: MailboxRecord; target: number } | null>(async (conn) => {
             const mailbox = await this.repository.get(mailboxId, conn, true);
             if (!mailbox) throw new MailboxError('Nie znaleziono skrzynki.', 404);
             if (mailbox.statusCode !== 'ACTIVE') throw new MailboxError('Najpierw załóż skrzynkę przyciskiem „Ponów”.', 409);
             if (expectedVersion !== undefined && (mailbox.passwordVersion ?? null) !== expectedVersion) return null;
-            // Zmiana adresu przenosi pocztę hasłem ze zlecenia: w trakcie zmiany hasła się nie zmienia.
+            // Zmiana adresu przenosi pocztę hasłem ze zlecenia: w trakcie zmiany adresu hasła się nie zmienia.
             if (await this.repository.openChange(mailboxId, conn)) throw new MailboxError('Trwa zmiana adresu tej skrzynki. Zmień hasło po jej zakończeniu.', 409);
-            const version = (mailbox.passwordVersion ?? 0) + 1;
-            // Hasło wynika z wersji: gdy zapis niżej padnie po zmianie na serwerze, ponowienie ustawi to samo hasło.
-            const password = mailboxPassword(mailbox.code, version);
-            await DirectAdminGateway.changePassword(mailbox.address, password);
-            // Zachowane stare konta (po zmianach adresu, także łańcuch A -> B -> C) mają to samo hasło: zmiana obejmuje je wszystkie,
-            // inaczej osoba, której odebrano dostęp, czytałaby starą pocztę starym hasłem. Konto, którego od początku nie było, pomijamy.
-            for (const old of await this.repository.keptOldAddresses(mailboxId, conn))
-                if (await DirectAdminGateway.accountExists(old)) await DirectAdminGateway.changePassword(old, password);
-            await this.repository.setPasswordVersion(mailboxId, version, conn);
-            await this.secrets.removeByName(conn, mailboxSecretName(mailbox.code));
-            return { ...mailbox, passwordVersion: version };
+            const version = mailbox.passwordVersion ?? 0;
+            const pending = mailbox.passwordRotationTarget != null && mailbox.passwordRotationTarget > version ? mailbox.passwordRotationTarget : null;
+            const target = pending ?? version + 1;
+            if (pending == null) await this.repository.startRotation(mailboxId, target, conn);
+            return { mailbox, target };
         });
-        if (!rotated) return (await this.repository.get(mailboxId))!;
+        if (!begun) return (await this.repository.get(mailboxId))!;
+        const { mailbox, target } = begun;
+        const password = mailboxPassword(mailbox.code, target);
+        await DirectAdminGateway.changePassword(mailbox.address, password);
+        // Zachowane stare konta (po zmianach adresu, także łańcuch A -> B -> C) mają to samo hasło: zmiana obejmuje je wszystkie,
+        // inaczej osoba, której odebrano dostęp, czytałaby starą pocztę starym hasłem. Konto, którego od początku nie było, pomijamy.
+        for (const old of await this.repository.keptOldAddresses(mailboxId))
+            if (await DirectAdminGateway.accountExists(old)) await DirectAdminGateway.changePassword(old, password);
+        const rotated = await ToolsDb.transaction<MailboxRecord>(async (conn) => {
+            await this.repository.setPasswordVersion(mailboxId, target, conn);
+            await this.secrets.removeByName(conn, mailboxSecretName(mailbox.code));
+            return { ...mailbox, passwordVersion: target, passwordRotationTarget: null };
+        });
         return rotated.agentCopyStatus === 'SET' ? this.dropAgentCopy(rotated) : rotated;
     }
 
