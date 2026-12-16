@@ -106,7 +106,8 @@ export class Controller extends DeliveryController {
             basis: 'K5: rzeczywisty wynik 250 przed symulacją utraty odpowiedzi', sentAt: new Date().toISOString() });
     }
     async expire(d: Dispatch) {
-        await update("UPDATE MailDispatches SET ClaimedAt=UTC_TIMESTAMP()-INTERVAL 16 MINUTE WHERE Id=? AND State='SENDING'", [d.id]);
+        await update(`UPDATE MailDispatches SET ClaimedAt=ClaimedAt-INTERVAL 16 MINUTE,
+            SmtpStartedAt=SmtpStartedAt-INTERVAL 16 MINUTE WHERE Id=? AND State='SENDING'`, [d.id]);
         return this.details(this.ctx.actor, d.id);
     }
     async retryTwice(d: Dispatch) {

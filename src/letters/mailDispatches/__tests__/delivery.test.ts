@@ -170,6 +170,15 @@ test.each(['PARTIAL', 'REJECTED', 'UNKNOWN'])('wynik %s nie zamyka żadnego pism
     expect(reply).not.toHaveBeenCalled();
     expect(service.copyRetries).toHaveBeenCalledTimes(result === 'PARTIAL' ? 1 : 0);
 });
+test('przegląd nie zawiesza świeżego SMTP po długim przygotowaniu, po limicie oznacza UNKNOWN', async () => {
+    d.claimedAt = new Date(Date.now() - 20 * 60_000);
+    d.smtpStartedAt = new Date();
+    expect((await service.details(actor, 9)).state).toBe('SENDING');
+    expect(repo.change).not.toHaveBeenCalled();
+    d.smtpStartedAt = new Date(Date.now() - 16 * 60_000);
+    expect(await service.details(actor, 9)).toMatchObject({ state: 'TO_CLARIFY', clarifyReason: 'UNKNOWN' });
+    expect(smtp).not.toHaveBeenCalled();
+});
 test('późne 250 po zawieszeniu, po ręcznym rozstrzygnięciu tylko historia', async () => {
     const original = { ...d };
     smtp.mockImplementation(async () => {

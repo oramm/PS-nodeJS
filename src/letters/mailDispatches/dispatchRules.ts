@@ -34,8 +34,10 @@ export function transition(s: Snapshot, event: Event, attempt: number) {
     return null;
 }
 
+export const STALLED_MINUTES = 15;
 export function stalled(s: Snapshot & { claimedAt: Date | null }, now: number): Event | null {
-    if (s.state !== 'SENDING' || !s.claimedAt || now - s.claimedAt.getTime() <= 900000) return null;
+    const started = s.smtpStartedAt ?? s.claimedAt;
+    if (s.state !== 'SENDING' || !started || now - started.getTime() <= STALLED_MINUTES * 60_000) return null;
     return s.smtpStartedAt ? 'UNKNOWN' : 'PRE_FAILURE';
 }
 

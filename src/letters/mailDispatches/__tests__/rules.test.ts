@@ -31,8 +31,17 @@ test('przejścia odrzucają stare wyniki, cofnięcie unieważnia próbę, SENT n
     expect(transition(partial, 'BACK_TO_DRAFT', 2)).toMatchObject({ state: 'DRAFT', attempt: 3 });
     expect(transition(partial, 'RESEND', 2)).toBeNull();
     expect(transition(partial, 'ACCEPTED', 2)).toBeNull();
-    expect(stalled({ ...s, claimedAt: new Date(0) }, 900001)).toBe('UNKNOWN');
-    expect(stalled({ ...s, smtpStartedAt: null, claimedAt: new Date(0) }, 900001)).toBe('PRE_FAILURE');
+});
+test('przed SMTP limit biegnie od przejęcia, potem od rozpoczęcia transmisji', () => {
+    const preparing = { state: 'SENDING' as const, attempt: 2, clarifyReason: null, smtpStartedAt: null, claimedAt: new Date(0) };
+    expect(stalled(preparing, 900000)).toBeNull();
+    expect(stalled(preparing, 900001)).toBe('PRE_FAILURE');
+    const sending = { ...preparing, smtpStartedAt: new Date(840000) };
+    expect(stalled(sending, 900001)).toBeNull();
+    expect(stalled(sending, 1740000)).toBeNull();
+    expect(stalled(sending, 1740001)).toBe('UNKNOWN');
+    expect(stalled({ ...sending, claimedAt: null }, 1740001)).toBe('UNKNOWN');
+    expect(stalled({ ...preparing, claimedAt: null }, 1740001)).toBeNull();
 });
 test('ostateczna koperta, limity, cytowanie, wątek', () => {
     const list = addresses('A <a@test.pl>, A@TEST.pl');

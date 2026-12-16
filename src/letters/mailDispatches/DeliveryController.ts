@@ -12,7 +12,7 @@ import MailSyncController from '../incomingMails/MailSyncController';
 import { warsawDay } from '../incomingMails/matchSentLetter';
 import { compose, sha256 } from './dispatchComposer';
 import { Box, Dispatch, sameReplySource } from './dispatchDraft';
-import { checkSize, conflict, DispatchError, effects, Event, ready, stalled, transition } from './dispatchRules';
+import { checkSize, conflict, DispatchError, effects, Event, ready, stalled, STALLED_MINUTES, transition } from './dispatchRules';
 import ImapSentAppender, { CopyMismatch } from './ImapSentAppender';
 import MailDispatchController, { Actor, Context } from './MailDispatchController';
 import { Conn } from './MailDispatchRepository';
@@ -147,7 +147,7 @@ export default class DeliveryController extends MailDispatchController {
             const current = await this.locked(c, d);
             if (recovery && stalled(current, Date.now()) !== event) return;
             if (recovery) {
-                fields = { LastError: current.lastError ?? 'Próba przekroczyła 15 minut.' };
+                fields = { LastError: current.lastError ?? `Próba przekroczyła ${STALLED_MINUTES} minut.` };
                 if (event === 'UNKNOWN') {
                     const proof = await this.repository.outcome(c, current);
                     if (proof?.Outcome === 'PARTIAL') event = 'PARTIAL';

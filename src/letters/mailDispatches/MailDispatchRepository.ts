@@ -1,4 +1,4 @@
-import { transition } from './dispatchRules';
+import { STALLED_MINUTES, transition } from './dispatchRules';
 import mysql from 'mysql2/promise';
 import BaseRepository from '../../repositories/BaseRepository';
 import ToolsDb from '../../tools/ToolsDb';
@@ -182,7 +182,7 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
     async pending(ids: number[]) {
         const [rows] = await ToolsDb.pool.query<mysql.RowDataPacket[]>(
             `SELECT Id id,ClaimedBy person FROM MailDispatches WHERE
-             (CopyState='PENDING' OR (State='SENDING' AND ClaimedAt<UTC_TIMESTAMP()-INTERVAL 15 MINUTE))
+             (CopyState='PENDING' OR (State='SENDING' AND COALESCE(SmtpStartedAt, ClaimedAt)<UTC_TIMESTAMP()-INTERVAL ${STALLED_MINUTES} MINUTE))
              ${ids.length ? 'AND MailboxId IN (?)' : ''} ORDER BY UpdatedAt`, ids.length ? [ids] : []);
         return rows;
     }
