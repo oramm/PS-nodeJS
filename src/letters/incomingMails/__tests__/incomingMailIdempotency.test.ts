@@ -8,6 +8,7 @@ import PersonsController from '../../../persons/PersonsController';
 import IncomingMail from '../IncomingMail';
 import IncomingMailsController from '../IncomingMailsController';
 import CorrespondenceController from '../CorrespondenceController';
+import MailboxController from '../../../mailboxes/MailboxController';
 
 /**
  * Idempotencja skanu skrzynki stoi na jednym `UNIQUE (MessageId)` i na tym, że duplikat klucza
@@ -125,12 +126,13 @@ describe('wiersz założony przez synchronizację poczty (AgentRegisteredAt NULL
         (ToolsDb.getQueryCallbackAsync as jest.Mock).mockClear();
         (ToolsDb.getQueryCallbackAsync as jest.Mock)
             .mockResolvedValueOnce([syncRow(null)])
-            .mockResolvedValueOnce([{ 1: 1 }]) // korespondencja skrzynki: agent systemowy ją czyta
+            .mockResolvedValueOnce([{ 1: 1 }]) // korespondencja skrzynki
+            .mockResolvedValueOnce([{ locationId: 90, mailboxId: 9, toText: 'c@d.pl', code: 'box9' }]) // agent systemowy czyta wszystkie kopie
             .mockResolvedValueOnce({ affectedRows: 1 });
         const result = await IncomingMailsController.register(makeMail(), USER);
         expect(result.isNew).toBe(true);
         // pkt 16: przejęcie atomowe z warunkiem braku pisma w tej samej instrukcji
-        const claim = (ToolsDb.getQueryCallbackAsync as jest.Mock).mock.calls[2];
+        const claim = (ToolsDb.getQueryCallbackAsync as jest.Mock).mock.calls[3];
         expect(claim[0]).toMatch(/AgentRegisteredAt IS NULL AND NOT EXISTS \(SELECT 1 FROM Letters WHERE Letters.IncomingMailId = \?\)/);
         expect(claim[2]).toEqual([614, 77, 77]);
     });
@@ -139,15 +141,16 @@ describe('wiersz założony przez synchronizację poczty (AgentRegisteredAt NULL
         (ToolsDb.getQueryCallbackAsync as jest.Mock)
             .mockResolvedValueOnce([syncRow(null)])
             .mockResolvedValueOnce([{ 1: 1 }])
+            .mockResolvedValueOnce([{ locationId: 90, mailboxId: 9, toText: 'c@d.pl', code: 'box9' }])
             .mockResolvedValueOnce({ affectedRows: 0 });
         expect((await IncomingMailsController.register(makeMail(), USER)).isNew).toBe(false);
     });
 
     test('mail z pismem albo już przejęty nie jest nowy i nie dotyka bazy zapisem', async () => {
         (ToolsDb.getQueryCallbackAsync as jest.Mock).mockClear();
-        (ToolsDb.getQueryCallbackAsync as jest.Mock).mockResolvedValueOnce([syncRow(null, 1)]).mockResolvedValueOnce([{ 1: 1 }]);
+        (ToolsDb.getQueryCallbackAsync as jest.Mock).mockResolvedValueOnce([syncRow(null, 1)]).mockResolvedValueOnce([{ 1: 1 }]).mockResolvedValueOnce([{ locationId: 90, mailboxId: 9, toText: 'c@d.pl', code: 'box9' }]);
         expect((await IncomingMailsController.register(makeMail(), USER)).isNew).toBe(false);
-        (ToolsDb.getQueryCallbackAsync as jest.Mock).mockResolvedValueOnce([syncRow('2026-07-31 10:00:00')]).mockResolvedValueOnce([{ 1: 1 }]);
+        (ToolsDb.getQueryCallbackAsync as jest.Mock).mockResolvedValueOnce([syncRow('2026-07-31 10:00:00')]).mockResolvedValueOnce([{ 1: 1 }]).mockResolvedValueOnce([{ locationId: 90, mailboxId: 9, toText: 'c@d.pl', code: 'box9' }]);
         expect((await IncomingMailsController.register(makeMail(), USER)).isNew).toBe(false);
         // tylko odczyty: wiersz i reguła ochrony korespondencji, bez UPDATE
         expect((ToolsDb.getQueryCallbackAsync as jest.Mock).mock.calls.every(([sql]) => /^\s*SELECT/i.test(sql))).toBe(true);
@@ -155,9 +158,26 @@ describe('wiersz założony przez synchronizację poczty (AgentRegisteredAt NULL
 
     test('pkt 4: osoba bez dostepu do skrzynki dostaje przy duplikacie tylko id i isNew:false (bez liczby pism i koperty)', async () => {
         (ToolsDb.getQueryCallbackAsync as jest.Mock).mockResolvedValueOnce([syncRow(null, 2)]);
-        const spy = jest.spyOn(CorrespondenceController, 'canReadMail').mockResolvedValue(false);
+        const spy = jest.spyOn(CorrespondenceController, 'envelopeFor').mockResolvedValue(null);
         const result = await IncomingMailsController.register(makeMail(), USER);
         expect(JSON.parse(JSON.stringify(result))).toEqual({ isNew: false, mail: { id: 77 } });
         spy.mockRestore();
+    });
+
+    test('r5 B2: osoba czytajaca tylko skrzynke 2 dostaje adresatow i oznaczenie skrzynki z kopii skrzynki 2, nie wspolne pola koperty', async () => {
+        const person = { ...USER, systemEmail: 'osoba@envi.com.pl' } as UserData;
+        const readable = jest.spyOn(MailboxController, 'readableMailboxIds').mockResolvedValue([2]);
+        (ToolsDb.getQueryCallbackAsync as jest.Mock).mockClear();
+        (ToolsDb.getQueryCallbackAsync as jest.Mock)
+            .mockResolvedValueOnce([{ ...syncRow('2026-07-31 10:00:00'), To: 'only1@test', Account: 'box1' }]) // wspólna koperta z kopii skrzynki 1
+            .mockResolvedValueOnce([{ 1: 1 }])
+            .mockResolvedValueOnce([{ locationId: 20, mailboxId: 2, toText: 'only2@test', code: 'box2' }]);
+        const result = await IncomingMailsController.register(makeMail(), person);
+        expect(result.mail).toMatchObject({ id: 77, to: 'only2@test', account: 'box2' });
+        expect(JSON.stringify(result)).not.toMatch(/only1|box1/);
+        const copies = (ToolsDb.getQueryCallbackAsync as jest.Mock).mock.calls[2];
+        expect(copies[0]).toMatch(/mm\.IncomingMailId = \? AND mm\.MailboxId IN \(\?\)/);
+        expect(copies[2]).toEqual([77, [2]]);
+        readable.mockRestore();
     });
 });

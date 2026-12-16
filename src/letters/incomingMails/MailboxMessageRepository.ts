@@ -1,7 +1,7 @@
 import { createHash } from 'crypto';
 import mysql from 'mysql2/promise';
 import ToolsDb from '../../tools/ToolsDb';
-import { decideCollision, decideStore, ExistingMail, FillPlan, MAX_COLLISION_DEPTH, SYNC_WRITTEN_ON_INSERT } from './mailSyncRules';
+import { CLEARED_ACCOUNT, decideCollision, decideStore, ExistingMail, FillPlan, MAX_COLLISION_DEPTH, SYNC_WRITTEN_ON_INSERT } from './mailSyncRules';
 
 type Conn = mysql.PoolConnection | undefined;
 
@@ -313,6 +313,10 @@ export default class MailboxMessageRepository {
             sets.push('`To` = ?');
             params.push(m.to);
         }
+        if (plan.refillEnvelope) {
+            sets.push('Account = ?', 'Subject = ?', '`From` = ?', 'Date = ?');
+            params.push(m.account, m.subject, m.from, sqlDate(m.date));
+        }
         if (plan.overwrite) {
             sets.push('Subject = ?', 'Body = ?', '`From` = ?', '`To` = ?', 'Html = ?', 'Attachments = ?', 'ContentHash = ?', 'BodyTruncated = ?');
             params.push(m.subject, m.body, m.from, m.to, m.html, m.attachments, m.contentHash, m.bodyTruncated ? 1 : 0);
@@ -322,9 +326,11 @@ export default class MailboxMessageRepository {
 }
 
 const MAIL_COLUMNS = `im.Id AS id, im.MessageId AS messageId, im.ContentHash AS contentHash, im.SyncStatus AS syncStatus,
-    (SELECT COUNT(*) FROM MailboxMessages l WHERE l.IncomingMailId = im.Id) AS locations, im.Body = '' AS bodyEmpty, im.\`To\` = '' AS toEmpty`;
+    (SELECT COUNT(*) FROM MailboxMessages l WHERE l.IncomingMailId = im.Id) AS locations, im.Body = '' AS bodyEmpty, im.\`To\` = '' AS toEmpty,
+    im.Account = '${CLEARED_ACCOUNT}' AS envelopeCleared`;
 
 const toExisting = (r: any): ExistingMail => ({
     id: r.id, messageId: r.messageId, contentHash: r.contentHash ?? null, syncStatus: r.syncStatus ?? null,
     locations: Number(r.locations), bodyEmpty: !!Number(r.bodyEmpty), toEmpty: !!Number(r.toEmpty),
+    envelopeCleared: !!Number(r.envelopeCleared),
 });

@@ -2,6 +2,7 @@ jest.mock('imapflow');
 jest.mock('../../../mailboxes/MailboxPasswordService', () => ({ mailboxPassword: () => 'x' }));
 import { ImapFlow } from 'imapflow';
 import { ImapMailboxGateway } from '../ImapMailboxGateway';
+import { contentHash, decodeTextPart } from '../mailHeaders';
 
 /** Gwarancje bezpieczenstwa: EXAMINE i tryb UID wszedzie; klasa nie ma metod zapisu. */
 test('gateway otwiera folder read-only i kazde zapytanie adresuje po UID', async () => {
@@ -9,7 +10,7 @@ test('gateway otwiera folder read-only i kazde zapytanie adresuje po UID', async
         mailboxOpen: jest.fn().mockResolvedValue({ uidValidity: BigInt(4294967295), uidNext: 3 }),
         search: jest.fn().mockResolvedValue([5, 3]),
         fetchAll: jest.fn().mockResolvedValue([]),
-        download: jest.fn().mockResolvedValue({ content: (async function* () { yield Buffer.from('abc'); })(), meta: { expectedSize: 3, contentType: 'text/plain' } }),
+        fetchOne: jest.fn().mockResolvedValue({ bodyParts: new Map([['1', Buffer.from('abc')]]) }),
         list: jest.fn().mockResolvedValue([{ path: 'Wyslane', specialUse: '\\Sent' }]),
     };
     const gw = new ImapMailboxGateway(client as ImapFlow);
@@ -21,8 +22,8 @@ test('gateway otwiera folder read-only i kazde zapytanie adresuje po UID', async
     expect(client.search.mock.calls[1][1]).toEqual({ uid: true });
     await gw.fetchMeta([1, 2]);
     expect(client.fetchAll.mock.calls[0][2]).toEqual({ uid: true });
-    expect((await gw.downloadText(1, '1', 100)).text).toBe('abc');
-    expect(client.download.mock.calls[0][2]).toMatchObject({ uid: true });
+    expect((await gw.downloadRaw(1, '1', 100)).toString()).toBe('abc');
+    expect(client.fetchOne.mock.calls[0]).toEqual(['1', { uid: true, bodyParts: [{ key: '1', start: 0, maxLength: 100 }] }, { uid: true }]);
     expect(await gw.sentFolderPath()).toBe('Wyslane');
     client.search.mockResolvedValueOnce(false);
     await expect(gw.searchAllUids()).rejects.toThrow();
@@ -34,18 +35,26 @@ test('gateway otwiera folder read-only i kazde zapytanie adresuje po UID', async
 });
 
 /**
- * Pkt 11 odbioru: imapflow sam przekodowuje Windows-1250 do UTF-8 (meta.charset = 'utf-8'), a `expectedSize` to rozmiar
- * całej wiadomości. Wcześniej kod dekodował drugi raz kodowaniem z BODYSTRUCTURE i uznawał krótką treść za uciętą.
+ * Pkt 11 odbioru i runda 5 B1: część pobierana jako surowe bajty (bez dekodowania biblioteki), dekodowana w PS:
+ * transfer i zestaw znaków z BODYSTRUCTURE dokładnie raz, ucięcie z rozmiaru części, nie całej wiadomości.
  */
-test('pkt 11: tresc z Windows-1250 nie jest dekodowana drugi raz, a ucięcie liczone z bajtow czesci', async () => {
-    const utf8 = Buffer.from('Łódź', 'utf8');
-    const client: any = {
-        download: jest.fn().mockResolvedValue({ content: (async function* () { yield utf8; })(), meta: { charset: 'utf-8', expectedSize: 5_000_000, contentType: 'text/plain' } }),
-    };
-    const gw = new ImapMailboxGateway(client as ImapFlow);
-    // czwarty argument (kodowanie z BODYSTRUCTURE) podawał wcześniej kontroler - teraz nie ma na niego wpływu
-    expect(await (gw.downloadText as any)(1, '1', 1024 * 1024, 'windows-1250')).toEqual({ text: 'Łódź', truncated: false });
-    client.download.mockResolvedValue({ content: (async function* () { yield Buffer.from('abcdef'); })(), meta: { charset: 'utf-8', expectedSize: 6 } });
-    expect(await gw.downloadText(1, '1', 4)).toEqual({ text: 'abcd', truncated: true });
-    expect(client.download.mock.calls[1][2]).toMatchObject({ uid: true, maxBytes: 5 });
+test('pkt 11 / r5 B1: Windows-1250 w quoted-printable dekodowany raz; base64; uciecie z rozmiaru czesci', () => {
+    const qp = Buffer.from('=A3=F3d=9F=\r\n', 'latin1'); // "Łódź" w windows-1250, miękkie złamanie linii
+    expect(decodeTextPart(qp, { part: '1', size: qp.length, encoding: 'quoted-printable', charset: 'windows-1250' }, 1024)).toEqual({ text: 'Łódź', truncated: false });
+    const b64 = Buffer.from(Buffer.from('Zażółć', 'utf8').toString('base64'));
+    expect(decodeTextPart(b64, { part: '1', size: b64.length, encoding: 'base64', charset: 'utf-8' }, 1024).text).toBe('Zażółć');
+    expect(decodeTextPart(Buffer.from('abcd'), { part: '1', size: 6 }, 4)).toEqual({ text: 'abcd', truncated: true });
+});
+
+test('r5 B1: przerwany strumien 65 536 z 70 000 B to pobranie niepelne (blad -> PARTIAL bez odcisku)', () => {
+    expect(() => decodeTextPart(Buffer.alloc(65536, 0x61), { part: '2', size: 70000 }, 1024 * 1024)).toThrow(/Niepełne pobranie części 2: 65536 z 70000 B/);
+    expect(decodeTextPart(Buffer.alloc(70000, 0x61), { part: '2', size: 70000 }, 1024 * 1024).truncated).toBe(false);
+});
+
+test('r5 B1: format=flowed nie jest przetwarzany - "AA \\r\\nBB" i "AA BB" daja rozne teksty i odciski', () => {
+    const flowed = decodeTextPart(Buffer.from('AA \r\nBB'), { part: '1', size: 7, charset: 'utf-8' }, 1024).text;
+    const plain = decodeTextPart(Buffer.from('AA BB'), { part: '1', size: 5, charset: 'utf-8' }, 1024).text;
+    expect(flowed).toBe('AA \r\nBB');
+    const hash = (text: string) => contentHash({ messageId: '<a@x>', from: 'a', date: new Date(0), subject: 's', parts: [{ type: 'text/plain', text }], attachments: [] });
+    expect(hash(flowed)).not.toBe(hash(plain));
 });

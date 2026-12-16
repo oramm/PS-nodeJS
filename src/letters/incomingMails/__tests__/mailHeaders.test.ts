@@ -107,7 +107,7 @@ describe('attachmentsFromBodyStructure', () => {
         const s = attachmentsFromBodyStructure(tree);
         expect(s.textPart).toEqual({ part: '1.1', charset: 'utf-8', size: 20 });
         expect(s.htmlPart?.part).toBe('1.2.1');
-        expect(s.textParts).toEqual([{ part: '1.1', type: 'text/plain' }, { part: '1.2.1', type: 'text/html' }]);
+        expect(s.textParts).toEqual([{ part: '1.1', type: 'text/plain', size: 20, encoding: undefined, charset: 'utf-8' }, { part: '1.2.1', type: 'text/html', size: 90, encoding: undefined, charset: 'windows-1250' }]);
         expect(s.attachments).toEqual([
             { part: '1.2.2', filename: 'zalacznik-1.2.2', contentType: 'image/png', size: 5, inline: true, cid: 'logo@x' },
             { part: '2', filename: 'Zażółć gęślą.pdf', contentType: 'application/pdf', size: 1000, inline: false },

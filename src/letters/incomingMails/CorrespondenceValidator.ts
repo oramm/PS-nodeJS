@@ -81,8 +81,13 @@ export default class CorrespondenceValidator {
     }
 
     /** `mailboxId`: skrzynka, której kopię w Wysłanych osoba ogląda; bez niej wiadomość musi mieć jedną kopię w projekcie pisma. */
-    static confirmRequest(body: unknown): { letterId: number; mailboxId?: number } {
-        return { letterId: this.positiveInt((body as any)?.letterId, 'letterId'), mailboxId: this.optionalMailboxId((body as any)?.mailboxId) };
+    /** `locationId` = kopia OUT, której adresatów pokazała propozycja; serwer odmawia, gdy sam wybrałby inną. */
+    static confirmRequest(body: unknown): { letterId: number; mailboxId?: number; locationId: number } {
+        return {
+            letterId: this.positiveInt((body as any)?.letterId, 'letterId'),
+            mailboxId: this.optionalMailboxId((body as any)?.mailboxId),
+            locationId: this.positiveInt((body as any)?.locationId, 'locationId'),
+        };
     }
 
     static optionalMailboxId(raw: unknown): number | undefined {

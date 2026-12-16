@@ -31,8 +31,8 @@ export interface MailGateway {
     /** Które z podanych UID-ów nadal są w otwartym folderze (UID SEARCH UID ...). */
     searchExisting(uids: number[]): Promise<number[]>;
     fetchMeta(uids: number[]): Promise<RawMeta[]>;
-    /** Część tekstowa już w UTF-8; `truncated` = treść dłuższa niż `maxBytes`. */
-    downloadText(uid: number, part: string, maxBytes: number): Promise<{ text: string; truncated: boolean }>;
+    /** Surowe bajty części (w kodowaniu transferu, bez przetwarzania biblioteki), najwyżej `maxBytes`. */
+    downloadRaw(uid: number, part: string, maxBytes: number): Promise<Buffer>;
     downloadStream(uid: number, part: string): Promise<DownloadedPart>;
     logout(): Promise<void>;
 }
@@ -53,14 +53,6 @@ function imapOptions(mailbox: SyncMailbox) {
 }
 
 const UID = { uid: true } as const;
-
-function decode(buffer: Buffer, charset?: string): string {
-    try {
-        return new TextDecoder(charset || 'utf-8').decode(buffer);
-    } catch {
-        return new TextDecoder('utf-8').decode(buffer);
-    }
-}
 
 export class ImapMailboxGateway implements MailGateway {
     constructor(private readonly client: ImapFlow) {}
@@ -116,17 +108,14 @@ export class ImapMailboxGateway implements MailGateway {
     }
 
     /**
-     * imapflow sam przekodowuje części tekstowe do UTF-8 i wtedy ustawia `meta.charset = 'utf-8'`, więc kodowanie
-     * z BODYSTRUCTURE nie może być użyte drugi raz. `meta.expectedSize` to rozmiar całej wiadomości, nie części:
-     * o ucięciu decyduje liczba bajtów (pobieramy o jeden bajt więcej niż limit).
+     * BODY.PEEK[część]<0.maxBytes> bez `download()`: biblioteka nie dekoduje transferu ani `format=flowed`
+     * i nie kończy strumienia po cichu przy braku kolejnego fragmentu - kompletność sprawdza `decodeTextPart`.
      */
-    async downloadText(uid: number, part: string, maxBytes: number) {
-        const { content, meta } = await this.client.download(String(uid), part, { uid: true, maxBytes: maxBytes + 1 });
-        const chunks: Buffer[] = [];
-        for await (const chunk of content) chunks.push(chunk as Buffer);
-        const buffer = Buffer.concat(chunks);
-        const truncated = buffer.length > maxBytes;
-        return { text: decode(truncated ? buffer.subarray(0, maxBytes) : buffer, meta.charset), truncated };
+    async downloadRaw(uid: number, part: string, maxBytes: number): Promise<Buffer> {
+        const response = await this.client.fetchOne(String(uid), { uid: true, bodyParts: [{ key: part, start: 0, maxLength: maxBytes } as any] }, UID);
+        const raw = response ? response.bodyParts?.get(part) : undefined;
+        if (!raw) throw new Error(`Serwer nie oddał części ${part} wiadomości UID ${uid}.`);
+        return raw;
     }
 
     async downloadStream(uid: number, part: string): Promise<DownloadedPart> {

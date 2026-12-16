@@ -95,12 +95,15 @@ export type AttachmentMeta = {
     cid?: string;
 };
 
+/** Część tekstowa ze struktury: `size` i `encoding` dotyczą bajtów w kodowaniu transferu (przed dekodowaniem). */
+export type TextPart = { part: string; type: 'text/plain' | 'text/html'; size: number; encoding?: string; charset?: string };
+
 export type BodyStructureSummary = {
     attachments: AttachmentMeta[];
     textPart?: { part: string; charset?: string; size: number };
     htmlPart?: { part: string; charset?: string; size: number };
     /** Wszystkie części tekstowe treści w kolejności struktury (także druga i kolejna tego samego typu): odcisk treści. */
-    textParts: Array<{ part: string; type: 'text/plain' | 'text/html' }>;
+    textParts: TextPart[];
 };
 
 type Node = {
@@ -109,6 +112,7 @@ type Node = {
     parameters?: Record<string, string>;
     id?: string;
     size?: number;
+    encoding?: string;
     disposition?: string;
     dispositionParameters?: Record<string, string>;
     childNodes?: Node[];
@@ -131,7 +135,7 @@ export function attachmentsFromBodyStructure(root: Node | undefined): BodyStruct
         const isTextBody = (type === 'text/plain' || type === 'text/html') && disposition !== 'attachment' && !filename;
         if (isTextBody) {
             const slot = type === 'text/plain' ? 'textPart' : 'htmlPart';
-            summary.textParts.push({ part, type: type as 'text/plain' | 'text/html' });
+            summary.textParts.push({ part, type: type as TextPart['type'], size: node.size ?? 0, encoding: node.encoding?.toLowerCase(), charset: node.parameters?.charset?.toLowerCase() });
             if (!summary[slot]) summary[slot] = { part, charset: node.parameters?.charset?.toLowerCase(), size: node.size ?? 0 };
             return;
         }
@@ -148,6 +152,28 @@ export function attachmentsFromBodyStructure(root: Node | undefined): BodyStruct
     };
     if (root) walk(root);
     return summary;
+}
+
+/**
+ * Dekoduje część pobraną jako surowe bajty (transfer i zestaw znaków; `format=flowed` bez zmian, więc odcisk widzi
+ * każdy znak). Pobranie jest pełne tylko, gdy liczba bajtów zgadza się z rozmiarem ze struktury (do limitu `maxBytes`):
+ * inaczej błąd, a wiadomość zostaje samą kopertą (PARTIAL) bez odcisku.
+ */
+export function decodeTextPart(raw: Buffer, p: Pick<TextPart, 'part' | 'size' | 'encoding' | 'charset'>, maxBytes: number): { text: string; truncated: boolean } {
+    const truncated = p.size > maxBytes;
+    const expected = Math.min(p.size, maxBytes);
+    if (raw.length !== expected) throw new Error(`Niepełne pobranie części ${p.part}: ${raw.length} z ${expected} B.`);
+    let bytes = raw;
+    if (p.encoding === 'base64') bytes = Buffer.from(raw.toString('latin1').replace(/[^A-Za-z0-9+/]/g, ''), 'base64');
+    else if (p.encoding === 'quoted-printable')
+        bytes = Buffer.from(raw.toString('latin1').replace(/=\r?\n/g, '').replace(/=([0-9A-Fa-f]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16))), 'latin1');
+    let text: string;
+    try {
+        text = new TextDecoder(p.charset || 'utf-8').decode(bytes);
+    } catch {
+        text = new TextDecoder('utf-8').decode(bytes);
+    }
+    return { text, truncated };
 }
 
 const MAX_ATTACHMENTS_JSON = 200_000;

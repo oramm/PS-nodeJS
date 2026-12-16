@@ -360,6 +360,17 @@ export default class CorrespondenceRepository {
         return rows.length > 0;
     }
 
+    /** Położenia maila z kodem skrzynki (POST /incomingMail przy duplikacie); `readableIds` null = wszystkie (agent systemowy). */
+    async mailCopies(id: number, readableIds: number[] | null): Promise<{ locationId: number; mailboxId: number; toText: string | null; code: string }[]> {
+        if (readableIds && !readableIds.length) return [];
+        return (await ToolsDb.getQueryCallbackAsync(
+            `SELECT mm.Id AS locationId, mm.MailboxId AS mailboxId, mm.ToText AS toText, mb.Code AS code
+             FROM MailboxMessages mm JOIN Mailboxes mb ON mb.Id = mm.MailboxId WHERE mm.IncomingMailId = ?${readableIds ? ' AND mm.MailboxId IN (?)' : ''}`,
+            undefined,
+            readableIds ? [id, readableIds] : [id],
+        )) as any[];
+    }
+
     async mailReadable(id: number, readableIds: number[]): Promise<boolean> {
         return !!(await this.visibleMessage(id, readableIds));
     }

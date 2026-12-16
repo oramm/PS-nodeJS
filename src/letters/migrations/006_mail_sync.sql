@@ -43,7 +43,7 @@ ALTER TABLE IncomingMails
     ADD COLUMN IF NOT EXISTS AgentRegisteredAt datetime NULL COMMENT 'Kiedy mail przerobil skill rejestracji pism. NULL = wiersz zalozyla synchronizacja, skill jeszcze go nie widzial.',
     ADD COLUMN IF NOT EXISTS SyncStatus enum('COMPLETE','PARTIAL') NULL COMMENT 'PARTIAL = zapisano sama koperte, tresc do ponownego pobrania. NULL = wiersz agenta.',
     ADD COLUMN IF NOT EXISTS BodyTruncated tinyint(1) NOT NULL DEFAULT 0,
-    ADD COLUMN IF NOT EXISTS SyncWrittenFields set('Body','To') NULL COMMENT 'Kolumny tresci zapisane przez synchronizacje (takze w wierszu przejetym potem przez skill albo w dawnej kopercie uzupelnionej synchronizacja): cofniecie 006 czysci dokladnie je.';
+    ADD COLUMN IF NOT EXISTS SyncWrittenFields set('Body','To','Subject','From','Account','Date') NULL COMMENT 'Kolumny sprzed 006 (tresc i koperta) zapisane przez synchronizacje (takze w wierszu przejetym potem przez skill albo w dawnej kopercie uzupelnionej synchronizacja): cofniecie 006 czysci dokladnie je.';
 
 ALTER TABLE IncomingMails
     ADD KEY IF NOT EXISTS idx_incoming_mails_thread (ThreadKey),

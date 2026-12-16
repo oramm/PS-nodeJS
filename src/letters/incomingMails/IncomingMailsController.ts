@@ -77,10 +77,12 @@ export default class IncomingMailsController extends BaseController<
             ]);
             if (!existing) throw error;
 
-            // Korespondencja skrzynki projektu (reguła CorrespondenceController.canReadMail): bez prawa do czytania
-            // wołający dostaje samo `id` i `isNew:false` - bez koperty, bez liczby pism i bez przejmowania.
-            if (!(await CorrespondenceController.canReadMail(userData, existing.id!)))
-                return { isNew: false, mail: { id: existing.id } as IncomingMail };
+            // Korespondencja skrzynki projektu (CorrespondenceController.envelopeFor): bez czytelnej kopii wołający dostaje
+            // samo `id` i `isNew:false` - bez koperty, bez liczby pism i bez przejmowania. Z czytelną kopią - jej adresaci
+            // i jej skrzynka, nie wspólne pola koperty (mogły przyjść z kopii innej skrzynki).
+            const envelope = await CorrespondenceController.envelopeFor(userData, existing.id!);
+            if (!envelope) return { isNew: false, mail: { id: existing.id } as IncomingMail };
+            if (envelope !== 'legacy') Object.assign(existing, envelope);
 
             // Wiersz założyła synchronizacja poczty (AgentRegisteredAt NULL): dla skilla to nowy mail,
             // dopóki nie ma pisma. Przejęcie jest atomowe - wygrywa jedno wywołanie.

@@ -8,6 +8,7 @@ import {
     collisionMessageId,
     computeThreadKey,
     contentHash,
+    decodeTextPart,
     envelopeAddresses,
     formatAddresses,
     htmlToSearchText,
@@ -315,7 +316,7 @@ export default class MailSyncController {
         let truncated = false;
         try {
             for (const p of summary.textParts) {
-                const got = await ctx.gateway.downloadText(meta.uid, p.part, MAX_PART_BYTES);
+                const got = decodeTextPart(await ctx.gateway.downloadRaw(meta.uid, p.part, MAX_PART_BYTES), p, MAX_PART_BYTES);
                 parts.push({ ...p, text: got.text });
                 truncated ||= got.truncated;
             }

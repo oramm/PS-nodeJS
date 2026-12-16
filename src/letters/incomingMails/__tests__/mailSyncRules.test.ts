@@ -1,7 +1,7 @@
-import { decideCollision, decideStore, planFill, safeCursor, validDate } from '../mailSyncRules';
+import { decideCollision, decideStore, planFill, safeCursor, SYNC_WRITTEN_ON_INSERT, validDate } from '../mailSyncRules';
 
 const row = (o: Partial<Parameters<typeof decideStore>[1] & object> = {}) =>
-    ({ id: 2, messageId: '<a>', contentHash: 'h1', syncStatus: 'COMPLETE' as const, locations: 1, bodyEmpty: false, toEmpty: false, ...o });
+    ({ id: 2, messageId: '<a>', contentHash: 'h1', syncStatus: 'COMPLETE' as const, locations: 1, bodyEmpty: false, toEmpty: false, envelopeCleared: false, ...o });
 const msg = (o: object = {}) => ({ messageId: '<a>', threadKey: '<a>', contentHash: 'h1' as string | null, status: 'COMPLETE' as const, ...o }) as Parameters<typeof decideStore>[0];
 const partial = msg({ contentHash: null, status: 'PARTIAL' });
 
@@ -60,16 +60,16 @@ describe('decideCollision (pkt 6)', () => {
 
 describe('planFill (pkt 2, 18)', () => {
     test('wiersz po cofnieciu migracji (SyncStatus NULL, pusta tresc i Do): pelny odczyt uzupelnia i ustawia COMPLETE', () => {
-        expect(planFill({ syncStatus: null, bodyEmpty: true, toEmpty: true }, { status: 'COMPLETE' }, false)).toEqual({ overwrite: false, refillBody: true, refillTo: true, syncStatus: 'COMPLETE', syncWritten: ['Body', 'To'] });
+        expect(planFill({ syncStatus: null, bodyEmpty: true, toEmpty: true, envelopeCleared: false }, { status: 'COMPLETE' }, false)).toEqual({ overwrite: false, refillBody: true, refillTo: true, refillEnvelope: false, syncStatus: 'COMPLETE', syncWritten: ['Body', 'To'] });
     });
     test('ten sam wiersz, ale odczyt samej koperty: Do uzupelnione, tresc nie, status PARTIAL (do ponowienia, chroniony)', () => {
-        expect(planFill({ syncStatus: null, bodyEmpty: true, toEmpty: true }, { status: 'PARTIAL' }, false)).toEqual({ overwrite: false, refillBody: false, refillTo: true, syncStatus: 'PARTIAL', syncWritten: ['To'] });
+        expect(planFill({ syncStatus: null, bodyEmpty: true, toEmpty: true, envelopeCleared: false }, { status: 'PARTIAL' }, false)).toEqual({ overwrite: false, refillBody: false, refillTo: true, refillEnvelope: false, syncStatus: 'PARTIAL', syncWritten: ['To'] });
     });
     test('wiersz z trescia: niczego nie nadpisuje, status zostaje', () => {
-        expect(planFill({ syncStatus: 'PARTIAL', bodyEmpty: false, toEmpty: false }, { status: 'PARTIAL' }, false)).toEqual({ overwrite: false, refillBody: false, refillTo: false, syncStatus: 'PARTIAL', syncWritten: [] });
+        expect(planFill({ syncStatus: 'PARTIAL', bodyEmpty: false, toEmpty: false, envelopeCleared: false }, { status: 'PARTIAL' }, false)).toEqual({ overwrite: false, refillBody: false, refillTo: false, refillEnvelope: false, syncStatus: 'PARTIAL', syncWritten: [] });
     });
     test('r4 blad 4: nadpisanie PARTIAL znaczy tresc i Do jako zapisane przez synchronizacje', () => {
-        expect(planFill({ syncStatus: 'PARTIAL', bodyEmpty: true, toEmpty: false }, { status: 'COMPLETE' }, true).syncWritten).toEqual(['Body', 'To']);
+        expect(planFill({ syncStatus: 'PARTIAL', bodyEmpty: true, toEmpty: false, envelopeCleared: false }, { status: 'COMPLETE' }, true).syncWritten).toEqual(['Body', 'To', 'Subject', 'From']);
     });
 });
 
@@ -83,4 +83,12 @@ test('pkt 3: validDate pomija nieprawidlowe daty (tekst z biblioteki IMAP)', () 
     expect(validDate('nie-data', undefined, new Date('2026-01-01T10:00:00Z'))?.toISOString()).toBe('2026-01-01T10:00:00.000Z');
     expect(validDate(new Date('x'), null)).toBeNull();
     expect(validDate('2026-02-03T04:05:06Z')?.toISOString()).toBe('2026-02-03T04:05:06.000Z');
+});
+
+test('r5 B4: wstawienie oznacza tresc i koperte; koperta wyczyszczona przez cofniecie 006 wraca z synchronizacji i jest znowu oznaczona', () => {
+    expect(SYNC_WRITTEN_ON_INSERT).toEqual(['Body', 'To', 'Subject', 'From', 'Account', 'Date']);
+    const plan = planFill({ syncStatus: null, bodyEmpty: true, toEmpty: true, envelopeCleared: true }, { status: 'COMPLETE' }, false);
+    expect(plan).toMatchObject({ refillEnvelope: true, syncWritten: ['Body', 'To', 'Subject', 'From', 'Account', 'Date'] });
+    // wiersz skilla z wlasnym tematem i skrzynka: synchronizacja ich nie nadpisuje ani nie oznacza
+    expect(planFill({ syncStatus: null, bodyEmpty: false, toEmpty: false, envelopeCleared: false }, { status: 'COMPLETE' }, false)).toMatchObject({ refillEnvelope: false, syncWritten: [] });
 });

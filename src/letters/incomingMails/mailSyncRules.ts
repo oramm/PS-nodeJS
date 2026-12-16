@@ -19,6 +19,8 @@ export type ExistingMail = {
     /** Treść albo Do wyczyszczone (cofnięcie migracji 006 zostawia wiersze z pismem bez treści). */
     bodyEmpty: boolean;
     toEmpty: boolean;
+    /** Account = CLEARED_ACCOUNT: koperta wyczyszczona przez cofnięcie 006. */
+    envelopeCleared: boolean;
 };
 
 export type IncomingMessage = { messageId: string; threadKey: string; contentHash: string | null; status: SyncStatus };
@@ -29,6 +31,8 @@ export type FillPlan = {
     overwrite: boolean;
     refillBody: boolean;
     refillTo: boolean;
+    /** Temat, nadawca, skrzynka i data wyczyszczone przez cofnięcie 006 - wpisywane z synchronizacji na nowo. */
+    refillEnvelope: boolean;
     /** Zawsze ustawiony: wiersz z treścią z synchronizacji jest chroniony także bez położeń (mailProtected). */
     syncStatus: SyncStatus;
     /**
@@ -38,9 +42,16 @@ export type FillPlan = {
     syncWritten: SyncWrittenField[];
 };
 
-/** Kolumny treści z synchronizacji czyszczone przy cofnięciu migracji 006 (pozostałe kolumny synchronizacji down usuwa). */
-export type SyncWrittenField = 'Body' | 'To';
-export const SYNC_WRITTEN_ON_INSERT: SyncWrittenField[] = ['Body', 'To'];
+/**
+ * Kolumny sprzed 006 (koperta i treść) wpisane przez synchronizację, czyszczone przy cofnięciu migracji 006 - stary backend
+ * oddaje je przy duplikacie bez sprawdzania dostępu. MessageId zostaje: to klucz, który wołający sam podaje.
+ * Pozostałe kolumny synchronizacji down usuwa.
+ */
+export type SyncWrittenField = 'Body' | 'To' | 'Subject' | 'From' | 'Account' | 'Date';
+const ENVELOPE: SyncWrittenField[] = ['Subject', 'From', 'Account', 'Date'];
+/** Account po cofnięciu 006 (006_mail_sync_down.sql): stary backend wymaga niepustej skrzynki, a znacznik nie nazywa żadnej. */
+export const CLEARED_ACCOUNT = 'wyczyszczone-006';
+export const SYNC_WRITTEN_ON_INSERT: SyncWrittenField[] = ['Body', 'To', ...ENVELOPE];
 
 export type StoreDecision =
     | { action: 'insert'; messageId: string; threadKey: string }
@@ -60,16 +71,21 @@ export function collisionKeys(message: IncomingMessage, derivedId: string): { me
  * cofnięciu migracji, do którego synchronizacja dopisała treść, przestaje wyglądać na dawną kopertę skilla
  * i zostaje chroniony regułą skrzynki także po utracie położeń (np. zmiana UIDVALIDITY).
  */
-export function planFill(row: Pick<ExistingMail, 'syncStatus' | 'bodyEmpty' | 'toEmpty'>, message: Pick<IncomingMessage, 'status'>, overwrite: boolean): FillPlan {
+export function planFill(row: Pick<ExistingMail, 'syncStatus' | 'bodyEmpty' | 'toEmpty' | 'envelopeCleared'>, message: Pick<IncomingMessage, 'status'>, overwrite: boolean): FillPlan {
     const refillBody = !overwrite && row.bodyEmpty && message.status === 'COMPLETE';
     const hasBody = !row.bodyEmpty || refillBody || overwrite;
     const refillTo = !overwrite && row.toEmpty;
+    const refillEnvelope = !overwrite && row.envelopeCleared;
     return {
         overwrite,
         refillBody,
         refillTo,
+        refillEnvelope,
         syncStatus: overwrite ? 'COMPLETE' : row.syncStatus ?? (hasBody ? 'COMPLETE' : 'PARTIAL'),
-        syncWritten: overwrite ? ['Body', 'To'] : [...(refillBody ? (['Body'] as const) : []), ...(refillTo ? (['To'] as const) : [])],
+        // overwrite: wiersz PARTIAL założyła synchronizacja (Account i Date oznaczone przy wstawieniu)
+        syncWritten: overwrite
+            ? ['Body', 'To', 'Subject', 'From']
+            : [...(refillBody ? (['Body'] as const) : []), ...(refillTo ? (['To'] as const) : []), ...(refillEnvelope ? ENVELOPE : [])],
     };
 }
 

@@ -194,7 +194,7 @@ export default class CorrespondenceController {
         const caseIdOf = (row: MessageRow) => row.caseId ?? letterCaseOf(row);
         const cases = new Map((await repo.cases([...new Set(rows.map(caseIdOf).filter((c): c is number => !!c))], scope)).map((c) => [c.id, c]));
 
-        const matches = opts.withMatch ? await this.sentMatches(rows, locations, mailboxes, scope, opts.mailboxId) : new Map<number, SentMatch>();
+        const matches = opts.withMatch ? await this.sentMatches(rows, locations, mailboxes, scope, opts.mailboxId) : new Map<number, SentMatch & { copy: LocationRow }>();
 
         return rows.map((row) => {
             const own = locations.filter((l) => l.incomingMailId === row.id);
@@ -226,7 +226,11 @@ export default class CorrespondenceController {
                 _letters: letters.filter((l) => l.incomingMailId === row.id).map((l) => ({ id: l.id, number: l.number })),
                 // fromLetter: sprawa wynika z pisma - odpiąć ją można tylko w piśmie, nie w mailu.
                 _case: caseRow ? { id: caseRow.id, name: caseRow.name, _typeFolderNumber_TypeName_Number_Name: caseLabel(caseRow), fromLetter: !row.caseId } : null,
-                _sentMatch: match && { level: match.level, letterId: match.letterId, letterNumber: match.letterNumber, reasons: match.reasons },
+                // Adresaci i numer kopii OUT, na której stoi propozycja - potwierdzenie odsyła ten numer (r5 B3).
+                _sentMatch: match && {
+                    level: match.level, letterId: match.letterId, letterNumber: match.letterNumber, reasons: match.reasons,
+                    locationId: match.copy.locationId, to: match.copy.toText ?? '', cc: match.copy.ccText ?? null,
+                },
             };
         });
     }
@@ -236,7 +240,7 @@ export default class CorrespondenceController {
      * (`pickOutLocation`: skrzynka oglądana albo jedyna kopia). Kandydaci pobierani raz na projekt skrzynki.
      */
     private async sentMatches(rows: MessageRow[], locations: LocationRow[], mailboxes: Map<number, MailboxRow>, scope: ProjectScope | undefined, mailboxId?: number) {
-        const result = new Map<number, SentMatch>();
+        const result = new Map<number, SentMatch & { copy: LocationRow }>();
         const byProject = new Map<number, { rows: { row: MessageRow; loc: LocationRow }[]; minDay: string }>();
         for (const row of rows) {
             const loc = pickOutLocation(locations.filter((l) => l.incomingMailId === row.id), mailboxId);
@@ -251,7 +255,7 @@ export default class CorrespondenceController {
         for (const [projectDbId, entry] of byProject) {
             // Kandydaci tylko z pism, które wołający widzi: propozycja nie może zdradzić numeru cudzego pisma.
             const candidates = await this.deps.repo.sentCandidates(projectDbId, entry.minDay, scope);
-            for (const { row, loc } of entry.rows) result.set(row.id, this.matchOne(row, loc.recipientAddresses, candidates));
+            for (const { row, loc } of entry.rows) result.set(row.id, { ...this.matchOne(row, loc.recipientAddresses, candidates), copy: loc });
         }
         return result;
     }
@@ -350,7 +354,7 @@ export default class CorrespondenceController {
      * i zapisuje status "Wysłany", datę nadania (data maila w Europe/Warsaw) oraz powiązanie z mailem. Idempotentne.
      */
     async confirmSent(user: UserData | undefined, scope: ProjectScope | undefined, id: number, body: unknown) {
-        const { letterId, mailboxId } = CorrespondenceValidator.confirmRequest(body);
+        const { letterId, mailboxId, locationId } = CorrespondenceValidator.confirmRequest(body);
         const readable = await this.deps.readableMailboxIds(user);
         await this.deps.scope.assertLetterInScope(letterId, scope);
         return this.deps.transaction(async (conn) => {
@@ -362,6 +366,8 @@ export default class CorrespondenceController {
             const location = pickOutLocation(await repo.visibleOutLocations(conn, id, readable), mailboxId);
             if (!location)
                 throw new CorrespondenceError('Nie da się jednoznacznie wskazać kopii tej wiadomości w Wysłanych (kilka kopii albo różni adresaci) - otwórz ją w skrzynce, z której wyszła.', 409);
+            if (location.locationId !== locationId)
+                throw new CorrespondenceError('Propozycja dotyczyła innej kopii tej wiadomości w Wysłanych niż ta, którą wskazuje serwer. Odśwież widok.', 409);
             if (!letter.ProjectId || location.projectDbId !== letter.ProjectId)
                 throw new CorrespondenceError('Ta wiadomość leży w Wysłanych skrzynki innego projektu niż projekt pisma.', 409);
             if (/anul|cancel/i.test(letter.Status)) throw new CorrespondenceError('Pismo jest anulowane.', 409);
@@ -409,14 +415,19 @@ export default class CorrespondenceController {
         return this.shared.assertLetterMailLinkAllowed(user, letterId, mailId);
     }
 
-    /** Czy wołający czyta choć jedno położenie maila (POST /incomingMail przy duplikacie): false = bez koperty. */
-    async canReadMail(user: UserData | undefined, mailId: number): Promise<boolean> {
+    /**
+     * POST /incomingMail przy duplikacie: adresaci (Do) i oznaczenie skrzynki tylko z kopii czytelnej dla wołającego,
+     * wybranej tą samą regułą co ekran (`pickRecipientCopy`) - koperta w IncomingMails jest wspólna dla wszystkich skrzynek.
+     * `'legacy'` = stara koperta skilla (bez położeń i bez synchronizacji), oddawana bez zmian; null = brak czytelnej kopii,
+     * wołający dostaje samo `id`.
+     */
+    async envelopeFor(user: UserData | undefined, mailId: number): Promise<{ to: string; account: string } | 'legacy' | null> {
         const { repo } = this.deps;
-        if (!(await repo.mailProtected(mailId))) return true;
-        if (isSystemAgent(user)) return true;
-        return repo.mailReadable(mailId, await this.deps.readableMailboxIds(user));
+        if (!(await repo.mailProtected(mailId))) return 'legacy';
+        const copy = pickRecipientCopy(await repo.mailCopies(mailId, isSystemAgent(user) ? null : await this.deps.readableMailboxIds(user)));
+        return copy ? { to: copy.toText ?? '', account: copy.code } : null;
     }
-    static canReadMail(user: UserData | undefined, mailId: number) {
-        return this.shared.canReadMail(user, mailId);
+    static envelopeFor(user: UserData | undefined, mailId: number) {
+        return this.shared.envelopeFor(user, mailId);
     }
 }

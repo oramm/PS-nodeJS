@@ -4,7 +4,7 @@ jest.mock('../../../mailboxes/MailboxPasswordService', () => ({ mailboxPassword:
 import MailSyncController, { MailSyncDeps, MailSyncStore } from '../MailSyncController';
 import { MailGateway, RawMeta } from '../ImapMailboxGateway';
 import { SyncedLocation, SyncedMessage, SyncMailbox } from '../MailboxMessageRepository';
-import { decideCollision, decideStore, ExistingMail, MAX_COLLISION_DEPTH } from '../mailSyncRules';
+import { CLEARED_ACCOUNT, decideCollision, decideStore, ExistingMail, MAX_COLLISION_DEPTH } from '../mailSyncRules';
 
 type Row = { id: number; msg: SyncedMessage; syncStatus: 'COMPLETE' | 'PARTIAL' | null };
 
@@ -75,6 +75,7 @@ class FakeStore implements MailSyncStore {
         return r && {
             id: r.id, messageId: r.msg.messageId, contentHash: r.msg.contentHash, syncStatus: r.syncStatus,
             locations: this.locations.filter((l) => l.mailId === r.id).length, bodyEmpty: r.msg.body === '', toEmpty: r.msg.to === '',
+            envelopeCleared: r.msg.account === CLEARED_ACCOUNT,
         };
     }
     async storeMessage(c: any, message: SyncedMessage, loc: SyncedLocation, collisionId: (id: string) => string) {
@@ -99,6 +100,7 @@ class FakeStore implements MailSyncStore {
             row.msg = { ...row.msg, threadKey: current.threadKey, contentHash: row.msg.contentHash ?? current.contentHash, status: fill.syncStatus };
             if (fill.refillBody) row.msg = { ...row.msg, body: current.body, bodyTruncated: current.bodyTruncated };
             if (fill.refillTo) row.msg = { ...row.msg, to: current.to };
+            if (fill.refillEnvelope) row.msg = { ...row.msg, account: current.account, subject: current.subject, from: current.from, date: current.date };
             row.syncStatus = fill.syncStatus;
         }
         if (!at) this.locations.push({ ...loc, mailId: row.id });
@@ -112,6 +114,8 @@ type Msg = {
     html?: string; truncated?: boolean; noStructure?: boolean; to?: string; failBody?: boolean;
     /** multipart/alternative: część 1 text/plain, część 2 text/html */
     alt?: { plain: string; html: string };
+    /** serwer kończy pobranie części po tylu bajtach (przerwany strumień), choć struktura podaje pełny rozmiar */
+    cutAt?: number;
 };
 class FakeGateway implements MailGateway {
     opened: Array<{ path: string; readOnly: boolean }> = [];
@@ -135,15 +139,17 @@ class FakeGateway implements MailGateway {
             bodyStructure: m.noStructure
                 ? undefined
                 : m.alt
-                  ? { type: 'multipart/alternative', childNodes: [{ type: 'text/plain', part: '1', size: 1 }, { type: 'text/html', part: '2', size: 1 }] }
-                  : { type: m.html ? 'text/html' : 'text/plain', size: 10, part: String(m.uid) },
+                  ? { type: 'multipart/alternative', childNodes: [{ type: 'text/plain', part: '1', size: Buffer.byteLength(m.alt.plain) }, { type: 'text/html', part: '2', size: Buffer.byteLength(m.alt.html) }] }
+                  : { type: m.html ? 'text/html' : 'text/plain', size: m.truncated ? 2 * 1024 * 1024 : Buffer.byteLength(this.text(m)), part: String(m.uid) },
         }));
     }
-    async downloadText(uid: number, part: string) {
-        const m = this.msgs().find((x) => x.uid === uid);
-        if (this.failBody || m?.failBody) throw new Error('timeout');
-        if (m?.alt) return { text: part === '1' ? m.alt.plain : m.alt.html, truncated: false };
-        return { text: m?.html ?? m?.body ?? 'treść', truncated: !!m?.truncated };
+    text(m: Msg) { return m.html ?? m.body ?? 'treść'; }
+    async downloadRaw(uid: number, part: string, maxBytes: number) {
+        const m = this.msgs().find((x) => x.uid === uid)!;
+        if (this.failBody || m.failBody) throw new Error('timeout');
+        if (m.truncated) return Buffer.alloc(maxBytes, 0x61);
+        const raw = Buffer.from(m.alt ? (part === '1' ? m.alt.plain : m.alt.html) : this.text(m));
+        return m.cutAt === undefined ? raw : raw.subarray(0, m.cutAt);
     }
     async downloadStream(): Promise<any> { throw new Error('nie uzywane'); }
     async logout() { /* */ }
@@ -558,4 +564,29 @@ test('r4 proba na kopii: wiersz kolizyjny z pismem po cofnieciu i ponownym 006 n
     expect(store.mails.size).toBe(3); // trzeci wiersz pod kolejnym kluczem pochodnym, bez łączenia z wierszem bez odcisku
     expect(derived.msg).toMatchObject({ body: '', contentHash: null });
     expect(store.locations.some((l) => l.mailId === derived.id)).toBe(false);
+});
+
+// ---- runda 5
+
+test('r5 B1: przerwany strumien (65 536 z 70 000 B) - sama koperta PARTIAL bez odcisku, nie laczy sie z dawna koperta', async () => {
+    store.mails.set('<a@x>', { id: 1, syncStatus: null, msg: { messageId: '<a@x>', account: 'envi', subject: 'S', from: 'a', to: 'b', cc: '', date: new Date(), inReplyTo: null, referencesHeader: null, threadKey: '<a@x>', body: '', html: null, size: null, attachments: null, contentHash: null, bodyTruncated: false, status: 'COMPLETE' } });
+    gateway.folders.INBOX.messages = [{ uid: 1, messageId: '<a@x>', html: 'x'.repeat(70000), cutAt: 65536 }];
+    await run();
+    const derived = [...store.mails.values()].find((r) => r.id !== 1)!;
+    expect(derived.msg).toMatchObject({ status: 'PARTIAL', contentHash: null, body: '' });
+    expect(store.locations.filter((l) => l.mailId === 1)).toEqual([]);
+    gateway.folders.INBOX.messages[0].cutAt = undefined; // pełne pobranie przy ponowieniu
+    await run();
+    expect(derived.msg).toMatchObject({ status: 'COMPLETE' });
+    expect(derived.msg.contentHash).not.toBeNull();
+});
+
+test('r5 B4: wiersz z pismem po cofnieciu 006 (koperta wyczyszczona) odzyskuje temat, nadawce i skrzynke z synchronizacji', async () => {
+    store.mails.set('<a@x>', { id: 1, syncStatus: null, msg: { messageId: '<a@x>', account: CLEARED_ACCOUNT, subject: '', from: '', to: '', cc: '', date: new Date(0), inReplyTo: null, referencesHeader: null, threadKey: '<a@x>', body: '', html: null, size: null, attachments: null, contentHash: null, bodyTruncated: false, status: 'COMPLETE' } });
+    gateway.folders.INBOX.messages = [{ uid: 1, messageId: '<a@x>', body: 'treść' }];
+    await run();
+    expect(store.byId(1)!.msg).toMatchObject({ account: 'p1', body: 'treść' });
+    expect(store.byId(1)!.msg.subject).not.toBe('');
+    expect(store.byId(1)!.msg.from).not.toBe('');
+    expect(store.byId(1)!.msg.date.getTime()).not.toBe(0);
 });
