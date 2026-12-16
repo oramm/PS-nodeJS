@@ -363,6 +363,7 @@ export default class MailSyncController {
             account: ctx.mailbox.code,
             subject: clip(subject, 500),
             from: clip(from, 255),
+            replyTo: formatAddresses(list(envelope.replyTo)) || null,
             to: clip(formatAddresses(list(envelope.to)), 1000),
             cc: clip(formatAddresses(list(envelope.cc)), 1000),
             date,

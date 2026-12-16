@@ -95,6 +95,7 @@ export type AttachmentMeta = {
     size: number;
     inline: boolean;
     cid?: string;
+    encoding?: string;
 };
 
 /** Część tekstowa ze struktury: `size` i `encoding` dotyczą bajtów w kodowaniu transferu (przed dekodowaniem). */
@@ -147,6 +148,7 @@ export function attachmentsFromBodyStructure(root: Node | undefined): BodyStruct
                 filename: filename || (type === 'message/rfc822' ? 'wiadomosc.eml' : `zalacznik-${part}`),
                 contentType: type || 'application/octet-stream',
                 size: node.size ?? 0,
+                ...(node.encoding ? { encoding: node.encoding.toLowerCase() } : {}),
                 inline: disposition === 'inline' || (!disposition && !!cid),
                 ...(cid ? { cid } : {}),
             });

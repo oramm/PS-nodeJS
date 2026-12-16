@@ -724,6 +724,7 @@ require('./documentTemplates/DocumentTemplatesRouters');
 
 require('./letters/LettersRouters');
 require('./letters/incomingMails/IncomingMailsRouters');
+require('./letters/mailDispatches/MailDispatchRouters');
 require('./signing/jobs/SigningJobsRouters');
 require('./ai/AiRouters');
 
@@ -755,6 +756,12 @@ require('./bankSync/BankSyncRouter');
 
 app.use(
     async (err: unknown, req: Request, res: Response, next: NextFunction) => {
+        // Również błędy parsera przed routerem. Nigdy nie raportuj ciała ani sesji z korespondencji.
+        if (/^\/mailDispatch(?:es)?(?:\/|$)/i.test(req.path)) {
+            const status = (err as any)?.status;
+            res.status([400,401,403,413].includes(status) ? status : 500).send({errorMessage:'Błąd obsługi zlecenia.'});
+            return;
+        }
         err = require('./Admin/SoftwareLicenses/SoftwareLicenseHttp').sanitizeSoftwareLicenseError(err, req);
         err = require('./sbAccess/sbSecretsHttp').sanitizeSbSecretError(err, req);
         console.error('Wystąpił błąd:', err);

@@ -18,10 +18,10 @@ export default class ToolsGd {
         const drive = google.drive({ version: 'v3', auth });
         const meta = await drive.files.get({
             fileId,
-            fields: 'mimeType,name',
+            fields: 'mimeType,name', supportsAllDrives: true,
         });
         const res = await drive.files.get(
-            { fileId, alt: 'media' },
+            { fileId, alt: 'media', supportsAllDrives: true },
             { responseType: 'stream' }
         );
         return {
@@ -50,22 +50,32 @@ export default class ToolsGd {
      */
     static async getFilesMetaData(auth: OAuth2Client, parentFolderID: string) {
         const drive = google.drive({ version: 'v3', auth });
-        const filesSchema = await drive.files.list({
-            fields: 'nextPageToken, files(id, name, mimeType, lastModifyingUser, modifiedTime)',
-            q: `'${parentFolderID}' in parents`, // Query to list files in the folder
-            supportsAllDrives: true,
-            includeItemsFromAllDrives: true,
-        });
-        if (!filesSchema.data.files || !filesSchema.data.files.length)
-            return [];
-        return filesSchema.data.files;
+        const files: drive_v3.Schema$File[] = [];
+        let pageToken: string | undefined;
+        do {
+            const page = await drive.files.list({
+                fields: 'nextPageToken, files(id, name, mimeType, lastModifyingUser, modifiedTime, size, md5Checksum, version)',
+                q: `'${parentFolderID}' in parents and trashed = false`,
+                supportsAllDrives: true, includeItemsFromAllDrives: true, pageToken,
+            });
+            files.push(...(page.data.files ?? []));
+            pageToken = page.data.nextPageToken ?? undefined;
+        } while (pageToken);
+        return files;
+    }
+
+    static async getFileBytes(auth: OAuth2Client, fileId: string): Promise<Buffer> {
+        const { data } = await google.drive({ version: 'v3', auth }).files.get(
+            { fileId, alt: 'media', supportsAllDrives: true }, { responseType: 'arraybuffer' },
+        );
+        return Buffer.from(data as ArrayBuffer);
     }
 
     static async getFileOrFolderMetaDataById(auth: OAuth2Client, id: string) {
         const drive = google.drive({ version: 'v3', auth });
         const fileSchema = await drive.files.get({
             fileId: id,
-            fields: 'id, name, parents, mimeType',
+            fields: 'id, name, parents, mimeType, size, md5Checksum, version, modifiedTime, trashed',
             supportsAllDrives: true,
         });
         return fileSchema.data;

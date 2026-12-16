@@ -65,6 +65,11 @@ export default function denyDestructiveForAgent(
     next: NextFunction,
 ): void {
     const userData = req.session?.userData;
+    if ((userData?.isPersonAgent || userData?.systemEmail === AGENT_SYSTEM_EMAIL) &&
+        req.method.toUpperCase() === 'POST' && /^\/mailDispatches\/[^/]+\/(send|resolve)\/?$/i.test(req.path)) {
+        res.status(403).send({ errorMessage: agentRefusal('wysyłkę uruchamia i rozstrzyga człowiek') });
+        return;
+    }
     if (userData?.isPersonAgent === true) {
         // Brak poziomu w sesji = tylko odczyt: przy wątpliwości agent ma mniej, nie więcej.
         // Narzędzie odczytu serwera agenta oznacza żądania nagłówkiem: zapis tą drogą liczy się jak poziom "ro".

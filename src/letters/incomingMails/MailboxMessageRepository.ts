@@ -19,6 +19,7 @@ export type SyncedMessage = IncomingMessage & {
     date: Date;
     inReplyTo: string | null;
     referencesHeader: string | null;
+    replyTo?: string | null;
     body: string;
     html: string | null;
     size: number | null;
@@ -278,11 +279,11 @@ export default class MailboxMessageRepository {
     private async insert(conn: Conn, m: SyncedMessage): Promise<number> {
         const result = (await ToolsDb.getQueryCallbackAsync(
             `INSERT INTO IncomingMails (MessageId, Account, Subject, Body, \`From\`, \`To\`, Date, Cc, InReplyTo, ReferencesHeader, ThreadKey,
-                Html, Size, Attachments, ContentHash, SyncStatus, BodyTruncated, SyncWrittenFields)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                Html, Size, Attachments, ContentHash, SyncStatus, BodyTruncated, SyncWrittenFields, ReplyTo)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             conn,
             [m.messageId, m.account, m.subject, m.body, m.from, m.to, sqlDate(m.date), m.cc, m.inReplyTo, m.referencesHeader,
-                m.threadKey, m.html, m.size, m.attachments, m.contentHash, m.status, m.bodyTruncated ? 1 : 0, SYNC_WRITTEN_ON_INSERT.join(',')],
+                m.threadKey, m.html, m.size, m.attachments, m.contentHash, m.status, m.bodyTruncated ? 1 : 0, SYNC_WRITTEN_ON_INSERT.join(','), m.replyTo ?? null],
         )) as any;
         return result.insertId;
     }
@@ -293,8 +294,8 @@ export default class MailboxMessageRepository {
             Cc: m.cc, InReplyTo: m.inReplyTo, ReferencesHeader: m.referencesHeader, Html: m.html, Size: m.size, Attachments: m.attachments, ContentHash: m.contentHash,
         };
         const fill = FILL_IF_NULL.filter((c) => !plan.overwrite || !['Html', 'Attachments', 'ContentHash'].includes(c));
-        const sets = ['ThreadKey = ?', 'SyncStatus = ?', ...fill.map((c) => `${c} = COALESCE(${c}, ?)`)];
-        const params: unknown[] = [m.threadKey, plan.syncStatus, ...fill.map((c) => values[c])];
+        const sets = ['ReplyTo = COALESCE(ReplyTo, ?)', 'ThreadKey = ?', 'SyncStatus = ?', ...fill.map((c) => `${c} = COALESCE(${c}, ?)`)];
+        const params: unknown[] = [m.replyTo ?? null, m.threadKey, plan.syncStatus, ...fill.map((c) => values[c])];
         if (plan.syncWritten.length) {
             // Kolumna SET: powtórzona wartość jest pomijana, więc dopisanie jest idempotentne.
             sets.push("SyncWrittenFields = CONCAT_WS(',', NULLIF(SyncWrittenFields, ''), ?)");
