@@ -236,8 +236,6 @@ export const AGENT_ROUTE_TABLE: readonly AgentRouteRow[] = [
     ['GET', '/mailboxes', 'odczyt', 'Lista skrzynek poczty projektu lub kontraktu.'],
     ['POST', '/mailboxes/:id/provision', 'zamkniete', 'Zakłada skrzynkę pocztową na serwerze poczty firmy.'],
     ['POST', '/mailboxes/:id/password', 'zamkniete', 'Zmienia hasło skrzynki: skrzynce z hasłem od PS bez hasła w odpowiedzi, pozostałym zwraca nowe hasło jawnym tekstem.'],
-    ['POST', '/mailboxes/:id/address', 'zamkniete', 'Zmienia adres skrzynki: zakłada nowe konto, przenosi pocztę, a stary adres zostaje przekierowaniem.'],
-    ['GET', '/mailboxes/:id/addressHistory', 'odczyt', 'Pokazuje poprzednie adresy skrzynki i stan zmiany adresu.'],
     ['POST', '/mailboxes/:id/agentCopy', 'zamkniete', 'Włącza kopiowanie poczty skrzynki do agenta.'],
     ['POST', '/mailboxes/:id/project', 'zamkniete', 'Przenosi skrzynkę z kontraktu na projekt (zmienia, kto ma do niej dostęp).'],
     ['POST', '/mailboxes/general', 'zamkniete', 'Dopisuje do PS istniejącą skrzynkę ogólnofirmową (administracja skrzynek).'],

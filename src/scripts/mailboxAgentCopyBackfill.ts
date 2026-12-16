@@ -17,7 +17,7 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
         throw new Error('Zapis do zdalnej bazy wymaga jawnego --prod.');
     const mailboxes = await new MailboxRepository().find();
     for (const mailbox of mailboxes) {
-        if (mailbox.statusCode !== 'ACTIVE' || mailbox.agentCopyStatus !== 'PENDING' || mailbox.passwordVersion != null) continue; // hasła zarządza PS: bez kopii
+        if (mailbox.statusCode !== 'ACTIVE' || mailbox.agentCopyStatus !== 'PENDING') continue;
         if (mailbox.projectId === null && mailbox.contractId === null && !includes.includes(mailbox.code)) continue;
         console.log(`[MBX] ${apply ? 'APPLY' : 'DRY-RUN'}: kopia dla ${mailbox.address}`);
         if (apply) {
