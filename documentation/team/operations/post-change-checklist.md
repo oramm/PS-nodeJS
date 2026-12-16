@@ -1,3 +1,8 @@
+## 2026-12-16 – Second Brain 0.32.11
+
+- Agent w silniku scala niezależne dopiski Markdown w cyklu automatycznym. Istniejąca pauza wymaga czystego katalogu i zgodnych wersji. Sprzeczne wartości, zmiana obu stron tego samego pola, usunięcia i zmiana odcisku wymagają kontroli. PS zgłasza właścicielowi konflikt, bez ujawniania treści.
+- Zachować termin poprzedniego wydania do pełnej doby od nowego. Przed kolejnym wydaniem zaktualizować listę progów. Zweryfikować nowy i poprzedni próg, stan projektu i zawartość po drugiej stronie.
+- Bez zmian schematu, zmiennych, zależności i klienta PS. Kontrole sbAccess, sbInstaller, build, migrate verify i stan procesu Heroku. Poprzedni kod 57449036. Manifest rdzenia jest publikowany oddzielnie, w razie regresji poprawka z wyższym numerem.
 ## 2026-12-16 – wysyłka pism (POCZTA_PROJEKTU-3)
 
 - Po 006, przed aktualizacją backendu i zadania mail-sync, wykonaj kopię bazy. Sprawdź `yarn migrate:list`, zastosuj `src/letters/migrations/007_mail_dispatches.sql` przez `yarn migrate:apply`, sprawdź `yarn migrate:verify` i obecność tabel MailDispatches, MailDispatchAttempts, MailDispatchRaw oraz kolumny IncomingMails.ReplyTo. Lokalny test SQL up/down/up bez runnera nie rejestruje migracji. Przed użyciem runnera porównaj stan schematu i schemamigrations. Nie powtarzaj CREATE na istniejących tabelach.

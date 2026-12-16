@@ -91,12 +91,18 @@ export function isHealthStale(reportedAt: Date, now: Date = new Date()): boolean
 }
 
 /** Czas udostępnienia rdzenia na stanowiskach, niezależny od późniejszych wdrożeń PS. */
-export const SB_CORE_RELEASE = { version: '0.32.10', publishedAt: Date.parse('2026-12-15T17:53:35+01:00') };
+export const SB_CORE_RELEASE = { version: '0.32.11', publishedAt: Date.parse('2026-12-16T15:58:51+01:00') };
 
-function confirmsCore(version: string | null): boolean {
+// Najnowsze wydanie, któremu upłynęły 24 godziny. Publikacja kolejnego nie odracza zaległego alarmu.
+const CORE_RELEASES = [
+    SB_CORE_RELEASE,
+    { version: '0.32.10', publishedAt: Date.parse('2026-12-15T17:53:35+01:00') },
+];
+
+function confirmsCore(version: string | null, requiredVersion: string): boolean {
     if (!version || !/^\d{1,9}\.\d{1,9}\.\d{1,9}$/.test(version)) return false;
     const actual = version.split('.').map(Number);
-    const required = SB_CORE_RELEASE.version.split('.').map(Number);
+    const required = requiredVersion.split('.').map(Number);
     const difference = actual.findIndex((part, i) => part !== required[i]);
     return difference === -1 || actual[difference] > required[difference];
 }
@@ -104,16 +110,23 @@ function confirmsCore(version: string | null): boolean {
 /** Wyłącznie dla listy PS. Zapisany raport pozostaje świadectwem tego, co przesłał komputer. */
 export function healthAlerts(report: SbHealthReport | null, reportedAt: Date | null, now: Date): SbHealthTool[] {
     const alerts: SbHealthTool[] = [];
-    // Starszy instalator łączył kanon i projekty. Samo odroczenie lub błąd nie oznacza pauzy.
-    if (report?.tools.some(tool => !tool.ok &&
-        (tool.name === 'synchronizacja' || tool.name === 'synchronizacja-projektow') &&
+    // Tylko jawna pauza z przyczyną. Sam błąd scalenia może ustąpić w kolejnym cyklu.
+    const projects = report?.tools.find(tool => tool.name === 'synchronizacja-projektow' && !tool.ok);
+    const paused = /^synchronizacja projekt[oó]w wstrzymana\b/i.test(projects?.error ?? '');
+    if (paused && / - konflikt plik[oó]w(?:\.|$)/i.test(projects?.error ?? '')) {
+        alerts.push({ name: 'konflikt-projektow', ok: false,
+            error: 'Ostatni raport wskazuje blokadę synchronizacji. Przekaż konflikt do rozstrzygnięcia właścicielowi i zachowaj obie wersje.' });
+    }
+    // Starszy instalator łączył kanon i projekty.
+    if (paused || report?.tools.some(tool => !tool.ok && tool.name === 'synchronizacja' &&
         /synchronizacja (?:projekt[oó]w )?wstrzymana\b/i.test(tool.error ?? ''))) {
         alerts.push({ name: 'pauza-projektow', ok: false,
             error: 'Ostatni raport wskazuje wstrzymanie synchronizacji projektów. Sprawdź przyczynę przed wznowieniem.' });
     }
-    const { version, publishedAt } = SB_CORE_RELEASE;
-    if (now.getTime() >= publishedAt + DAY_MS &&
-        (!report || !reportedAt || reportedAt.getTime() < publishedAt || !confirmsCore(report.sbVersion))) {
+    const required = CORE_RELEASES.find(release => now.getTime() >= release.publishedAt + DAY_MS);
+    if (!required) return alerts;
+    const { version, publishedAt } = required;
+    if (!report || !reportedAt || reportedAt.getTime() < publishedAt || !confirmsCore(report.sbVersion, version)) {
         const reason = !report || !reportedAt ? 'Brak raportu z komputera.'
             : reportedAt.getTime() < publishedAt ? 'Ostatni raport pochodzi sprzed wydania.'
             : 'Raport nie potwierdza wymaganej wersji rdzenia.';
