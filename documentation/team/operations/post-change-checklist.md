@@ -1,3 +1,9 @@
+## 2026-12-16 – Second Brain 0.32.11
+
+- Agent w silniku scala niezależne dopiski Markdown w cyklu automatycznym. Istniejąca pauza wymaga czystego katalogu i zgodnych wersji. Sprzeczne wartości, zmiana obu stron tego samego pola, usunięcia i zmiana odcisku wymagają kontroli. PS zgłasza właścicielowi konflikt, bez ujawniania treści.
+- Zachować termin poprzedniego wydania do pełnej doby od nowego. Przed kolejnym wydaniem zaktualizować listę progów. Zweryfikować nowy i poprzedni próg, stan projektu i zawartość po drugiej stronie.
+- Bez zmian schematu, zmiennych, zależności i klienta PS. Kontrole sbAccess, sbInstaller, build, migrate verify i stan procesu Heroku. Poprzedni kod 57449036. Manifest rdzenia jest publikowany oddzielnie, w razie regresji poprawka z wyższym numerem.
+
 ## 2026-12-15 – Second Brain 0.32.10
 
 - Instalator i alarmy listy aktywnych dostępów. Przy każdym wydaniu ustawić SB_CORE_RELEASE według czasu publikacji manifestu. Po 24 h sprawdzić potwierdzenie sbVersion i brakujące raporty. Pauzy sprawdzać od razu. Przy braku raportu API zwraca healthAlerts, dotychczasowy klient pokazuje brak raportu.

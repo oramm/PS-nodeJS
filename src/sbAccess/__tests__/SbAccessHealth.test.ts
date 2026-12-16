@@ -46,14 +46,39 @@ describe('Alarmy PS na liście stanowisk', () => {
     const published = new Date(SB_CORE_RELEASE.publishedAt);
     const due = new Date(published.getTime() + 24 * HOUR);
     const previous = new Date(published.getTime() - 1);
-    const current = parseHealthReport({ sbVersion: '0.32.10', installerVersion: '0.32.5', tools: [] });
-    const old = { ...current, sbVersion: '0.32.9', installerVersion: '0.32.10' };
+    const current = parseHealthReport({ sbVersion: SB_CORE_RELEASE.version, installerVersion: '0.32.5', tools: [] });
+    const old = { ...current, sbVersion: '0.32.10', installerVersion: SB_CORE_RELEASE.version };
+
+    it('16 grudnia o 17:53:35 nadal wymaga 0.32.10 także po publikacji 0.32.11', () => {
+        const firstDue = new Date('2026-12-16T17:53:35+01:00');
+        const older = { ...old, sbVersion: '0.32.9' };
+        const before = new Date(firstDue.getTime() - 1);
+        expect(healthAlerts(older, before, before)).toEqual([]);
+        expect(healthAlerts(null, null, before)).toEqual([]);
+        expect(healthAlerts(older, firstDue, firstDue)[0].error).toContain('0.32.10');
+        expect(healthAlerts(null, null, firstDue)[0].error).toContain('0.32.10');
+        expect(healthAlerts(old, new Date('2026-12-15T17:53:35+01:00'), firstDue)).toEqual([]);
+        expect(healthAlerts(current, firstDue, firstDue)).toEqual([]);
+        expect(healthAlerts({ ...current, sbVersion: '0.32.12' }, firstDue, firstDue)).toEqual([]);
+    });
+
+    it('po upływie następnych 24 h zastępuje alarm dla 0.32.10 jednym alarmem dla 0.32.11', () => {
+        const before = new Date(due.getTime() - 1);
+        expect(healthAlerts(null, null, before)[0].error).toContain('0.32.10');
+        expect(healthAlerts(old, before, before)).toEqual([]);
+        for (const report of [null, old, { ...old, sbVersion: '0.32.9' }]) {
+            const alarms = healthAlerts(report, report ? due : null, due);
+            expect(alarms).toHaveLength(1);
+            expect(alarms[0].error).toContain('0.32.11');
+        }
+        expect(healthAlerts({ ...current, sbVersion: '0.32.12' }, due, due)).toEqual([]);
+    });
 
     it('po dokładnie 24 h ocenia rdzeń, nie instalator, i przyjmuje nowszy rdzeń', () => {
         expect(healthAlerts(old, published, new Date(due.getTime() - 1))).toEqual([]);
         expect(healthAlerts(old, published, due)).toMatchObject([{ name: 'aktualizacja-sb', ok: false }]);
         expect(healthAlerts(current, published, due)).toEqual([]);
-        for (const sbVersion of ['0.32.11', '0.33.0', '1.0.0']) {
+        for (const sbVersion of ['0.32.12', '0.33.0', '1.0.0']) {
             expect(healthAlerts({ ...current, sbVersion }, published, due)).toEqual([]);
         }
     });
@@ -61,7 +86,7 @@ describe('Alarmy PS na liście stanowisk', () => {
     it('brak danych, raport sprzed wydania i błędna wersja nie potwierdzają aktualizacji', () => {
         expect(healthAlerts(null, null, due)[0].error).toContain('Brak raportu');
         expect(healthAlerts(current, previous, due)[0].error).toContain('sprzed wydania');
-        for (const sbVersion of [null, '0.32.10-beta', '0.32.X', '0.32.1']) {
+        for (const sbVersion of [null, SB_CORE_RELEASE.version + '-beta', '0.32.X', '0.32.1']) {
             expect(healthAlerts({ ...current, sbVersion }, due, due)).toHaveLength(1);
         }
     });
@@ -69,12 +94,39 @@ describe('Alarmy PS na liście stanowisk', () => {
     it.each([
         ['synchronizacja', 'kanon nie pobierany; synchronizacja projektow zatrzymana: Synchronizacja wstrzymana od 2026-12-09'],
         ['synchronizacja-projektow', 'synchronizacja projektow wstrzymana, sprawdz ikone SB'],
-        ['synchronizacja-projektow', 'synchronizacja projektów wstrzymana od 2026-12-09 - konflikt plikow'],
+        ['synchronizacja-projektow', 'synchronizacja projektów wstrzymana od 2026-12-09 - blad wysylki'],
     ])('pauza %s widoczna natychmiast, również po potwierdzeniu wersji', (name, error) => {
         const tools = [{ name, error, ok: false }];
         expect(healthAlerts({ ...old, tools }, previous, published)).toMatchObject([{ name: 'pauza-projektow' }]);
         expect(healthAlerts({ ...current, tools }, due, due)).toMatchObject([{ name: 'pauza-projektow' }]);
         expect(healthAlerts({ ...old, tools }, due, due).map(t => t.name)).toEqual(['pauza-projektow', 'aktualizacja-sb']);
+    });
+
+    it.each([
+        'synchronizacja projektow wstrzymana od 2026-12-09 12:34:56 - konflikt plikow. Po naprawie kliknij Synchronizuj teraz',
+        'synchronizacja projektów wstrzymana - konflikt plików. test.md',
+    ])('zgłasza zablokowany konflikt bez nazw plików w alarmie (%s)', error => {
+        const tools = [{ name: 'synchronizacja-projektow', ok: false, error }];
+        const alerts = healthAlerts({ ...current, tools }, published, published);
+        expect(alerts.map(t => t.name)).toEqual(['konflikt-projektow', 'pauza-projektow']);
+        expect(alerts[0].error).toContain('rozstrzygnięcia właścicielowi');
+        expect(JSON.stringify(alerts)).not.toContain('test.md');
+        expect(healthAlerts({ ...old, tools }, due, due).map(t => t.name))
+            .toEqual(['konflikt-projektow', 'pauza-projektow', 'aktualizacja-sb']);
+    });
+
+    it.each([
+        'konflikt projektow, sprawdz ikone SB',
+        'konflikt plikow rozwiazany',
+        'poprzednio: synchronizacja projektow wstrzymana - konflikt plikow',
+    ])('pomija konflikt bez potwierdzonej pauzy i historyczne zdarzenia (%s)', error => {
+        const blocked = 'synchronizacja projektow wstrzymana - konflikt plikow';
+        const tools = [
+            { name: 'synchronizacja-projektow', ok: false, error },
+            { name: 'synchronizacja-kanonu', ok: false, error: blocked },
+        ];
+        expect(healthAlerts({ ...current, tools, events: [blocked] }, due, due)).toEqual([]);
+        expect(healthAlerts({ ...current, tools: [{ name: 'synchronizacja-projektow', ok: true, error: blocked }] }, due, due)).toEqual([]);
     });
 
     it('samo odroczenie, zatrzymanie i dawny wpis w zdarzeniach nie oznaczają pauzy', () => {
@@ -319,7 +371,7 @@ describe('Raport zdrowia - kontroler i repozytorium', () => {
 
     it('alarm bez raportu nie tworzy raportu, a alarm wersji zmienia stan listy bez zmiany oryginału', async () => {
         const now = new Date(SB_CORE_RELEASE.publishedAt + 24 * HOUR);
-        const healthReport = { sbVersion: '0.32.9', installerVersion: '0.32.10', tools: [], events: [] };
+        const healthReport = { sbVersion: '0.32.10', installerVersion: SB_CORE_RELEASE.version, tools: [], events: [] };
         jest.spyOn(ToolsDb, 'getQueryCallbackAsync').mockResolvedValue([
             { ...record(), healthReport, healthReportedAt: now },
             { ...record(), healthReport: null, healthReportedAt: null },
