@@ -40,10 +40,17 @@ test('gateway otwiera folder read-only i kazde zapytanie adresuje po UID', async
  */
 test('pkt 11 / r5 B1: Windows-1250 w quoted-printable dekodowany raz; base64; uciecie z rozmiaru czesci', () => {
     const qp = Buffer.from('=A3=F3d=9F=\r\n', 'latin1'); // "Łódź" w windows-1250, miękkie złamanie linii
-    expect(decodeTextPart(qp, { part: '1', size: qp.length, encoding: 'quoted-printable', charset: 'windows-1250' }, 1024)).toEqual({ text: 'Łódź', truncated: false });
+    expect(decodeTextPart(qp, { part: '1', size: qp.length, encoding: 'quoted-printable', charset: 'windows-1250' }, 1024)).toEqual({
+        bytes: Buffer.from([0xa3, 0xf3, 0x64, 0x9f]), text: 'Łódź', truncated: false,
+    });
     const b64 = Buffer.from(Buffer.from('Zażółć', 'utf8').toString('base64'));
     expect(decodeTextPart(b64, { part: '1', size: b64.length, encoding: 'base64', charset: 'utf-8' }, 1024).text).toBe('Zażółć');
-    expect(decodeTextPart(Buffer.from('abcd'), { part: '1', size: 6 }, 4)).toEqual({ text: 'abcd', truncated: true });
+    expect(decodeTextPart(Buffer.from('abcd'), { part: '1', size: 6 }, 4)).toEqual({ bytes: Buffer.from('abcd'), text: 'abcd', truncated: true });
+});
+
+test('r7 P1: limit pobrania może uciąć base64 w środku czwórki', () => {
+    const part = { part: '1', size: 8, encoding: 'base64' };
+    expect(decodeTextPart(Buffer.from('QUJDR'), part, 5)).toEqual({ bytes: Buffer.from('ABC'), text: 'ABC', truncated: true });
 });
 
 test('r5 B1: przerwany strumien 65 536 z 70 000 B to pobranie niepelne (blad -> PARTIAL bez odcisku)', () => {
@@ -52,9 +59,9 @@ test('r5 B1: przerwany strumien 65 536 z 70 000 B to pobranie niepelne (blad -> 
 });
 
 test('r5 B1: format=flowed nie jest przetwarzany - "AA \\r\\nBB" i "AA BB" daja rozne teksty i odciski', () => {
-    const flowed = decodeTextPart(Buffer.from('AA \r\nBB'), { part: '1', size: 7, charset: 'utf-8' }, 1024).text;
-    const plain = decodeTextPart(Buffer.from('AA BB'), { part: '1', size: 5, charset: 'utf-8' }, 1024).text;
-    expect(flowed).toBe('AA \r\nBB');
-    const hash = (text: string) => contentHash({ messageId: '<a@x>', from: 'a', date: new Date(0), subject: 's', parts: [{ type: 'text/plain', text }], attachments: [] });
-    expect(hash(flowed)).not.toBe(hash(plain));
+    const flowed = decodeTextPart(Buffer.from('AA \r\nBB'), { part: '1', size: 7, charset: 'utf-8' }, 1024);
+    const plain = decodeTextPart(Buffer.from('AA BB'), { part: '1', size: 5, charset: 'utf-8' }, 1024);
+    expect(flowed.text).toBe('AA \r\nBB');
+    const hash = (bytes: Buffer) => contentHash({ messageId: '<a@x>', from: 'a', date: new Date(0), subject: 's', parts: [{ type: 'text/plain', charset: 'utf-8', bytes }], attachments: [] });
+    expect(hash(flowed.bytes)).not.toBe(hash(plain.bytes));
 });

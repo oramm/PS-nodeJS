@@ -15,6 +15,7 @@ import {
     normalizeMessageId,
     parseReferences,
     syntheticMessageId,
+    TextPart,
 } from './mailHeaders';
 import { safeCursor, validDate } from './mailSyncRules';
 
@@ -312,12 +313,12 @@ export default class MailSyncController {
         if (!meta.bodyStructure) throw new Error('Serwer nie oddał struktury wiadomości.');
         const message = this.envelopeOnly(ctx, meta);
         const summary = attachmentsFromBodyStructure(meta.bodyStructure as any);
-        const parts: Array<{ part: string; type: string; text: string }> = [];
+        const parts: Array<TextPart & ReturnType<typeof decodeTextPart>> = [];
         let truncated = false;
         try {
             for (const p of summary.textParts) {
                 const got = decodeTextPart(await ctx.gateway.downloadRaw(meta.uid, p.part, MAX_PART_BYTES), p, MAX_PART_BYTES);
-                parts.push({ ...p, text: got.text });
+                parts.push({ ...p, ...got });
                 truncated ||= got.truncated;
             }
         } catch (error) {
@@ -327,7 +328,7 @@ export default class MailSyncController {
         }
         const plain = parts.find((p) => p.part === summary.textPart?.part)?.text ?? '';
         const html = parts.find((p) => p.part === summary.htmlPart?.part)?.text ?? null;
-        // Odcisk ze wszystkich części tekstowych (z typem, bez normalizacji): pusta część text/plain nie ukrywa różnic w HTML.
+        // Pusta część text/plain nie ukrywa różnic w bajtach HTML.
         // Treść ucięta nie daje odcisku: taka wiadomość z żadną inną się nie łączy (decideStore).
         const hash = truncated
             ? null
@@ -336,7 +337,7 @@ export default class MailSyncController {
                   from: message.from,
                   date: message.date,
                   subject: message.subject,
-                  parts: parts.map(({ type, text }) => ({ type, text })),
+                  parts,
                   attachments: summary.attachments,
               });
         const body = summary.textPart ? plain : html ? htmlToSearchText(html) : '';

@@ -1,4 +1,3 @@
-import { isUtf8 } from 'buffer';
 import { createHash } from 'crypto';
 import iconv from 'iconv-lite';
 
@@ -9,8 +8,8 @@ import iconv from 'iconv-lite';
 
 const MAX_MESSAGE_ID = 255;
 
-const sha = (algorithm: 'sha1' | 'sha256', text: string) =>
-    createHash(algorithm).update(text).digest('hex');
+const sha = (algorithm: 'sha1' | 'sha256', data: string | Buffer) =>
+    createHash(algorithm).update(data).digest('hex');
 
 /**
  * Jedna postać Message-ID dla synchronizacji i dla POST /incomingMail (skill): bez spacji,
@@ -59,19 +58,19 @@ export function collisionMessageId(messageId: string, mailboxId: number, folder:
 /**
  * Odcisk treści: odróżnia dwie różne wiadomości z tym samym Message-ID. Bez rozmiaru całej wiadomości
  * (kopia w Odebranych i w Wysłanych różni się dopisanymi nagłówkami `Received`), za to ze wszystkich części
- * tekstowych (text/plain i text/html, każda z typem) po zdekodowaniu transferu i znaków - dokładnie tak, jak
- * przyszły: bez zmiany końców linii i bez obcinania białych znaków - oraz z listy załączników (nazwa i rozmiar).
+ * tekstowych i listy załączników (nazwa i rozmiar). Dla każdej części liczą się typ, etykieta zestawu znaków
+ * i bajty po dekodowaniu transferu. Dekoder znaków może zgubić bajty lub zastąpić je tym samym znakiem.
  */
 export function contentHash(input: {
     messageId: string;
     from?: string;
     date: Date;
     subject?: string;
-    parts: Array<{ type: string; text: string }>;
+    parts: Array<{ type: string; charset?: string; bytes: Buffer }>;
     attachments: Array<{ filename: string; size: number }>;
 }): string {
     const files = input.attachments.map((a) => `${a.filename}:${a.size}`).join('/');
-    const parts = input.parts.map((p) => [p.type, p.text]);
+    const parts = input.parts.map((p) => [p.type, (p.charset ?? '').trim().toLowerCase(), sha('sha256', p.bytes)]);
     return sha('sha256', JSON.stringify([input.messageId, input.from ?? '', input.date.toISOString(), input.subject ?? '', parts, files]));
 }
 
@@ -161,24 +160,25 @@ export function attachmentsFromBodyStructure(root: Node | undefined): BodyStruct
  * każdy znak). Pobranie jest pełne tylko, gdy liczba bajtów zgadza się z rozmiarem ze struktury (do limitu `maxBytes`):
  * inaczej błąd, a wiadomość zostaje samą kopertą (PARTIAL) bez odcisku.
  */
-export function decodeTextPart(raw: Buffer, p: Pick<TextPart, 'part' | 'size' | 'encoding' | 'charset'>, maxBytes: number): { text: string; truncated: boolean } {
+export function decodeTextPart(raw: Buffer, p: Pick<TextPart, 'part' | 'size' | 'encoding' | 'charset'>, maxBytes: number): { bytes: Buffer; text: string; truncated: boolean } {
     const truncated = p.size > maxBytes;
     const expected = Math.min(p.size, maxBytes);
     if (raw.length !== expected) throw new Error(`Niepełne pobranie części ${p.part}: ${raw.length} z ${expected} B.`);
     let bytes = raw;
-    if (p.encoding === 'base64') bytes = Buffer.from(raw.toString('latin1').replace(/[^A-Za-z0-9+/]/g, ''), 'base64');
-    else if (p.encoding === 'quoted-printable')
+    if (p.encoding === 'base64') {
+        // Buffer.from pomija obce znaki i niepełną końcówkę. Pełny transfer musi dać się odtworzyć
+        // z bajtów (z dopełnieniem lub bez). Limit pobrania może przeciąć dowolną czwórkę.
+        const encoded = raw.toString('latin1').replace(/[ \t\r\n\f\v]/g, '');
+        bytes = Buffer.from(encoded, 'base64');
+        const canonical = bytes.toString('base64');
+        const valid = truncated ? /^[A-Za-z0-9+/]*={0,2}$/.test(encoded) : encoded === canonical || encoded === canonical.replace(/=+$/, '');
+        if (!valid) throw new Error(`Nieprawidłowy base64 części ${p.part}.`);
+    } else if (p.encoding === 'quoted-printable')
         bytes = Buffer.from(raw.toString('latin1').replace(/=\r?\n/g, '').replace(/=([0-9A-Fa-f]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16))), 'latin1');
-    // Jak w imapflow i mailparser, iconv-lite rozpoznaje aliasy (windows1250, IBM852, cp852).
-    // Nieznany zestaw zgłasza błąd, więc synchronizacja zapisze PARTIAL bez odcisku.
-    const charset = (p.charset ?? 'utf-8').trim();
-    const text = iconv.decode(bytes, charset);
-    if (!truncated && text.includes('\uFFFD')) {
-        // W poprawnym UTF-8 znak zastępczy mógł już być w treści. Ucięte części i tak nie mają odcisku.
-        const literal = /^utf[-_]?8$/i.test(charset) && isUtf8(bytes);
-        if (!literal) throw new Error(`Nieprawidłowe bajty części ${p.part} w kodowaniu ${charset}.`);
-    }
-    return { text, truncated };
+    // Przy nieznanej etykiecie latin1 odwzorowuje każdy bajt na jeden znak wyłącznie do wyświetlenia.
+    const charset = p.charset?.trim() || 'utf-8';
+    const text = iconv.encodingExists(charset) ? iconv.decode(bytes, charset) : bytes.toString('latin1');
+    return { bytes, text, truncated };
 }
 
 const MAX_ATTACHMENTS_JSON = 200_000;

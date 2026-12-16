@@ -57,16 +57,19 @@ describe('klucze tozsamosci', () => {
     });
     test('pkt 1: odcisk tresci - te same naglowki, rozmiary 800 i 1000 bajtow z inna trescia albo zalacznikiem daja rozne odciski', () => {
         const date = new Date(input.date);
-        const mail = { messageId: '<a@x>', from: 'a@x', date, subject: 'Temat', parts: [{ type: 'text/plain', text: 'Tresc A' }], attachments: [{ filename: 'a.pdf', size: 600 }] };
+        const mail = { messageId: '<a@x>', from: 'a@x', date, subject: 'Temat', parts: [{ type: 'text/plain', bytes: Buffer.from('Tresc A') }], attachments: [{ filename: 'a.pdf', size: 600 }] };
         const a = contentHash(mail);
         expect(contentHash({ ...mail })).toBe(a);
-        expect(contentHash({ ...mail, parts: [{ type: 'text/plain', text: 'Tresc B' }] })).not.toBe(a);
+        expect(contentHash({ ...mail, parts: [{ type: 'text/plain', bytes: Buffer.from('Tresc B') }] })).not.toBe(a);
         expect(contentHash({ ...mail, attachments: [{ filename: 'a.pdf', size: 800 }] })).not.toBe(a);
         expect(contentHash({ ...mail, messageId: '<b@x>' })).not.toBe(a);
     });
     test('r4 blad 1: odcisk z text/plain I text/html z typem, bez normalizacji tresci', () => {
         const date = new Date(input.date);
-        const mail = (parts: Array<{ type: string; text: string }>) => contentHash({ messageId: '<a@x>', from: 'a@x', date, subject: 'T', parts, attachments: [] });
+        const mail = (parts: Array<{ type: string; text: string }>) => contentHash({
+            messageId: '<a@x>', from: 'a@x', date, subject: 'T', attachments: [],
+            parts: parts.map(({ type, text }) => ({ type, bytes: Buffer.from(text) })),
+        });
         // pusta czesc text/plain nie ukrywa roznicy w HTML
         expect(mail([{ type: 'text/plain', text: '' }, { type: 'text/html', text: '<a href="https://a">x</a>' }])).not.toBe(
             mail([{ type: 'text/plain', text: '' }, { type: 'text/html', text: '<a href="https://b">x</a>' }]),
@@ -76,6 +79,14 @@ describe('klucze tozsamosci', () => {
         expect(mail([{ type: 'text/plain', text: 'A ' }])).not.toBe(mail([{ type: 'text/plain', text: 'A' }]));
         // typ czesci jest czescia odcisku
         expect(mail([{ type: 'text/plain', text: 'A' }])).not.toBe(mail([{ type: 'text/html', text: 'A' }]));
+    });
+    test('r7 P1: przy tych samych bajtach liczy się etykieta charset po trim i zamianie na małe litery', () => {
+        const hash = (charset: string) => contentHash({
+            messageId: '<a@x>', date: new Date(input.date), attachments: [],
+            parts: [{ type: 'text/plain', charset, bytes: Buffer.from('ABC') }],
+        });
+        expect(hash(' IBM852 ')).toBe(hash('ibm852'));
+        expect(hash('IBM852')).not.toBe(hash('cp852'));
     });
     test('klucz kolizji zalezy od polozenia, takze od folderu (runda 3 pkt 6)', () => {
         expect(collisionMessageId('<a>', 1, 'INBOX', '5', 7)).not.toBe(collisionMessageId('<a>', 1, 'INBOX', '5', 8));

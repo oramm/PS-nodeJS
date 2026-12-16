@@ -613,12 +613,12 @@ test.each([
     ['windows-1250', '=A3=F3d=9F'],
     ['iso-8859-2', '=A3=F3d=BC'],
     ['utf-8', '=C5=81=C3=B3d=C5=BA'],
-])('r6 P1: %s - Łódź ma ten sam odcisk co kopia w UTF-8', async (charset, body) => {
+])('r6 P1: %s - Łódź wyświetla się poprawnie, z kopią w UTF-8 łączą się tylko zgodne bajty i charset', async (charset, body) => {
     gateway.folders.INBOX.messages = [{ uid: 1, messageId: '<a@x>', charset, encoding: 'quoted-printable', body }];
     gateway.folders.Sent.messages = [{ uid: 2, messageId: '<a@x>', charset: 'utf-8', body: 'Łódź' }];
     await run();
     expect(store.mails.get('<a@x>')!.msg).toMatchObject({ status: 'COMPLETE', body: 'Łódź', contentHash: expect.any(String) });
-    expect(store.locations.map((l) => l.mailId)).toEqual([1, 1]);
+    expect(store.locations.map((l) => l.mailId)).toEqual(charset === 'utf-8' ? [1, 1] : [1, 2]);
 });
 
 test('r6 P1: znak U+FFFD zapisany w poprawnym UTF-8 nie oznacza błędu dekodowania', async () => {
@@ -628,13 +628,44 @@ test('r6 P1: znak U+FFFD zapisany w poprawnym UTF-8 nie oznacza błędu dekodowa
 });
 
 test.each([
-    ['x-unknown', 'ASCII'],
-    ['utf-8', 's=A5d'],
-    ['windows-1250', 's=81d'],
-])('r6 P1: nieznany zestaw lub błędne bajty (%s) - osobne wiersze PARTIAL bez odcisku', async (charset, body) => {
+    ['x-unknown', 'ASCII', 'ASCII'],
+    ['x-unknown', 's=A5d', 's\u00a5d'],
+    ['utf-8', 's=A5d', 's\uFFFDd'],
+    ['windows-1250', 's=81d', 's\uFFFDd'],
+])('r6 P1: nieznany zestaw lub błędne bajty (%s, %s) - pełne kopie mają odcisk', async (charset, body, text) => {
     const message = { messageId: '<a@x>', charset, encoding: 'quoted-printable', body };
     gateway.folders.INBOX.messages = [{ ...message, uid: 1 }, { ...message, uid: 2 }];
     await run();
+    expect(store.mails.get('<a@x>')!.msg).toMatchObject({ status: 'COMPLETE', body: text, contentHash: expect.any(String) });
+    expect(store.locations.map((l) => l.mailId)).toEqual([1, 1]);
+});
+
+// ---- runda 7
+
+test.each(['UTF-16LE', 'UTF-16BE'])('r7 P1: %s - dodatkowy bajt niepełnego znaku zmienia odcisk i rozdziela wiadomości', async (charset) => {
+    const meta = { messageId: '<a@x>', size: 800, charset, encoding: 'base64' };
+    gateway.folders.INBOX.messages = [{ ...meta, uid: 1, body: 'QQA=' }];
+    gateway.folders.Sent.messages = [{ ...meta, uid: 2, body: 'QQBC' }];
+    const save = jest.spyOn(store, 'storeMessage');
+    await run();
+    const messages = save.mock.calls.map(([, message]) => message);
+    expect(messages.map((m) => m.contentHash)).toEqual([expect.any(String), expect.any(String)]);
+    expect(messages[0].contentHash).not.toBe(messages[1].contentHash);
+    expect(store.locations[0].mailId).not.toBe(store.locations[1].mailId);
+});
+
+test.each(['Q!QA=', 'QQ=A', 'QQA===', 'QQA_', 'QQA-', 'QQBCA', 'QR=='])('r7 P1: nieprawidłowy base64 %s daje PARTIAL bez odcisku', async (body) => {
+    gateway.folders.INBOX.messages = [{ uid: 1, messageId: '<a@x>', encoding: 'base64', body }];
+    await run();
     expect(store.mails.get('<a@x>')!.msg).toMatchObject({ status: 'PARTIAL', contentHash: null });
-    expect(store.mails.size).toBe(2);
+});
+
+test('r7 P1: kopie w INBOX i Sent mają ten sam odcisk mimo różnych transferów i zapisu charset', async () => {
+    gateway.folders.INBOX.messages = [{ uid: 1, messageId: '<a@x>', charset: ' UTF-8 ', encoding: 'base64', body: 'Q Q\r\n=\t=' }];
+    gateway.folders.Sent.messages = [{ uid: 2, messageId: '<a@x>', charset: 'utf-8', encoding: '7bit', body: 'A' }];
+    const save = jest.spyOn(store, 'storeMessage');
+    await run();
+    const hashes = save.mock.calls.map(([, message]) => message.contentHash);
+    expect(hashes).toEqual([expect.any(String), hashes[0]]);
+    expect(store.locations.map((l) => l.mailId)).toEqual([1, 1]);
 });
