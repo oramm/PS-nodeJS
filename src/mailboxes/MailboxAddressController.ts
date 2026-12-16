@@ -1,17 +1,17 @@
-import { randomBytes } from 'crypto';
 import ToolsDb from '../tools/ToolsDb';
 import SbAccessController from '../sbAccess/SbAccessController';
 import { UserData } from '../types/sessionTypes';
 import MailboxRepository, { ADDRESS_CHANGE_STEPS, AddressChange, AddressChangeStep } from './MailboxRepository';
 import DirectAdminGateway, { DirectAdminRejectionError, DirectAdminUnknownResultError } from './directAdminGateway';
 import { mailboxPassword } from './MailboxPasswordService';
-import MailboxController, { MailboxError, validateMailboxAddress } from './MailboxController';
+import MailboxController, { MailboxError, validateMailboxAddress, withAddressLock } from './MailboxController';
 import { mailOps, MailOps, MailLogin } from './mailTransfer';
+import { mergeUidValidity, parseUidValidity } from './mailCompare';
 
 export interface AddressChangeDeps {
     repo: Pick<MailboxRepository, 'get' | 'openChange' | 'change' | 'history' | 'addressExists' | 'insertChange' | 'updateChange' | 'setAddress'
-        | 'acquireRunLock' | 'releaseRunLock' | 'isRunning' | 'holdsRunLock' | 'lockAddress' | 'unlockAddress' | 'openCleanup'>;
-    gateway: Pick<typeof DirectAdminGateway, 'accountExists' | 'forwarderExists' | 'forwarderTargets' | 'create' | 'accountQuota' | 'deleteAccount' | 'redirectTo' | 'changePassword'>;
+        | 'acquireRunLock' | 'releaseRunLock' | 'isRunning' | 'acquireAddressLock' | 'releaseAddressLock'>;
+    gateway: Pick<typeof DirectAdminGateway, 'accountExists' | 'forwarderExists' | 'forwarderTargets' | 'create' | 'accountQuota' | 'redirectTo'>;
     mail: MailOps;
     password: (code: string, version: number) => string;
     transaction: typeof ToolsDb.transaction;
@@ -51,9 +51,10 @@ const STEP_LABEL: Record<AddressChangeStep, string> = {
 /**
  * Zmiana adresu skrzynki (Controller: steruje przebiegiem i transakcjami). Serwer poczty nie ma zmiany nazwy konta, więc:
  * 1 nowe konto z hasłem zarządzanym, 2 przekierowanie stary -> nowy przy wciąż istniejącym starym koncie (nowa poczta idzie do obu),
- * 3 kopia starej poczty po UID, 4 kontrola każdej wiadomości (Message-ID + SHA-256 treści, z krotnością), 5 usunięcie starego
- * konta, 6 zapis w PS. Każdy zakończony krok jest zapisany w historii; wznowienie zaczyna od pierwszego niezakończonego.
- * Wykonawca trzyma blokadę GET_LOCK na czas całego przebiegu, więc działa najwyżej jeden.
+ * 3 kopia starej poczty po UID, 4 kontrola każdej wiadomości (Message-ID + SHA-256 treści, z krotnością), 5 zapis w PS (SWITCHED).
+ * Stare konto ZOSTAJE na serwerze: usuwanie kont jest w tej wersji wyłączone (requestCleanup odmawia). Zachowane stare konta dostają
+ * nowe hasło przy każdej zmianie hasła skrzynki (MailboxPasswordService.rotate). Każdy zakończony krok jest zapisany w historii;
+ * wznowienie zaczyna od pierwszego niezakończonego. Wykonawca trzyma blokadę GET_LOCK na czas całego przebiegu, więc działa najwyżej jeden.
  */
 export default class MailboxAddressController {
     constructor(private readonly deps: AddressChangeDeps = defaultDeps()) {}
@@ -80,7 +81,8 @@ export default class MailboxAddressController {
             throw error;
         }
         const taken = new MailboxError('Ten adres jest już zajęty w PS (aktualny, dawny albo oczekujący adres skrzynki). Wybierz inny.', 400);
-        const change = await this.deps.transaction<AddressChange>(async (conn) => {
+        // Blokada adresu trzymana do COMMIT: równoległa rejestracja albo zmiana adresu po jej uzyskaniu widzi już zapis tej transakcji.
+        const change = await withAddressLock(repo, address, () => this.deps.transaction<AddressChange>(async (conn) => {
             const mailbox = await repo.get(mailboxId, conn, true);
             if (!mailbox) throw new MailboxError('Nie znaleziono skrzynki.', 404);
             if (mailbox.projectId == null && mailbox.contractId == null)
@@ -95,19 +97,15 @@ export default class MailboxAddressController {
                 return current;
             }
             if (address === mailbox.address) throw new MailboxError('To już jest adres tej skrzynki.', 400);
-            // Ta sama blokada adresu co przy zakładaniu skrzynki (MailboxController.create): sprawdzenie i zapis nie rozjadą się.
-            if (!await repo.lockAddress(address, conn)) throw new MailboxError('Ten adres jest właśnie rezerwowany. Spróbuj za chwilę.', 409);
+            if (await repo.addressExists(address, null, conn)) throw taken;
             try {
-                if (await repo.addressExists(address, null, conn)) throw taken;
-                try {
-                    const id = await repo.insertChange(mailboxId, mailbox.address, address, personId, mailbox.passwordVersion, conn);
-                    return (await repo.change(id, conn))!;
-                } catch (error) {
-                    if ((error as any)?.code === 'ER_DUP_ENTRY') throw taken;
-                    throw error;
-                }
-            } finally { await repo.unlockAddress(address, conn); }
-        });
+                const id = await repo.insertChange(mailboxId, mailbox.address, address, personId, mailbox.passwordVersion, conn);
+                return (await repo.change(id, conn))!;
+            } catch (error) {
+                if ((error as any)?.code === 'ER_DUP_ENTRY') throw taken;
+                throw error;
+            }
+        }));
         if (open && await repo.isRunning(mailboxId)) throw new MailboxError('Zmiana adresu tej skrzynki trwa. Poczekaj na jej koniec.', 409);
         return { ...change, running: true };
     }
@@ -119,39 +117,32 @@ export default class MailboxAddressController {
 
     /** Wykonuje albo wznawia zmianę; gdy inny wykonawca ją prowadzi (blokada zajęta), nie robi nic. Nie rzuca. */
     async run(changeId: number): Promise<AddressChange | undefined> {
-        return this.withRunLock(changeId, (lock) => this.execute(changeId, lock));
+        return this.withRunLock(changeId, () => this.execute(changeId));
     }
 
-    /** Osobna czynność "Usuń stare konto" (po przełączeniu). Prawo: tylko zarządzający skrzynkami. */
-    async requestCleanup(mailboxId: number, changeId: number, user?: UserData): Promise<AddressChange & { running: boolean }> {
-        const { repo } = this.deps;
-        if (!await this.deps.canManage(user)) throw new MailboxError('Stare konto usuwa administrator skrzynek (Dostępy SB).', 403);
-        const change = await repo.change(changeId);
-        if (!change || change.mailboxId !== mailboxId) throw new MailboxError('Nie znaleziono zmiany adresu tej skrzynki.', 404);
-        if (change.statusCode !== 'DONE' || !['SWITCHED', 'OLD_LOCKED'].includes(change.step) || change.cleanupStatus === 'DONE')
-            throw new MailboxError('Tej zmiany adresu nie da się teraz oczyścić: stare konto jest już usunięte albo zmiana nie jest zakończona.', 409);
-        if (await repo.isRunning(mailboxId)) throw new MailboxError('Dla tej skrzynki trwa już operacja na poczcie. Poczekaj na jej koniec.', 409);
-        await repo.updateChange(changeId, { cleanupStatus: 'IN_PROGRESS', cleanupDetail: null, cleanupRequestedByPersonId: user?.enviId ?? null });
-        return { ...(await repo.change(changeId))!, running: true };
+    /**
+     * "Usuń stare konto" jest w tej wersji WYŁĄCZONE: hosting nie pozwala zablokować zapisów na starym koncie, więc nie da się
+     * wykluczyć utraty poczty. Odmowa przed jakimkolwiek odczytem, zapisem i wywołaniem serwera poczty.
+     */
+    async requestCleanup(_mailboxId: number, _changeId: number, _user?: UserData): Promise<never> {
+        throw new MailboxError('Usuwanie starego konta jest w tej wersji PS wyłączone: stare konto zostaje na serwerze poczty razem z pocztą. '
+            + 'Usunięcie kont zleć administratorowi poczty po sprawdzeniu, że nikt już z nich nie korzysta.', 409);
     }
 
-    async runCleanup(changeId: number): Promise<AddressChange | undefined> {
-        return this.withRunLock(changeId, (lock) => this.cleanup(changeId, lock));
-    }
-
-    private async withRunLock(changeId: number, work: (lock: any) => Promise<AddressChange | undefined>): Promise<AddressChange | undefined> {
+    private async withRunLock(changeId: number, work: () => Promise<AddressChange | undefined>): Promise<AddressChange | undefined> {
         const { repo } = this.deps;
         const found = await repo.change(changeId);
-        if (!found || (found.statusCode === 'DONE' && found.cleanupStatus !== 'IN_PROGRESS')) return found;
+        if (!found || found.statusCode === 'DONE') return found;
         const lock = await repo.acquireRunLock(found.mailboxId);
         if (!lock) return found;
-        try { return await work(lock); }
+        try { return await work(); }
         finally { await repo.releaseRunLock(lock, found.mailboxId).catch(() => undefined); }
     }
 
     /**
      * Kopia brakujących wiadomości i kontrola, do 3 prób; wznowienie zawsze zaczyna od kopii, nigdy od samej kontroli.
-     * Zwraca opis niepowodzenia albo undefined.
+     * Niezgodność (brakuje wiadomości) powoduje kolejną próbę; niepełny odczyt albo brak połączenia w kontroli kończy od razu (UNCLEAR).
+     * Wykaz folderów z wcześniejszych kopii jest scalany z bieżącym, nie zastępowany.
      */
     private async syncOld(changeId: number, from: MailLogin, to: MailLogin): Promise<void> {
         const { repo, mail } = this.deps;
@@ -159,15 +150,17 @@ export default class MailboxAddressController {
         for (let attempt = 1; attempt <= 3; attempt++) {
             const copy = await mail.copyMissing(from, to, () => repo.updateChange(changeId, {}));
             if (!copy.ok) throw new Unclear(copy.detail ?? 'Kopiowanie poczty nie powiodło się.');
-            await repo.updateChange(changeId, { copyState: JSON.stringify(copy.uidValidity) });
-            const check = await mail.verifyCopied(from, to, copy.uidValidity);
+            const known = mergeUidValidity(parseUidValidity((await repo.change(changeId))?.copyState), copy.uidValidity);
+            await repo.updateChange(changeId, { copyState: JSON.stringify(known) });
+            const check = await mail.verifyCopied(from, to, known);
             if (check.ok) return;
             detail = check.detail ?? detail;
+            if (check.incomplete) throw new Unclear(detail);
         }
         throw new Unclear(`${detail} (po 3 próbach dokopiowania)`);
     }
 
-    private async execute(changeId: number, lock: any): Promise<AddressChange | undefined> {
+    private async execute(changeId: number): Promise<AddressChange | undefined> {
         const { repo, gateway, mail } = this.deps;
         const change = (await repo.change(changeId))!;
         if (change.statusCode === 'DONE') return change;
@@ -242,62 +235,6 @@ export default class MailboxAddressController {
             try { await this.deps.report(`Zmiana adresu skrzynki ${change.oldAddress} -> ${change.newAddress} do wyjaśnienia: ${text}`); } catch { /* zgłoszenie jest dodatkiem */ }
             await repo.updateChange(changeId, { statusCode: 'UNCLEAR', detail: text });
             return await repo.change(changeId);
-        }
-    }
-
-    /**
-     * Usunięcie starego konta: blokada logowania -> dokopiowanie brakujących wiadomości -> kontrola (do 3 prób) -> sprawdzenie, że
-     * blokada wykonawcy nadal jest nasza -> usunięcie -> kontrola przekierowania. Wznowienie zawsze zaczyna od blokady, kopii i kontroli.
-     * shortcut: sesja IMAP otwarta przed zmianą hasła może jeszcze zapisać wiadomość w ciągu sekund przed usunięciem (hosting nie daje
-     * zerwania cudzych sesji ani zawieszenia konta); takie zapisy wykryje tylko następna kontrola, więc ryzyko zostaje do czasu
-     * zawieszania kont po stronie hostingu.
-     */
-    private async cleanup(changeId: number, lock: any): Promise<AddressChange | undefined> {
-        const { repo, gateway, mail } = this.deps;
-        const change = (await repo.change(changeId))!;
-        let step = change.step;
-        const fail = async (error: unknown) => {
-            const text = `${safeMessage(error)} Ostatni potwierdzony krok: ${STEP_LABEL[step]}. ${await this.accountsState(change)}`.slice(0, 950);
-            if (!(error instanceof Unclear)) console.error('[MBX] Usuwanie starego konta przerwane:', safeMessage(error));
-            try { await this.deps.report(`Usuwanie starego konta ${change.oldAddress} do wyjaśnienia: ${text}`); } catch { /* dodatek */ }
-            await repo.updateChange(changeId, { cleanupStatus: 'UNCLEAR', cleanupDetail: text });
-            return await repo.change(changeId);
-        };
-        try {
-            await repo.updateChange(changeId, { cleanupStatus: 'IN_PROGRESS', cleanupDetail: null });
-            const mailbox = await repo.get(change.mailboxId);
-            if (!mailbox || mailbox.address !== change.newAddress || mailbox.passwordVersion == null)
-                throw new Unclear('Adres skrzynki w PS jest już inny niż nowy adres tej zmiany.');
-            const done = async (detail: string | null) => {
-                if (!(await gateway.forwarderTargets(change.oldAddress)).includes(change.newAddress)) {
-                    await gateway.redirectTo(change.oldAddress, change.newAddress);
-                    await this.deps.report(`Po usunięciu konta ${change.oldAddress} przekierowanie zniknęło i zostało odtworzone na ${change.newAddress}.`);
-                }
-                step = 'OLD_DELETED';
-                await repo.updateChange(changeId, { step: 'OLD_DELETED', cleanupStatus: 'DONE', cleanupDetail: detail });
-                return await repo.change(changeId);
-            };
-            if (!await gateway.accountExists(change.oldAddress)) return await done('Stare konto usunięte przed zapisem wyniku.');
-
-            // a) Blokada logowania: losowe hasło tylko w pamięci tego przebiegu (nigdzie niezapisane).
-            const blocked = { address: change.oldAddress, password: randomBytes(24).toString('hex') };
-            await gateway.changePassword(change.oldAddress, blocked.password);
-            await repo.updateChange(changeId, { step: 'OLD_LOCKED' });
-            step = 'OLD_LOCKED';
-            const newLogin = { address: change.newAddress, password: this.deps.password(mailbox.code, mailbox.passwordVersion) };
-            if (!await mail.canLogin(newLogin)) throw new Unclear('Nowe konto nie przyjmuje zarządzanego hasła PS.');
-            // b-d) Dokopiowanie brakujących wiadomości i kontrola (do 3 prób).
-            await this.syncOld(changeId, blocked, newLogin);
-            // e) Blokada wykonawcy musi nadal należeć do tego przebiegu.
-            if (!await repo.holdsRunLock(lock, change.mailboxId)) throw new Unclear('Utracono blokadę wykonawcy; nie usuwam konta.');
-            // f) Usunięcie.
-            try { await gateway.deleteAccount(change.oldAddress); }
-            catch (error) { if (!(error instanceof DirectAdminUnknownResultError)) throw error; }
-            if (await gateway.accountExists(change.oldAddress)) throw new Unclear('Serwer poczty nie potwierdził usunięcia starego konta.');
-            // g-h) Przekierowanie i zapis kroku.
-            return await done(null);
-        } catch (error) {
-            return await fail(error);
         }
     }
 

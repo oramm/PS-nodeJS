@@ -5,7 +5,8 @@ export type MailLogin = { address: string; password: string };
 /** Stan numeracji UID folderów w chwili kopiowania (nazwa folderu -> UIDVALIDITY). */
 export type UidValidityMap = Record<string, string>;
 export type CopyResult = { ok: boolean; copied: number; uidValidity: UidValidityMap; detail?: string };
-export type VerifyResult = { ok: boolean; detail?: string };
+/** incomplete = kontroli nie da się rozstrzygnąć (niepełny odczyt albo brak połączenia): to nie jest niezgodność i nie wolno jej ponawiać aż do sukcesu. */
+export type VerifyResult = { ok: boolean; detail?: string; incomplete?: boolean };
 
 /** Operacje na poczcie, których używa zmiana adresu (do podmiany w testach). */
 export interface MailOps {
@@ -35,12 +36,15 @@ async function withClients<T>(logins: MailLogin[], work: (clients: ImapFlow[]) =
     }
 }
 
-async function folderPaths(c: ImapFlow): Promise<string[]> {
-    return (await c.list()).filter(f => !f.flags.has('\\Noselect') && !f.flags.has('\\NonExistent')).map(f => f.path);
-}
-
 /** Niepełny odczyt (brak treści, UID albo mniej wiadomości niż zgłasza folder) zatrzymuje operację; wiadomości nie wolno pominąć. */
 export class IncompleteReadError extends Error {}
+
+/** Lista folderów; każda skrzynka ma INBOX, więc lista bez niego to niepełny odczyt, a nie pusta skrzynka. */
+export async function folderPaths(c: Pick<ImapFlow, 'list'>): Promise<string[]> {
+    const paths = (await c.list()).filter(f => !f.flags.has('\\Noselect') && !f.flags.has('\\NonExistent')).map(f => f.path);
+    if (!paths.some(path => path.toUpperCase() === 'INBOX')) throw new IncompleteReadError('Serwer nie zwrócił listy folderów (brak INBOX).');
+    return paths;
+}
 
 /** Minimalny kształt klienta IMAP potrzebny do odczytu folderu (podmieniany w testach). */
 export interface FolderReader {
@@ -57,10 +61,15 @@ export async function scanFolder(c: FolderReader, path: string): Promise<{ items
         const uidValidity = String(c.mailbox.uidValidity ?? '');
         if (!uidValidity) throw new IncompleteReadError('Brak numeracji UID folderu.');
         const expected = c.mailbox.exists;
+        if (typeof expected !== 'number' || !Number.isInteger(expected) || expected < 0)
+            throw new IncompleteReadError('Serwer nie podał liczby wiadomości folderu.');
         const items: MailItem[] = [];
+        const seen = new Set<number>();
         if (expected > 0)
             for await (const m of c.fetch('1:*', { uid: true, source: true }, { uid: true })) {
                 if (!m.uid || !m.source) throw new IncompleteReadError('Serwer nie zwrócił numeru albo treści wiadomości.');
+                if (seen.has(m.uid)) throw new IncompleteReadError('Serwer zwrócił ten sam numer wiadomości dwa razy.');
+                seen.add(m.uid);
                 items.push({ uid: m.uid, key: messageKey(m.source) });
             }
         // Poczta, która doszła w trakcie odczytu, może zwiększyć liczbę; mniej niż zgłosił folder = odczyt niepełny.
@@ -147,6 +156,8 @@ export const mailOps: MailOps = {
                     ? { ok: false, detail: `W nowym koncie brakuje wiadomości ze starego: ${missing.join(', ')}.` }
                     : { ok: true };
             });
-        } catch (error) { return { ok: false, detail: error instanceof IncompleteReadError ? `Niepełny odczyt poczty: ${error.message}` : connectionProblem }; }
+        } catch (error) {
+            return { ok: false, incomplete: true, detail: error instanceof IncompleteReadError ? `Niepełny odczyt poczty: ${error.message}` : connectionProblem };
+        }
     },
 };

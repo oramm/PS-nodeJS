@@ -1,5 +1,5 @@
 import { describe, expect, it, jest } from '@jest/globals';
-import { FolderReader, IncompleteReadError, scanFolder } from '../mailTransfer';
+import { FolderReader, IncompleteReadError, folderPaths, scanFolder } from '../mailTransfer';
 
 const reader = (exists: number, fetched: { uid?: number; source?: Buffer }[], uidValidity: any = 5): FolderReader => ({
     mailbox: { exists, uidValidity },
@@ -27,5 +27,19 @@ describe('odczyt folderu IMAP (atrapa serwera): niepełny odczyt zatrzymuje oper
         await expect(scanFolder(reader(0, [], ''), 'INBOX')).rejects.toBeInstanceOf(IncompleteReadError);
         expect((await scanFolder(reader(0, []), 'INBOX')).items).toEqual([]);
         expect((await scanFolder(reader(1, [{ uid: 1, source: msg(1) }, { uid: 2, source: msg(2) }]), 'INBOX')).items).toHaveLength(2);
+    });
+
+    it('R4 pkt 2: brak liczby wiadomości (exists) = niepełny odczyt, nie pusty folder', async () => {
+        for (const exists of [undefined, null, NaN, -1, 1.5, '2'] as any[])
+            await expect(scanFolder(reader(exists, [{ uid: 1, source: msg(1) }]), 'INBOX')).rejects.toBeInstanceOf(IncompleteReadError);
+    });
+    it('R4 pkt 2: ten sam UID dwa razy = niepełny odczyt (nie dwie wiadomości)', async () => {
+        await expect(scanFolder(reader(2, [{ uid: 1, source: msg(1) }, { uid: 1, source: msg(1) }]), 'INBOX')).rejects.toThrow('ten sam numer');
+    });
+    it('R4 pkt 2: pusta lista folderów albo lista bez INBOX = niepełny odczyt, nie pusta skrzynka', async () => {
+        const folder = (path: string, flags: string[] = []) => ({ path, flags: new Set(flags) });
+        await expect(folderPaths({ list: async () => [] } as any)).rejects.toBeInstanceOf(IncompleteReadError);
+        await expect(folderPaths({ list: async () => [folder('Sent'), folder('INBOX', ['\\Noselect'])] } as any)).rejects.toBeInstanceOf(IncompleteReadError);
+        await expect(folderPaths({ list: async () => [folder('INBOX'), folder('Sent'), folder('X', ['\\NonExistent'])] } as any)).resolves.toEqual(['INBOX', 'Sent']);
     });
 });

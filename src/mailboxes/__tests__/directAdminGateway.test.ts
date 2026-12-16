@@ -215,13 +215,15 @@ describe('DirectAdminGateway (wyłącznie atrapa sieci)', () => {
 
     it('przekierowanie starego adresu: tworzy, gdy go nie ma; zdejmuje kopię agenta i dopisuje nowy adres, gdy jest', async () => {
         fetchMock.mockResolvedValueOnce({ ok: true, text: async () => 'inny=x%40envi.com.pl' })
-            .mockResolvedValueOnce({ ok: true, text: async () => 'error=0' });
+            .mockResolvedValueOnce({ ok: true, text: async () => 'error=0' })
+            .mockResolvedValueOnce({ ok: true, text: async () => `projekt.ik.01=nowy%40envi.com.pl&inny=x%40envi.com.pl` });
         await DirectAdminGateway.redirectTo(address, 'nowy@envi.com.pl');
         expect(Object.fromEntries(new URLSearchParams(fetchMock.mock.calls[1][1].body))).toMatchObject(
             { action: 'create', user: 'projekt.ik.01', email: 'nowy@envi.com.pl' });
         fetchMock.mockClear();
         fetchMock.mockResolvedValueOnce({ ok: true, text: async () => `projekt.ik.01=${encodeURIComponent('sb-agent@envi.com.pl,obcy@x.pl')}` })
-            .mockResolvedValueOnce({ ok: true, text: async () => 'error=0' });
+            .mockResolvedValueOnce({ ok: true, text: async () => 'error=0' })
+            .mockResolvedValueOnce({ ok: true, text: async () => `projekt.ik.01=${encodeURIComponent('obcy@x.pl,nowy@envi.com.pl')}` });
         await DirectAdminGateway.redirectTo(address, 'nowy@envi.com.pl');
         expect(Object.fromEntries(new URLSearchParams(fetchMock.mock.calls[1][1].body))).toMatchObject(
             { action: 'modify', email: 'obcy@x.pl,nowy@envi.com.pl' });
@@ -252,5 +254,23 @@ describe('DirectAdminGateway (wyłącznie atrapa sieci)', () => {
         await expect(DirectAdminGateway.accountExists(address)).resolves.toBe(false);
         fetchMock.mockResolvedValue({ ok: true, text: async () => 'inny=x%40envi.com.pl' });
         await expect(DirectAdminGateway.forwarderExists(address)).resolves.toBe(false);
+    });
+
+    it('R4 pkt 5: przekierowanie potwierdza ponowny odczyt; przyjęte polecenie bez skutku = wynik niejasny', async () => {
+        fetchMock.mockResolvedValueOnce({ ok: true, text: async () => 'inny=x%40envi.com.pl' })
+            .mockResolvedValueOnce({ ok: true, text: async () => 'error=0' })
+            .mockResolvedValueOnce({ ok: true, text: async () => 'inny=x%40envi.com.pl' });
+        await expect(DirectAdminGateway.redirectTo(address, 'nowy@envi.com.pl')).rejects.toBeInstanceOf(DirectAdminUnknownResultError);
+        expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+
+    it('R4 pkt 5: odpowiedź HTML zamiast listy przekierowań to wynik niejasny, nie pusta lista adresatów', async () => {
+        for (const body of ['<html><body>Panel niedostepny</body></html>', '<!DOCTYPE html><title>503</title>', 'error=0&<html>x</html>']) {
+            fetchMock.mockResolvedValue({ ok: true, text: async () => body });
+            await expect(DirectAdminGateway.forwarderTargets(address)).rejects.toBeInstanceOf(DirectAdminUnknownResultError);
+            await expect(DirectAdminGateway.forwarderExists(address)).rejects.toBeInstanceOf(DirectAdminUnknownResultError);
+            await expect(DirectAdminGateway.redirectTo(address, 'nowy@envi.com.pl')).rejects.toBeInstanceOf(DirectAdminUnknownResultError);
+        }
+        expect(fetchMock.mock.calls.every(([, request]) => !String(request.body).includes('action=create') && !String(request.body).includes('action=modify'))).toBe(true);
     });
 });

@@ -120,15 +120,12 @@ app.post('/mailboxes/:id/address', async (req, res, next) => {
     } catch (error) { next(error); }
 });
 
-/** "Usuń stare konto": osobna czynność po przełączeniu adresu; odpowiedź od razu, przebieg w tle. */
+/** "Usuń stare konto" jest w tej wersji wyłączone: kontroler odmawia 409 przed jakimkolwiek wywołaniem serwera poczty. */
 app.post('/mailboxes/:id/address/cleanup', async (req, res, next) => {
     try {
         const mailboxId = id(req.params.id);
         await MailboxController.assertAccess(mailboxId, req.session?.userData);
-        const controller = new MailboxAddressController();
-        const change = await controller.requestCleanup(mailboxId, id(String(req.parsedBody?.changeId)), req.session?.userData);
-        res.send(change);
-        void controller.runCleanup(change.id).catch(() => console.error('[MBX] Wykonawca usuwania starego konta przerwany.'));
+        await new MailboxAddressController().requestCleanup(mailboxId, 0, req.session?.userData);
     } catch (error) { next(error); }
 });
 

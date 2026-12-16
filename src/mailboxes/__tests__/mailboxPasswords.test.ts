@@ -45,6 +45,8 @@ describe('SKO-2 hasła skrzynek zarządzanych', () => {
     let holders: { mailboxId: number; personId: number; version: number }[];
     let people: Record<number, { role: string; isActive: boolean; statusCode: string; mail: string[]; publicKeyJwk: any }>;
     let server: Record<string, string>;
+    let kept: string[];
+    let gone: Set<string>;
     let logs: jest.SpiedFunction<any>[];
     let handlers: Record<string, any>;
     let events: jest.SpiedFunction<typeof SbAccessEventRepository.prototype.append>;
@@ -66,12 +68,17 @@ describe('SKO-2 hasła skrzynek zarządzanych', () => {
         secrets = [];
         holders = [];
         server = {};
+        kept = [];
+        gone = new Set();
         people = {};
         logs = ['log', 'warn', 'error', 'info', 'debug'].map((m) => jest.spyOn(console, m as 'log').mockImplementation(() => undefined));
         const byId = (id: number) => mailboxes.find((m) => m.id === id);
         jest.spyOn(ToolsDb, 'transaction').mockImplementation(async (fn: any) => fn({}));
         jest.spyOn(MailboxRepository.prototype, 'openChange').mockResolvedValue(undefined);
-        jest.spyOn(MailboxRepository.prototype, 'openCleanup').mockResolvedValue(undefined);
+        jest.spyOn(MailboxRepository.prototype, 'acquireAddressLock').mockResolvedValue({} as any);
+        jest.spyOn(MailboxRepository.prototype, 'releaseAddressLock').mockResolvedValue(undefined);
+        jest.spyOn(MailboxRepository.prototype, 'keptOldAddresses').mockImplementation(async () => kept);
+        jest.spyOn(DirectAdminGateway, 'accountExists').mockImplementation(async (address: string) => !gone.has(address));
         jest.spyOn(MailboxRepository.prototype, 'find').mockImplementation(async () => mailboxes.map((m) => ({ ...m })));
         jest.spyOn(MailboxRepository.prototype, 'get').mockImplementation(async (id: number) => byId(id) && { ...byId(id)! });
         jest.spyOn(MailboxRepository.prototype, 'findWithAssignees').mockImplementation(async () => rows);
@@ -281,6 +288,38 @@ describe('SKO-2 hasła skrzynek zarządzanych', () => {
             await MailboxPasswordService.rotate(1);
             expect(sent).toEqual([mailboxPassword('proj', 2), mailboxPassword('proj', 2)]);
             expect(mailboxes[0].passwordVersion).toBe(2);
+        });
+
+        it('R4 pkt 4: zmiana hasła obejmuje wszystkie zachowane stare konta (łańcuch A -> B -> C); stare hasło przestaje być ważne na każdym', async () => {
+            mailboxes = [mailbox(1, 'proj', { address: 'c@envi.com.pl' })];
+            kept = ['a@envi.com.pl', 'b@envi.com.pl'];
+            const v1 = mailboxPassword('proj', 1);
+            server = { 'a@envi.com.pl': v1, 'b@envi.com.pl': v1, 'c@envi.com.pl': v1 };
+            await MailboxPasswordService.rotate(1);
+            const v2 = mailboxPassword('proj', 2);
+            expect(server).toEqual({ 'a@envi.com.pl': v2, 'b@envi.com.pl': v2, 'c@envi.com.pl': v2 });
+            expect(Object.values(server)).not.toContain(v1);
+            expect(mailboxes[0].passwordVersion).toBe(2);
+        });
+
+        it('R4 pkt 4: stare konto, którego nie ma na serwerze (np. Nysa), jest pomijane; błąd na starym koncie nie podnosi wersji', async () => {
+            mailboxes = [mailbox(1, 'proj', { address: 'c@envi.com.pl' })];
+            kept = ['a@envi.com.pl', 'b@envi.com.pl'];
+            gone.add('a@envi.com.pl');
+            await MailboxPasswordService.rotate(1);
+            expect(Object.keys(server).sort()).toEqual(['b@envi.com.pl', 'c@envi.com.pl']);
+            (DirectAdminGateway.changePassword as jest.Mock<any>).mockImplementation(async (address: any) => {
+                if (address === 'b@envi.com.pl') throw new Error('Serwer poczty odrzucił operację. Skontaktuj się z administratorem');
+            });
+            await expect(MailboxPasswordService.rotate(1)).rejects.toThrow('Serwer poczty odrzucił');
+            expect(mailboxes[0].passwordVersion).toBe(2);
+        });
+
+        it('R4 pkt 6: zakończona zmiana adresu nie blokuje zmiany hasła (blokuje tylko trwająca)', async () => {
+            mailboxes = [mailbox(1, 'proj')];
+            await MailboxPasswordService.rotate(1);
+            (MailboxRepository.prototype.openChange as jest.Mock<any>).mockResolvedValue({ id: 1, statusCode: 'UNCLEAR' });
+            await expect(MailboxPasswordService.rotate(1)).rejects.toMatchObject({ status: 409 });
         });
 
         it('błąd zdjęcia kopii nie cofa zmiany hasła i zostaje przy skrzynce', async () => {

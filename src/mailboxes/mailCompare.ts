@@ -44,3 +44,14 @@ export function uncovered(source: MailItem[], target: MailItem[]): MailItem[] {
 export function uidValidityChanged(before: Record<string, string>, after: Record<string, string>): string[] {
     return Object.keys(before).filter(folder => before[folder] !== after[folder]);
 }
+
+/** Zapisany wcześniej stan numeracji UID (JSON z historii) -> mapa; nieczytelny zapis = brak wiedzy. */
+export function parseUidValidity(json: string | null | undefined): Record<string, string> {
+    try {
+        const value = json ? JSON.parse(json) : {};
+        return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    } catch { return {}; }
+}
+
+/** Wykaz folderów jest scalany, nie zastępowany: folder znany z wcześniejszej kopii nie znika z kontroli, a zapisana numeracja wygrywa. */
+export const mergeUidValidity = (known: Record<string, string>, now: Record<string, string>): Record<string, string> => ({ ...now, ...known });

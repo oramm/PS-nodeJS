@@ -16,7 +16,6 @@ describe('zmiana adresu skrzynki (Controller, atrapy repozytorium, serwera i poc
     let forwarders: Map<string, string[]>;
     let calls: string[];
     let locked: boolean;
-    let holds: boolean;
     let copy: jest.Mock<any>;
     let verify: jest.Mock<any>;
     let loginOk: boolean;
@@ -28,7 +27,7 @@ describe('zmiana adresu skrzynki (Controller, atrapy repozytorium, serwera i poc
     beforeEach(() => {
         mailbox = { id: 4, code: 'nys-gws-01-kpo', address: OLD, projectId: 114, contractId: null, statusCode: 'ACTIVE',
             agentCopyStatus: 'NONE', agentCopyLastError: null, passwordVersion: 3 };
-        changes = []; accounts = new Set([OLD]); forwarders = new Map(); calls = []; locked = false; holds = true; loginOk = true; reports = []; manage = true;
+        changes = []; accounts = new Set([OLD]); forwarders = new Map(); calls = []; locked = false; loginOk = true; reports = []; manage = true;
         copy = jest.fn(async () => ({ ok: true, copied: 2, uidValidity: { INBOX: '1' } }));
         verify = jest.fn(async () => ({ ok: true }));
         deps = {
@@ -56,10 +55,8 @@ describe('zmiana adresu skrzynki (Controller, atrapy repozytorium, serwera i poc
                 acquireRunLock: async () => { if (locked) return null; locked = true; return {} as any; },
                 releaseRunLock: async () => { locked = false; },
                 isRunning: async () => locked,
-                holdsRunLock: async () => holds,
-                lockAddress: async () => true,
-                unlockAddress: async () => undefined,
-                openCleanup: async () => changes.find(c => c.cleanupStatus === 'IN_PROGRESS' || c.cleanupStatus === 'UNCLEAR'),
+                acquireAddressLock: async () => ({} as any),
+                releaseAddressLock: async () => undefined,
             } as any,
             gateway: {
                 accountExists: async (a: string) => accounts.has(a),
@@ -67,8 +64,6 @@ describe('zmiana adresu skrzynki (Controller, atrapy repozytorium, serwera i poc
                 forwarderTargets: async (a: string) => forwarders.get(a.split('@')[0]) ?? [],
                 accountQuota: async () => 'unlimited',
                 create: jest.fn(async (a: string, pw: string, q?: string) => { calls.push(`create ${a} ${pw} ${q}`); accounts.add(a); }),
-                changePassword: jest.fn(async (a: string) => { calls.push(`block ${a}`); }),
-                deleteAccount: jest.fn(async (a: string) => { calls.push(`delete ${a}`); accounts.delete(a); }), // przekierowanie zostaje (sprawdzone na serwerze)
                 redirectTo: jest.fn(async (o: string, n: string) => { calls.push(`redirect ${o}->${n}`); forwarders.set(o.split('@')[0], [n]); }),
             } as any,
             mail: {
@@ -222,73 +217,115 @@ describe('zmiana adresu skrzynki (Controller, atrapy repozytorium, serwera i poc
         expect([quotaForNewAccount('unlimited'), quotaForNewAccount('100'), quotaForNewAccount(undefined), quotaForNewAccount('x')]).toEqual(['0', '100', undefined, undefined]);
     });
 
-    describe('osobna czynność "Usuń stare konto"', () => {
-        const switched = async () => { const done = await go(); calls.length = 0; copy.mockClear(); verify.mockClear(); return done!; };
-        const cleanup = async (id: number) => { await controller.requestCleanup(4, id, undefined); return controller.runCleanup(id); };
+    it('R4 pkt 1: "Usuń stare konto" jest wyłączone: 409, zero zapisów i zero wywołań serwera poczty', async () => {
+        const done = await go();
+        calls.length = 0; copy.mockClear(); verify.mockClear();
+        const before = JSON.stringify(changes);
+        for (const user of [undefined, { enviId: 1 } as any])
+            await expect(controller.requestCleanup(4, done!.id, user)).rejects.toMatchObject({ status: 409, message: expect.stringContaining('wyłączone') });
+        expect(calls).toEqual([]);
+        expect(copy).not.toHaveBeenCalled();
+        expect(verify).not.toHaveBeenCalled();
+        expect(accounts.has(OLD)).toBe(true);
+        expect(JSON.stringify(changes)).toBe(before);
+        // kod usuwania nie jest już osiągalny z kontrolera
+        expect((controller as any).runCleanup).toBeUndefined();
+        expect((controller as any).cleanup).toBeUndefined();
+    });
 
-        it('kolejność: blokada logowania -> dokopiowanie -> kontrola -> usunięcie -> przekierowanie sprawdzone -> OLD_DELETED', async () => {
-            const done = await switched();
-            const result = await cleanup(done.id);
-            expect(calls).toEqual([`block ${OLD}`, 'copy', 'verify', `delete ${OLD}`]);
-            expect(result).toMatchObject({ step: 'OLD_DELETED', cleanupStatus: 'DONE' });
-            expect(accounts.has(OLD)).toBe(false);
-            expect(forwarders.get('nys.gws.01.kpo')).toEqual([NEW]);
-            // hasło blokady nie jest zapisane nigdzie w historii
-            expect(JSON.stringify(changes)).not.toMatch(/[0-9a-f]{48}/);
-        });
+    it('R4 pkt 2: niepełny odczyt w kontroli kończy UNCLEAR od razu, bez ponawiania do skutku', async () => {
+        verify.mockResolvedValue({ ok: false, incomplete: true, detail: 'Niepełny odczyt poczty: Serwer nie zwrócił listy folderów (brak INBOX).' });
+        const done = await go();
+        expect(done!.statusCode).toBe('UNCLEAR');
+        expect(done!.detail).toContain('brak INBOX');
+        expect(copy).toHaveBeenCalledTimes(1);
+        expect(verify).toHaveBeenCalledTimes(1);
+        expect(mailbox.address).toBe(OLD);
+        // zwykła niezgodność dalej jest ponawiana
+        verify.mockReset();
+        verify.mockResolvedValueOnce({ ok: false, detail: 'brakuje 1' }).mockResolvedValue({ ok: true });
+        expect((await controller.run(done!.id))!.statusCode).toBe('DONE');
+    });
 
-        it('niezgodność: kolejne dokopiowanie do 3 prób, potem UNCLEAR bez usunięcia', async () => {
-            const done = await switched();
-            verify.mockResolvedValue({ ok: false, detail: 'brakuje 1' });
-            const result = await cleanup(done.id);
-            expect(result!.cleanupStatus).toBe('UNCLEAR');
-            expect(copy).toHaveBeenCalledTimes(3);
-            expect(calls.some(c => c.startsWith('delete'))).toBe(false);
-            expect(accounts.has(OLD)).toBe(true);
-        });
+    it('R4 pkt 2: niepełny odczyt przy kopiowaniu = UNCLEAR, nie sukces', async () => {
+        copy.mockResolvedValue({ ok: false, copied: 0, uidValidity: {}, detail: 'Niepełny odczyt poczty: Serwer nie podał liczby wiadomości folderu.' });
+        const done = await go();
+        expect(done!.statusCode).toBe('UNCLEAR');
+        expect(verify).not.toHaveBeenCalled();
+        expect(mailbox.address).toBe(OLD);
+    });
 
-        it('wiadomość dopisana do starego konta po pierwszej kontroli zostaje dokopiowana w kolejnej próbie', async () => {
-            const done = await switched();
-            verify.mockResolvedValueOnce({ ok: false, detail: 'brakuje 1' }).mockResolvedValue({ ok: true });
-            expect((await cleanup(done.id))!.cleanupStatus).toBe('DONE');
-            expect(copy).toHaveBeenCalledTimes(2);
-        });
+    it('R4 pkt 2: wykaz folderów (copyState) jest scalany, nie zastępowany; folder znany z wcześniejszej kopii nie znika z kontroli', async () => {
+        copy.mockResolvedValueOnce({ ok: true, copied: 1, uidValidity: { INBOX: '1', Drafts: '7' } });
+        verify.mockResolvedValueOnce({ ok: false, incomplete: true, detail: 'przerwane' });
+        const first = await go();
+        expect(JSON.parse(changes[0].copyState!)).toEqual({ INBOX: '1', Drafts: '7' });
+        // wznowienie: tym razem lista folderów źródła bez Drafts
+        copy.mockResolvedValue({ ok: true, copied: 0, uidValidity: { INBOX: '1' } });
+        verify.mockResolvedValue({ ok: true });
+        await controller.run(first!.id);
+        expect(verify).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), { INBOX: '1', Drafts: '7' });
+        expect(JSON.parse(changes[0].copyState!)).toEqual({ INBOX: '1', Drafts: '7' });
+    });
 
-        it('utracona blokada wykonawcy przed usunięciem: UNCLEAR, konto nietknięte', async () => {
-            const done = await switched();
-            holds = false;
-            expect((await cleanup(done.id))!.cleanupStatus).toBe('UNCLEAR');
-            expect(accounts.has(OLD)).toBe(true);
-        });
+    it('R4 pkt 5: przekierowanie niepotwierdzone odczytem (bramka rzuca) = UNCLEAR, bez przełączenia adresu', async () => {
+        (deps.gateway.redirectTo as jest.Mock<any>).mockRejectedValue(new DirectAdminUnknownResultError('Serwer poczty nie potwierdził przekierowania starego adresu na nowy.'));
+        const done = await go();
+        expect(done!.statusCode).toBe('UNCLEAR');
+        expect(done!.detail).toContain('nie potwierdził przekierowania');
+        expect(calls).not.toContain('setAddress');
+        expect(mailbox.address).toBe(OLD);
+    });
 
-        it('wznowienie po przerwie zawsze od blokady, kopii i kontroli; konto już usunięte = OLD_DELETED bez UNCLEAR', async () => {
-            const done = await switched();
-            copy.mockImplementationOnce(async () => { throw new Error('rozłączono'); });
-            expect((await cleanup(done.id))!.cleanupStatus).toBe('UNCLEAR');
-            calls.length = 0;
-            expect((await cleanup(done.id))!.cleanupStatus).toBe('DONE');
-            expect(calls.slice(0, 3)).toEqual([`block ${OLD}`, 'copy', 'verify']);
-            // restart po usunięciu, przed zapisem kroku
-            changes[0].step = 'SWITCHED'; changes[0].cleanupStatus = 'IN_PROGRESS';
-            const again = await controller.runCleanup(done.id);
-            expect(again).toMatchObject({ step: 'OLD_DELETED', cleanupStatus: 'DONE', cleanupDetail: 'Stare konto usunięte przed zapisem wyniku.' });
-        });
+    it('R4 pkt 5: przekierowanie znika przed przełączeniem = UNCLEAR, adres w PS bez zmiany', async () => {
+        verify.mockImplementation(async () => { forwarders.clear(); return { ok: true }; });
+        const done = await go();
+        expect(done!.statusCode).toBe('UNCLEAR');
+        expect(done!.detail).toContain('Przekierowanie starego adresu nie istnieje');
+        expect(mailbox.address).toBe(OLD);
+    });
 
-        it('przekierowanie znika po usunięciu konta: odtworzone i zgłoszone', async () => {
-            const done = await switched();
-            (deps.gateway.deleteAccount as jest.Mock<any>).mockImplementation(async (a: any) => { accounts.delete(a); forwarders.clear(); });
-            expect((await cleanup(done.id))!.cleanupStatus).toBe('DONE');
-            expect(forwarders.get('nys.gws.01.kpo')).toEqual([NEW]);
-            expect(reports.join()).toContain('odtworzone');
-        });
+    it('R4 pkt 6: po zmianie adresu (stare konto zachowane) kolejna zmiana A -> B -> C jest dozwolona i kończy się DONE', async () => {
+        await go();
+        expect(mailbox.address).toBe(NEW);
+        const next = 'nysa.ik.2@envi.com.pl';
+        const done = await go(next);
+        expect(done!.statusCode).toBe('DONE');
+        expect(mailbox.address).toBe(next);
+        expect(accounts.has(OLD) && accounts.has(NEW)).toBe(true);
+        expect(changes.map(c => [c.oldAddress, c.newAddress, c.statusCode])).toEqual([[OLD, NEW, 'DONE'], [NEW, next, 'DONE']]);
+    });
 
-        it('prawo i stan: bez canManage 403; przed przełączeniem 409', async () => {
-            const done = await switched();
-            manage = false;
-            await expect(controller.requestCleanup(4, done.id, undefined)).rejects.toMatchObject({ status: 403 });
-            manage = true;
-            changes[0].step = 'VERIFIED'; changes[0].statusCode = 'IN_PROGRESS';
-            await expect(controller.requestCleanup(4, done.id, undefined)).rejects.toMatchObject({ status: 409 });
-        });
+    it('R4 pkt 6: błąd po osiągnięciu stanu końcowego (odczyt historii) nie zmienia DONE ani kroku SWITCHED w bazie', async () => {
+        const original = deps.repo.change;
+        (deps.repo as any).change = async (id: number, conn?: any) => { if (changes[0]?.statusCode === 'DONE') throw new Error('odczyt historii'); return original(id, conn); };
+        const done = await go();
+        expect(done).toMatchObject({ statusCode: 'DONE', step: 'SWITCHED' });
+        expect(changes[0]).toMatchObject({ statusCode: 'DONE', step: 'SWITCHED', detail: null });
+    });
+
+    it('R4 pkt 3: zlecenie zmiany adresu trzyma blokadę adresu od przed transakcją do jej zatwierdzenia i zwalnia ją po COMMIT', async () => {
+        const order: string[] = [];
+        (deps as any).transaction = async (cb: any) => { order.push('begin'); const r = await cb({}); order.push('commit'); return r; };
+        calls.length = 0;
+        const origLock = deps.repo.acquireAddressLock, origUnlock = deps.repo.releaseAddressLock;
+        (deps.repo as any).acquireAddressLock = async (a: string) => { order.push('lock'); return origLock(a); };
+        (deps.repo as any).releaseAddressLock = async (c: any, a: string) => { order.push('unlock'); return origUnlock(c, a); };
+        await controller.start(4, NEW, 7);
+        expect(order).toEqual(['lock', 'begin', 'commit', 'unlock']);
+    });
+
+    it('R4 pkt 3: blokada zwolniona także po błędzie (wycofanie), a zajęta ponad limit = 409 bez zapisu', async () => {
+        const unlocks: string[] = [];
+        (deps.repo as any).releaseAddressLock = async () => { unlocks.push('unlock'); };
+        accounts.add(NEW); // adres zajęty na serwerze: odmowa przed transakcją, blokady jeszcze nie ma
+        await expect(controller.start(4, NEW, 7)).rejects.toMatchObject({ status: 409 });
+        accounts.delete(NEW);
+        (deps.repo as any).addressExists = async () => { throw new Error('baza'); };
+        await expect(controller.start(4, NEW, 7)).rejects.toThrow('baza');
+        expect(unlocks).toEqual(['unlock']);
+        (deps.repo as any).acquireAddressLock = async () => null;
+        await expect(controller.start(4, NEW, 7)).rejects.toMatchObject({ status: 409 });
+        expect(changes).toHaveLength(0);
     });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
-import { messageKey, uidValidityChanged, uncovered } from '../mailCompare';
+import { mergeUidValidity, messageKey, parseUidValidity, uidValidityChanged, uncovered } from '../mailCompare';
 
 const mail = (id: string | null, body: string, extraHeader = '') =>
     Buffer.from(`${id ? `Message-ID: ${id}\r\n` : ''}Subject: x\r\n${extraHeader}\r\n${body}`);
@@ -52,5 +52,21 @@ describe('uidValidityChanged', () => {
         expect(uidValidityChanged({ INBOX: '1', Sent: '2' }, { INBOX: '1', Sent: '2', Nowy: '3' })).toEqual([]);
         expect(uidValidityChanged({ INBOX: '1', Sent: '2' }, { INBOX: '9', Sent: '2' })).toEqual(['INBOX']);
         expect(uidValidityChanged({ INBOX: '1', Sent: '2' }, { INBOX: '1' })).toEqual(['Sent']);
+    });
+});
+
+describe('R4 pkt 2: wykaz folderów z wcześniejszych kopii', () => {
+    it('scalanie nie gubi znanego folderu i nie nadpisuje zapisanej numeracji; nowy folder jest dodany', () => {
+        const merged = mergeUidValidity({ INBOX: '1', Drafts: '7' }, { INBOX: '9', Sent: '3' });
+        expect(merged).toEqual({ INBOX: '1', Drafts: '7', Sent: '3' });
+        // folder znany, a nieobecny w bieżącym odczycie, jest zgłaszany przez kontrolę numeracji
+        expect(uidValidityChanged(merged, { INBOX: '1', Sent: '3' })).toEqual(['Drafts']);
+        expect(uidValidityChanged(merged, { INBOX: '9', Drafts: '7', Sent: '3' })).toEqual(['INBOX']);
+    });
+    it('nieczytelny zapis = brak wiedzy, nie wyjątek', () => {
+        expect(parseUidValidity(null)).toEqual({});
+        expect(parseUidValidity('to nie json')).toEqual({});
+        expect(parseUidValidity('[1,2]')).toEqual({});
+        expect(parseUidValidity('{"INBOX":"1"}')).toEqual({ INBOX: '1' });
     });
 });

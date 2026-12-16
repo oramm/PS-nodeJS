@@ -121,10 +121,15 @@ export default class MailboxPasswordService {
             if (mailbox.statusCode !== 'ACTIVE') throw new MailboxError('Najpierw załóż skrzynkę przyciskiem „Ponów”.', 409);
             if (expectedVersion !== undefined && (mailbox.passwordVersion ?? null) !== expectedVersion) return null;
             // Zmiana adresu przenosi pocztę hasłem ze zlecenia: w trakcie zmiany hasła się nie zmienia.
-            if (await this.repository.openChange(mailboxId, conn) || await this.repository.openCleanup(mailboxId, conn)) throw new MailboxError('Trwa zmiana adresu albo usuwanie starego konta tej skrzynki. Zmień hasło po jej zakończeniu.', 409);
+            if (await this.repository.openChange(mailboxId, conn)) throw new MailboxError('Trwa zmiana adresu tej skrzynki. Zmień hasło po jej zakończeniu.', 409);
             const version = (mailbox.passwordVersion ?? 0) + 1;
             // Hasło wynika z wersji: gdy zapis niżej padnie po zmianie na serwerze, ponowienie ustawi to samo hasło.
-            await DirectAdminGateway.changePassword(mailbox.address, mailboxPassword(mailbox.code, version));
+            const password = mailboxPassword(mailbox.code, version);
+            await DirectAdminGateway.changePassword(mailbox.address, password);
+            // Zachowane stare konta (po zmianach adresu, także łańcuch A -> B -> C) mają to samo hasło: zmiana obejmuje je wszystkie,
+            // inaczej osoba, której odebrano dostęp, czytałaby starą pocztę starym hasłem. Konto, którego od początku nie było, pomijamy.
+            for (const old of await this.repository.keptOldAddresses(mailboxId, conn))
+                if (await DirectAdminGateway.accountExists(old)) await DirectAdminGateway.changePassword(old, password);
             await this.repository.setPasswordVersion(mailboxId, version, conn);
             await this.secrets.removeByName(conn, mailboxSecretName(mailbox.code));
             return { ...mailbox, passwordVersion: version };

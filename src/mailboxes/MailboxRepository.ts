@@ -225,12 +225,16 @@ export default class MailboxRepository {
         return rows[0];
     }
 
-    /** Czynność usuwania starego konta zleconą i niezakończoną (rotacja hasła jej nie przerywa). */
-    async openCleanup(mailboxId: number, conn?: mysql.PoolConnection): Promise<AddressChange | undefined> {
+    /**
+     * Stare konta zachowane po zmianach adresu (zmiana zakończona, konto nigdy nie usunięte): każde z nich ma to samo hasło
+     * zarządzane co skrzynka, więc zmiana hasła musi objąć także je.
+     */
+    async keptOldAddresses(mailboxId: number, conn?: mysql.PoolConnection): Promise<string[]> {
         const rows = await ToolsDb.getQueryCallbackAsync(
-            `SELECT ${CHANGE_COLUMNS} FROM MailboxAddressChanges WHERE MailboxId = ? AND CleanupStatus IN ('IN_PROGRESS', 'UNCLEAR') ORDER BY Id DESC LIMIT 1`,
-            conn, [mailboxId]) as AddressChange[];
-        return rows[0];
+            `SELECT DISTINCT OldAddress AS oldAddress FROM MailboxAddressChanges
+             WHERE MailboxId = ? AND StatusCode = 'DONE' AND (CleanupStatus IS NULL OR CleanupStatus <> 'DONE') ORDER BY OldAddress`,
+            conn, [mailboxId]) as { oldAddress: string }[];
+        return rows.map(row => row.oldAddress);
     }
 
     async change(id: number, conn?: mysql.PoolConnection): Promise<AddressChange | undefined> {
@@ -283,20 +287,23 @@ export default class MailboxRepository {
         return null;
     }
 
-    /** Czy blokada wykonawcy nadal należy do tego połączenia (zerwane połączenie zwalnia ją po cichu). */
-    async holdsRunLock(conn: mysql.PoolConnection, mailboxId: number): Promise<boolean> {
-        const [rows] = await conn.query('SELECT IS_USED_LOCK(?) = CONNECTION_ID() AS mine', [`mailbox-address:${mailboxId}`]) as any;
-        return rows[0].mine === 1;
+    /**
+     * Wspólna rezerwacja adresu (zakładanie skrzynki, dopisanie ogólnofirmowej, zmiana adresu): blokada nazwana na OSOBNYM połączeniu,
+     * zdejmowana dopiero po zatwierdzeniu (albo wycofaniu) transakcji wywołującego - zob. withAddressLock. null = zajęta ponad 10 s.
+     */
+    async acquireAddressLock(address: string): Promise<mysql.PoolConnection | null> {
+        const conn = await ToolsDb.pool.getConnection();
+        try {
+            const [rows] = await conn.query('SELECT GET_LOCK(?, 10) AS got', [`mailbox-addr:${address}`]) as any;
+            if (rows[0].got === 1) return conn;
+        } catch (error) { conn.release(); throw error; }
+        conn.release();
+        return null;
     }
 
-    /** Wspólna rezerwacja adresu: zakładanie skrzynki i zmiana adresu sprawdzają zajętość i zapisują pod tą samą blokadą. */
-    async lockAddress(address: string, conn: mysql.PoolConnection): Promise<boolean> {
-        const [rows] = await conn.query('SELECT GET_LOCK(?, 10) AS got', [`mailbox-addr:${address}`]) as any;
-        return rows[0].got === 1;
-    }
-
-    async unlockAddress(address: string, conn: mysql.PoolConnection): Promise<void> {
-        await conn.query('SELECT RELEASE_LOCK(?)', [`mailbox-addr:${address}`]);
+    async releaseAddressLock(conn: mysql.PoolConnection, address: string): Promise<void> {
+        try { await conn.query('SELECT RELEASE_LOCK(?)', [`mailbox-addr:${address}`]); }
+        finally { conn.release(); }
     }
 
     async releaseRunLock(conn: mysql.PoolConnection, mailboxId: number): Promise<void> {

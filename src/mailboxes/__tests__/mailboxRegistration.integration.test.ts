@@ -23,7 +23,7 @@ jest.mock('../directAdminGateway', () => ({ ...jest.requireActual('../directAdmi
 } }));
 jest.mock('../MailboxRepository', () => ({ __esModule: true, default: jest.fn(() => ({
     find: jest.fn(), get: jest.fn(), forOwner: jest.fn(), addressExists: jest.fn(), reserve: jest.fn(),
-    lockAddress: jest.fn(async () => true), unlockAddress: jest.fn(), setState: jest.fn(), setAgentCopyState: jest.fn(), project: jest.fn(), contract: jest.fn(), moveToProject: jest.fn(), findWithAssignees: jest.fn(), optOutContract: jest.fn(), contractOptedOut: jest.fn(),
+    acquireAddressLock: jest.fn(async () => ({})), releaseAddressLock: jest.fn(), setState: jest.fn(), setAgentCopyState: jest.fn(), project: jest.fn(), contract: jest.fn(), moveToProject: jest.fn(), findWithAssignees: jest.fn(), optOutContract: jest.fn(), contractOptedOut: jest.fn(),
 })) }));
 jest.mock('../../contracts/ContractsController', () => ({ __esModule: true, default: {
     find: jest.fn(), createContractFromDto: jest.fn(), addWithAuth: jest.fn(), editWithAuth: jest.fn(), deleteWithAuth: jest.fn(),

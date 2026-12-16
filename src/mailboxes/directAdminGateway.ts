@@ -52,12 +52,19 @@ export default class DirectAdminGateway {
         await this.send('CMD_API_EMAIL_FORWARDERS', new URLSearchParams({
             action: existing === null ? 'create' : 'modify', domain: 'envi.com.pl', user, email: recipients.join(','),
         }));
+        // Przyjęcie polecenia nie jest dowodem: przekierowanie potwierdza dopiero ponowny odczyt.
+        if (!(await this.forwarderTargets(oldAddress)).includes(newAddress.toLowerCase()))
+            throw new DirectAdminUnknownResultError('Serwer poczty nie potwierdził przekierowania starego adresu na nowy.');
     }
 
-    /** Lista przekierowań domeny; pusta odpowiedź nie jest dowodem braku przekierowań (w domenie są zawsze), więc = wynik niepewny. */
+    /**
+     * Lista przekierowań domeny. Wynik niepewny (UNCLEAR), gdy odpowiedź nie wygląda na listę: pusta (w domenie są zawsze przekierowania)
+     * albo z kluczem, który nie jest nazwą przekierowania (np. HTML z niedostępnego panelu rozbity na pary klucz=wartość).
+     */
     private static async forwarderList(): Promise<URLSearchParams> {
         const list = await this.send('CMD_API_EMAIL_FORWARDERS', new URLSearchParams({ action: 'list', domain: 'envi.com.pl' }), true);
-        if ([...list.keys()].every(key => key === 'error'))
+        const names = [...list.keys()].filter(key => key !== 'error');
+        if (!names.length || names.some(name => !/^(\*|[a-z0-9][a-z0-9._+-]*)$/i.test(name)))
             throw new DirectAdminUnknownResultError('Nie udało się odczytać listy przekierowań z serwera poczty.');
         return list;
     }

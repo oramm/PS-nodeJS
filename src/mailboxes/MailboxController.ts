@@ -15,6 +15,17 @@ export class MailboxError extends Error {
     constructor(message: string, readonly status: number) { super(message); }
 }
 
+/**
+ * Jedyny właściciel rezerwacji adresu: blokada nazwana trzymana od przed rozpoczęciem transakcji do jej ZATWIERDZENIA albo wycofania
+ * (work = cała transakcja razem z COMMIT), więc drugi wykonawca po uzyskaniu blokady widzi już zatwierdzony zapis pierwszego.
+ */
+export async function withAddressLock<T>(repo: Pick<MailboxRepository, 'acquireAddressLock' | 'releaseAddressLock'>, address: string, work: () => Promise<T>): Promise<T> {
+    const lock = await repo.acquireAddressLock(address);
+    if (!lock) throw new MailboxError('Ten adres jest właśnie rezerwowany. Spróbuj za chwilę.', 409);
+    try { return await work(); }
+    finally { try { await repo.releaseAddressLock(lock, address); } catch { /* połączenie z blokadą i tak wraca do puli albo ginie razem z blokadą */ } }
+}
+
 export type MailboxSelection = { mode: 'project' | 'separate' | 'none'; address?: string };
 export type MailboxCreationResult = { _mailbox?: MailboxRecord; _mailboxCreated?: boolean; _mailboxError?: string };
 
@@ -108,15 +119,12 @@ export default class MailboxController {
         const valid = validateMailboxAddress(address);
         let mailbox: MailboxRecord;
         try {
-            // Ta sama blokada adresu co przy zmianie adresu (MailboxAddressController.start): sprawdzenie zajętości i zapis nie rozjadą się.
-            mailbox = await ToolsDb.transaction<MailboxRecord>(async (conn) => {
-                if (!await this.repository.lockAddress(valid.address, conn)) throw new MailboxError('Ten adres jest właśnie rezerwowany. Spróbuj za chwilę.', 409);
-                try {
-                    if (await this.repository.addressExists(valid.address, valid.code, conn))
-                        throw new MailboxError('Ten adres lub jego oznaczenie jest już zajęte w PS. Wybierz inny adres.', 400);
-                    return await this.repository.reserve(valid.address, valid.code, projectId, contractId, createdByPersonId, conn);
-                } finally { await this.repository.unlockAddress(valid.address, conn); }
-            });
+            // Ta sama blokada adresu co przy zmianie adresu (MailboxAddressController.start), trzymana do COMMIT.
+            mailbox = await withAddressLock(this.repository, valid.address, () => ToolsDb.transaction<MailboxRecord>(async (conn) => {
+                if (await this.repository.addressExists(valid.address, valid.code, conn))
+                    throw new MailboxError('Ten adres lub jego oznaczenie jest już zajęte w PS. Wybierz inny adres.', 400);
+                return await this.repository.reserve(valid.address, valid.code, projectId, contractId, createdByPersonId, conn);
+            }));
         }
         catch (error) {
             // Równoległy kontrakt mógł właśnie zarezerwować tę samą skrzynkę projektu.
@@ -255,14 +263,17 @@ export default class MailboxController {
     /** Dopisanie istniejącej skrzynki ogólnofirmowej (SKO): PS sprawdza ją na serwerze poczty i niczego tam nie zakłada. */
     static async addGeneral(rawAddress: unknown, createdByPersonId: number | null): Promise<MailboxRecord> {
         const { address, code } = validateMailboxAddress(rawAddress);
-        await this.checkAddress(address);
         if (!await DirectAdminGateway.accountExists(address))
             throw new MailboxError(`Na serwerze poczty nie ma skrzynki ${address}. PS dopisuje tylko istniejące skrzynki.`, 409);
-        try { return await this.repository.addGeneral(address, code, createdByPersonId); }
-        catch (error) {
-            if ((error as any)?.code === 'ER_DUP_ENTRY') throw new MailboxError('Ten adres lub jego oznaczenie jest już zajęte w PS.', 409);
-            throw error;
-        }
+        // Zajętość sprawdzana i zapisywana pod wspólną blokadą adresu (inaczej rejestracja albo zmiana adresu mogłaby zająć go równolegle).
+        return withAddressLock(this.repository, address, async () => {
+            await this.checkAddress(address);
+            try { return await this.repository.addGeneral(address, code, createdByPersonId); }
+            catch (error) {
+                if ((error as any)?.code === 'ER_DUP_ENTRY') throw new MailboxError('Ten adres lub jego oznaczenie jest już zajęte w PS.', 409);
+                throw error;
+            }
+        });
     }
 
     static async setAllEmployees(id: number, allEmployees: unknown): Promise<MailboxRecord> {
