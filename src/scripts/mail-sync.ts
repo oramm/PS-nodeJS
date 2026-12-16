@@ -16,10 +16,11 @@ export async function main(): Promise<void> {
     let remaining = 0;
     do {
         const report = await MailSyncController.run({ mailboxIds: mailboxIds.length ? mailboxIds : undefined, budgetMs: Math.max(1000, deadline - Date.now()) });
-        remaining = report.remaining;
+        // Skrzynka z UID-em nieoddanym przez serwer nie jest gotowa; ponowienie od razu nic nie da - czeka na następne uruchomienie.
+        remaining = report.remaining - report.held;
         for (const m of report.mailboxes)
             console.log(`[MAILSYNC] ${m.address}: ${m.error ? `BŁĄD: ${m.error}` : m.busy ? 'zajęta (inny przebieg)' : 'ok'}`);
-        console.log(`[MAILSYNC] do dokończenia: ${remaining}`);
+        console.log(`[MAILSYNC] do dokończenia: ${remaining}, z wiadomościami nieoddanymi przez serwer: ${report.held}`);
     } while (remaining > 0 && Date.now() < deadline);
 }
 

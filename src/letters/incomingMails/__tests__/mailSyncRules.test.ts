@@ -1,32 +1,61 @@
-import { decideStore, safeCursor, validDate } from '../mailSyncRules';
+import { decideCollision, decideStore, planFill, safeCursor, validDate } from '../mailSyncRules';
 
-/** Pkt 21 odbioru: reguły kolizji i nadpisywania PARTIAL testowane bez SQL. */
+const row = (o: Partial<Parameters<typeof decideStore>[1] & object> = {}) =>
+    ({ id: 2, messageId: '<a>', contentHash: 'h1', syncStatus: 'COMPLETE' as const, locations: 1, bodyEmpty: false, toEmpty: false, ...o });
+const msg = (o: object = {}) => ({ messageId: '<a>', threadKey: '<a>', contentHash: 'h1' as string | null, status: 'COMPLETE' as const, ...o }) as Parameters<typeof decideStore>[0];
+const partial = msg({ contentHash: null, status: 'PARTIAL' });
+
+/** Reguły kolizji, nadpisywania PARTIAL i uzupełniania testowane bez SQL (runda 2 pkt 21, runda 3 pkt 2, 6, 17, 18). */
 describe('decideStore', () => {
-    const complete = { contentHash: 'h1', status: 'COMPLETE' as const };
-    const partial = { contentHash: null, status: 'PARTIAL' as const };
-
     test('to samo polozenie: ten sam wiersz; PARTIAL nadpisywany tylko pelna trescia', () => {
-        expect(decideStore(complete, { id: 4, syncStatus: 'PARTIAL' }, undefined)).toEqual({ action: 'update', id: 4, overwrite: true });
-        expect(decideStore(partial, { id: 4, syncStatus: 'PARTIAL' }, undefined)).toEqual({ action: 'update', id: 4, overwrite: false });
-        expect(decideStore(complete, { id: 4, syncStatus: 'COMPLETE' }, undefined)).toEqual({ action: 'update', id: 4, overwrite: false });
-        expect(decideStore(complete, { id: 4, syncStatus: null }, undefined)).toEqual({ action: 'update', id: 4, overwrite: false }); // wiersz agenta
+        expect(decideStore(msg(), row({ id: 4, syncStatus: 'PARTIAL', contentHash: null }), undefined)).toMatchObject({ action: 'update', id: 4, fill: { overwrite: true, syncStatus: 'COMPLETE' } });
+        expect(decideStore(partial, row({ id: 4, syncStatus: 'PARTIAL', contentHash: null }), undefined)).toMatchObject({ action: 'update', id: 4, fill: { overwrite: false, syncStatus: 'PARTIAL' } });
+        expect(decideStore(msg(), row({ id: 4 }), undefined)).toMatchObject({ action: 'update', id: 4, fill: { overwrite: false } });
+    });
+    test('pkt 6: ponowny odczyt wiersza kolizyjnego po polozeniu zachowuje jego klucz pochodny i watek', () => {
+        const d = decideStore(msg(), row({ id: 9, messageId: '<d@ps.collision>' }), row({ id: 2 }));
+        expect(d).toMatchObject({ action: 'update', id: 9, messageId: '<d@ps.collision>', threadKey: '<d@ps.collision>' });
+        // odpowiedź: wątek z nagłówków zostaje (rodzic), klucz - pochodny
+        expect(decideStore(msg({ threadKey: '<p>' }), row({ id: 9, messageId: '<d@ps.collision>' }), undefined)).toMatchObject({ messageId: '<d@ps.collision>', threadKey: '<p>' });
     });
     test('nowy Message-ID: nowy wiersz', () => {
-        expect(decideStore(complete, undefined, undefined)).toEqual({ action: 'insert' });
+        expect(decideStore(msg(), undefined, undefined)).toEqual({ action: 'insert', messageId: '<a>', threadKey: '<a>' });
     });
-    test('wiersz agenta bez polozen przyjmuje polozenie bez porownania', () => {
-        expect(decideStore(partial, undefined, { id: 2, contentHash: null, syncStatus: null, locations: 0 })).toEqual({ action: 'update', id: 2, overwrite: false });
+    test('wiersz agenta bez polozen przyjmuje polozenie bez porownania i dostaje SyncStatus', () => {
+        expect(decideStore(partial, undefined, row({ contentHash: null, syncStatus: null, locations: 0 }))).toMatchObject({ action: 'update', id: 2, fill: { syncStatus: 'COMPLETE' } });
     });
     test('ten sam odcisk: ta sama wiadomosc w innym miejscu, takze po utracie polozen (zmiana UIDVALIDITY)', () => {
-        expect(decideStore(complete, undefined, { id: 2, contentHash: 'h1', syncStatus: 'COMPLETE', locations: 1 })).toEqual({ action: 'update', id: 2, overwrite: false });
-        expect(decideStore(complete, undefined, { id: 2, contentHash: 'h1', syncStatus: 'COMPLETE', locations: 0 })).toEqual({ action: 'update', id: 2, overwrite: false });
+        expect(decideStore(msg(), undefined, row())).toMatchObject({ action: 'update', id: 2 });
+        expect(decideStore(msg(), undefined, row({ locations: 0 }))).toMatchObject({ action: 'update', id: 2 });
     });
-    test('inny odcisk albo brak mozliwosci porownania: kolizja (watpliwosc na korzysc rozdzielenia)', () => {
-        expect(decideStore(complete, undefined, { id: 2, contentHash: 'h2', syncStatus: 'COMPLETE', locations: 1 })).toEqual({ action: 'collision' });
-        expect(decideStore(complete, undefined, { id: 2, contentHash: null, syncStatus: 'PARTIAL', locations: 1 })).toEqual({ action: 'collision' });
-        expect(decideStore(partial, undefined, { id: 2, contentHash: 'h1', syncStatus: 'COMPLETE', locations: 1 })).toEqual({ action: 'collision' });
-        // wiersz zalozony przez synchronizacje, ktory stracil polozenia, nie jest "wolny" jak wiersz agenta
-        expect(decideStore(complete, undefined, { id: 2, contentHash: 'h2', syncStatus: 'COMPLETE', locations: 0 })).toEqual({ action: 'collision' });
+    test('inny odcisk albo brak mozliwosci porownania (sama koperta, tresc ucieta): kolizja', () => {
+        expect(decideStore(msg(), undefined, row({ contentHash: 'h2' }))).toEqual({ action: 'collision' });
+        expect(decideStore(msg(), undefined, row({ contentHash: null, syncStatus: 'PARTIAL' }))).toEqual({ action: 'collision' });
+        expect(decideStore(partial, undefined, row())).toEqual({ action: 'collision' });
+        expect(decideStore(msg({ contentHash: null }), undefined, row({ contentHash: null }))).toEqual({ action: 'collision' }); // obie ucięte
+        expect(decideStore(msg(), undefined, row({ contentHash: 'h2', locations: 0 }))).toEqual({ action: 'collision' });
+    });
+});
+
+describe('decideCollision (pkt 6)', () => {
+    test('brak wiersza pod kluczem pochodnym: nowy wiersz z kluczem i watkiem pochodnym', () => {
+        expect(decideCollision(msg(), '<d>', undefined)).toEqual({ action: 'insert', messageId: '<d>', threadKey: '<d>' });
+    });
+    test('wiersz pod kluczem pochodnym uzyty tylko przy zgodnym odcisku', () => {
+        expect(decideCollision(msg(), '<d>', row({ id: 7, messageId: '<d>' }))).toMatchObject({ action: 'update', id: 7, messageId: '<d>' });
+        expect(() => decideCollision(msg(), '<d>', row({ id: 7, messageId: '<d>', contentHash: 'h2' }))).toThrow(/Kolizja klucza pochodnego/);
+    });
+});
+
+describe('planFill (pkt 2, 18)', () => {
+    test('wiersz po cofnieciu migracji (SyncStatus NULL, pusta tresc i Do): pelny odczyt uzupelnia i ustawia COMPLETE', () => {
+        expect(planFill({ syncStatus: null, bodyEmpty: true, toEmpty: true }, { status: 'COMPLETE' }, false)).toEqual({ overwrite: false, refillBody: true, refillTo: true, syncStatus: 'COMPLETE' });
+    });
+    test('ten sam wiersz, ale odczyt samej koperty: Do uzupelnione, tresc nie, status PARTIAL (do ponowienia, chroniony)', () => {
+        expect(planFill({ syncStatus: null, bodyEmpty: true, toEmpty: true }, { status: 'PARTIAL' }, false)).toEqual({ overwrite: false, refillBody: false, refillTo: true, syncStatus: 'PARTIAL' });
+    });
+    test('wiersz z trescia: niczego nie nadpisuje, status zostaje', () => {
+        expect(planFill({ syncStatus: 'PARTIAL', bodyEmpty: false, toEmpty: false }, { status: 'PARTIAL' }, false)).toEqual({ overwrite: false, refillBody: false, refillTo: false, syncStatus: 'PARTIAL' });
     });
 });
 

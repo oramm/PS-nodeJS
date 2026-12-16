@@ -1,7 +1,7 @@
 import { createHash } from 'crypto';
 import mysql from 'mysql2/promise';
 import ToolsDb from '../../tools/ToolsDb';
-import { decideStore, ExistingMail } from './mailSyncRules';
+import { decideCollision, decideStore, ExistingMail, FillPlan } from './mailSyncRules';
 
 type Conn = mysql.PoolConnection | undefined;
 
@@ -17,8 +17,6 @@ export type SyncedMessage = {
     from: string;
     to: string;
     cc: string;
-    /** Adresy Do i DW z koperty IMAP (małe litery, spacja) - dopasowanie pism bez nazw wyświetlanych. */
-    recipientAddresses: string;
     date: Date;
     inReplyTo: string | null;
     referencesHeader: string | null;
@@ -27,7 +25,7 @@ export type SyncedMessage = {
     html: string | null;
     size: number | null;
     attachments: string | null;
-    /** NULL przy PARTIAL: bez treści nie da się porównać wiadomości. */
+    /** NULL przy PARTIAL i przy treści uciętej: bez pełnej treści nie da się porównać wiadomości. */
     contentHash: string | null;
     bodyTruncated: boolean;
     status: 'COMPLETE' | 'PARTIAL';
@@ -40,17 +38,20 @@ export type SyncedLocation = {
     uidValidity: string;
     uid: number;
     internalDate: Date | null;
+    /** Adresy Do i DW z koperty tej kopii (małe litery, spacja): kopie jednej wiadomości mogą mieć różnych adresatów. */
+    recipientAddresses: string;
 };
 
 export type StoreResult = { incomingMailId: number; messageId: string; threadKey: string; collision: boolean };
 
-export type MailboxStatus = { mailboxId: number; lastRunAt: Date | null; error: string | null };
+/** `lastSuccessAt`: ostatnia zakończona synchronizacja wszystkich folderów skrzynki (NULL, gdy któryś jeszcze nie skończył). */
+export type MailboxStatus = { mailboxId: number; lastAttemptAt: Date | null; lastSuccessAt: Date | null; error: string | null };
 
 /** Blokada folderu i jedyne połączenie przebiegu: wszystkie zapisy idą nim, więc utrata blokady przerywa zapisy. */
 export type LockHandle = { conn: mysql.PoolConnection; release(): Promise<void> };
 
 /** Kolumny IncomingMails, które synchronizacja wypełnia tylko wtedy, gdy są puste (wiersz agenta ma pierwszeństwo). */
-const FILL_IF_NULL = ['Cc', 'RecipientAddresses', 'InReplyTo', 'ReferencesHeader', 'Html', 'Size', 'Attachments', 'ContentHash'] as const;
+const FILL_IF_NULL = ['Cc', 'InReplyTo', 'ReferencesHeader', 'Html', 'Size', 'Attachments', 'ContentHash'] as const;
 
 const sqlDate = (d: Date | null | undefined) => (d ? d.toISOString().slice(0, 19).replace('T', ' ') : null);
 
@@ -72,7 +73,7 @@ export default class MailboxMessageRepository {
             WHERE m.StatusCode = 'ACTIVE' AND m.PasswordVersion IS NOT NULL
               AND (m.ProjectId IS NOT NULL OR m.ContractId IS NOT NULL)
               ${ids ? 'AND m.Id IN (?)' : ''}
-            ORDER BY COALESCE((SELECT MIN(s.LastRunAt) FROM MailboxSyncStates s WHERE s.MailboxId = m.Id), '1970-01-01') ASC, m.Id ASC`,
+            ORDER BY COALESCE((SELECT MIN(s.LastAttemptAt) FROM MailboxSyncStates s WHERE s.MailboxId = m.Id), '1970-01-01') ASC, m.Id ASC`,
             undefined,
             ids ? [ids] : [],
         )) as any[];
@@ -137,24 +138,29 @@ export default class MailboxMessageRepository {
         );
     }
 
-    /** Wiersz stanu powstaje także przy błędzie logowania (UidValidity 0 = jeszcze nie otwarto folderu). */
-    async recordRun(conn: Conn, mailboxId: number, folder: string, error: string | null): Promise<void> {
+    /**
+     * Wiersz stanu powstaje także przy błędzie logowania (UidValidity 0 = jeszcze nie otwarto folderu).
+     * `completed`: folder doczytany do końca bez błędu - tylko wtedy przesuwa się LastSuccessAt.
+     */
+    async recordRun(conn: Conn, mailboxId: number, folder: string, error: string | null, completed = false): Promise<void> {
         await ToolsDb.getQueryCallbackAsync(
-            `INSERT INTO MailboxSyncStates (MailboxId, Folder, UidValidity, LastUid, LastRunAt, LastError) VALUES (?, ?, 0, 0, NOW(), ?)
-             ON DUPLICATE KEY UPDATE LastRunAt = NOW(), LastError = VALUES(LastError)`,
+            `INSERT INTO MailboxSyncStates (MailboxId, Folder, UidValidity, LastUid, LastAttemptAt, LastSuccessAt, LastError) VALUES (?, ?, 0, 0, NOW(), IF(?, NOW(), NULL), ?)
+             ON DUPLICATE KEY UPDATE LastAttemptAt = NOW(), LastSuccessAt = IF(?, NOW(), LastSuccessAt), LastError = VALUES(LastError)`,
             conn,
-            [mailboxId, folder, error ? error.slice(0, 500) : null],
+            [mailboxId, folder, completed && !error, error ? error.slice(0, 500) : null, completed && !error],
         );
     }
 
     async statuses(ids: number[]): Promise<MailboxStatus[]> {
         if (!ids.length) return [];
         const rows = (await ToolsDb.getQueryCallbackAsync(
-            `SELECT MailboxId, MIN(LastRunAt) AS LastRunAt, MAX(LastError) AS LastError FROM MailboxSyncStates WHERE MailboxId IN (?) GROUP BY MailboxId`,
+            `SELECT MailboxId, MIN(LastAttemptAt) AS LastAttemptAt, IF(SUM(LastSuccessAt IS NULL) > 0, NULL, MIN(LastSuccessAt)) AS LastSuccessAt,
+                MAX(LastError) AS LastError
+             FROM MailboxSyncStates WHERE MailboxId IN (?) GROUP BY MailboxId`,
             undefined,
             [ids],
         )) as any[];
-        return rows.map((r) => ({ mailboxId: r.MailboxId, lastRunAt: r.LastRunAt ?? null, error: r.LastError ?? null }));
+        return rows.map((r) => ({ mailboxId: r.MailboxId, lastAttemptAt: r.LastAttemptAt ?? null, lastSuccessAt: r.LastSuccessAt ?? null, error: r.LastError ?? null }));
     }
 
     /**
@@ -231,86 +237,81 @@ export default class MailboxMessageRepository {
     }
 
     /**
-     * Zapis wiadomości i jej położenia według `decideStore` (mailSyncRules.ts). Wiersz agenta nigdy nie traci
-     * tematu, treści ani autora: synchronizacja uzupełnia tylko puste kolumny; wyjątek to wiersz PARTIAL
-     * synchronizacji, który przy ponowieniu dostaje pełną treść. Kolizja zapisuje wiadomość pod kluczem `collisionId`.
+     * Zapis wiadomości i jej położenia według reguł `decideStore` / `decideCollision` (mailSyncRules.ts).
+     * Wiersz agenta nigdy nie traci tematu, treści ani autora: synchronizacja uzupełnia puste kolumny według planu
+     * `FillPlan`. Kolizja zapisuje wiadomość pod kluczem `collisionId`.
      */
     async storeMessage(conn: Conn, message: SyncedMessage, location: SyncedLocation, collisionId: (messageId: string) => string): Promise<StoreResult> {
         const [known] = (await ToolsDb.getQueryCallbackAsync(
-            `SELECT im.Id AS id, im.SyncStatus AS syncStatus FROM MailboxMessages mm JOIN IncomingMails im ON im.Id = mm.IncomingMailId
+            `SELECT ${MAIL_COLUMNS} FROM MailboxMessages mm JOIN IncomingMails im ON im.Id = mm.IncomingMailId
              WHERE mm.MailboxId = ? AND mm.Folder = ? AND mm.UidValidity = ? AND mm.Uid = ? FOR UPDATE`,
             conn,
             [location.mailboxId, location.folder, location.uidValidity, location.uid],
         )) as any[];
-        let current = message;
-        let decision = decideStore(message, known, await this.byMessageId(conn, message.messageId));
+        let decision = decideStore(message, known && toExisting(known), await this.byMessageId(conn, message.messageId));
         const collision = decision.action === 'collision';
-        if (collision) {
+        if (decision.action === 'collision') {
             const derived = collisionId(message.messageId);
-            // Wątek bez nagłówków odpowiedzi to sam Message-ID - po kolizji nie może dołączyć do cudzego wątku.
-            current = { ...message, messageId: derived, threadKey: message.threadKey === message.messageId ? derived : message.threadKey };
-            const twin = await this.byMessageId(conn, current.messageId);
-            // Klucz pochodny zależy od położenia, więc istniejący wiersz pod nim to ta sama wiadomość.
-            decision = twin ? { action: 'update', id: twin.id, overwrite: twin.syncStatus === 'PARTIAL' && current.status === 'COMPLETE' } : { action: 'insert' };
+            decision = decideCollision(message, derived, await this.byMessageId(conn, derived));
         }
-        let id: number;
-        if (decision.action === 'update') {
-            id = decision.id;
-            await this.fillExisting(conn, id, current, decision.overwrite);
-        } else {
-            id = await this.insert(conn, current);
-        }
+        if (decision.action === 'collision') throw new Error('Nierozstrzygnięta kolizja Message-ID.'); // tylko dla typu: decideCollision kolizji nie zwraca
+        const current = { ...message, messageId: decision.messageId, threadKey: decision.threadKey };
+        const id = decision.action === 'update' ? (await this.fillExisting(conn, decision.id, current, decision.fill), decision.id) : await this.insert(conn, current);
         await ToolsDb.getQueryCallbackAsync(
-            `INSERT IGNORE INTO MailboxMessages (MailboxId, Folder, Direction, UidValidity, Uid, IncomingMailId, InternalDate)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO MailboxMessages (MailboxId, Folder, Direction, UidValidity, Uid, IncomingMailId, InternalDate, RecipientAddresses)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE RecipientAddresses = COALESCE(RecipientAddresses, VALUES(RecipientAddresses))`,
             conn,
-            [location.mailboxId, location.folder, location.direction, location.uidValidity, location.uid, id, sqlDate(location.internalDate)],
+            [location.mailboxId, location.folder, location.direction, location.uidValidity, location.uid, id, sqlDate(location.internalDate), location.recipientAddresses],
         );
         return { incomingMailId: id, messageId: current.messageId, threadKey: current.threadKey, collision };
     }
 
     private async byMessageId(conn: Conn, messageId: string): Promise<ExistingMail | undefined> {
-        const [row] = (await ToolsDb.getQueryCallbackAsync(
-            `SELECT im.Id AS id, im.ContentHash AS contentHash, im.SyncStatus AS syncStatus,
-                (SELECT COUNT(*) FROM MailboxMessages mm WHERE mm.IncomingMailId = im.Id) AS locations
-             FROM IncomingMails im WHERE im.MessageId = ? FOR UPDATE`,
-            conn,
-            [messageId],
-        )) as any[];
-        return row && { id: row.id, contentHash: row.contentHash ?? null, syncStatus: row.syncStatus ?? null, locations: Number(row.locations) };
+        const [row] = (await ToolsDb.getQueryCallbackAsync(`SELECT ${MAIL_COLUMNS} FROM IncomingMails im WHERE im.MessageId = ? FOR UPDATE`, conn, [messageId])) as any[];
+        return row && toExisting(row);
     }
 
     private async insert(conn: Conn, m: SyncedMessage): Promise<number> {
         const result = (await ToolsDb.getQueryCallbackAsync(
-            `INSERT INTO IncomingMails (MessageId, Account, Subject, Body, \`From\`, \`To\`, Date, Cc, RecipientAddresses, InReplyTo, ReferencesHeader, ThreadKey,
+            `INSERT INTO IncomingMails (MessageId, Account, Subject, Body, \`From\`, \`To\`, Date, Cc, InReplyTo, ReferencesHeader, ThreadKey,
                 Html, Size, Attachments, ContentHash, SyncStatus, BodyTruncated)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             conn,
-            [m.messageId, m.account, m.subject, m.body, m.from, m.to, sqlDate(m.date), m.cc, m.recipientAddresses, m.inReplyTo, m.referencesHeader,
+            [m.messageId, m.account, m.subject, m.body, m.from, m.to, sqlDate(m.date), m.cc, m.inReplyTo, m.referencesHeader,
                 m.threadKey, m.html, m.size, m.attachments, m.contentHash, m.status, m.bodyTruncated ? 1 : 0],
         )) as any;
         return result.insertId;
     }
 
-    /** ThreadKey przeliczany przy każdym zapisie (rodzic mógł przyjść później); reszta tylko w puste pola. */
-    private async fillExisting(conn: Conn, id: number, m: SyncedMessage, overwrite: boolean): Promise<void> {
+    /** Wykonuje plan `FillPlan` (mailSyncRules.planFill); ThreadKey przeliczany przy każdym zapisie (rodzic mógł przyjść później). */
+    private async fillExisting(conn: Conn, id: number, m: SyncedMessage, plan: FillPlan): Promise<void> {
         const values: Record<(typeof FILL_IF_NULL)[number], unknown> = {
-            Cc: m.cc, RecipientAddresses: m.recipientAddresses, InReplyTo: m.inReplyTo, ReferencesHeader: m.referencesHeader, Html: m.html,
-            Size: m.size, Attachments: m.attachments, ContentHash: m.contentHash,
+            Cc: m.cc, InReplyTo: m.inReplyTo, ReferencesHeader: m.referencesHeader, Html: m.html, Size: m.size, Attachments: m.attachments, ContentHash: m.contentHash,
         };
-        const fill = FILL_IF_NULL.filter((c) => !overwrite || !['Html', 'Attachments', 'ContentHash', 'RecipientAddresses'].includes(c));
-        const sets = ['ThreadKey = ?', ...fill.map((c) => `${c} = COALESCE(${c}, ?)`)];
-        const params: unknown[] = [m.threadKey, ...fill.map((c) => values[c])];
-        if (!overwrite) {
-            // Treść i adresaci wyczyszczeni przez cofnięcie migracji 006 (wiersz z pismem) wracają z serwera.
-            sets.push("Body = IF(Body = '', ?, Body)", "`To` = IF(`To` = '', ?, `To`)");
-            params.push(m.body, m.to);
+        const fill = FILL_IF_NULL.filter((c) => !plan.overwrite || !['Html', 'Attachments', 'ContentHash'].includes(c));
+        const sets = ['ThreadKey = ?', 'SyncStatus = ?', ...fill.map((c) => `${c} = COALESCE(${c}, ?)`)];
+        const params: unknown[] = [m.threadKey, plan.syncStatus, ...fill.map((c) => values[c])];
+        if (plan.refillBody) {
+            sets.push('Body = ?', 'BodyTruncated = ?');
+            params.push(m.body, m.bodyTruncated ? 1 : 0);
         }
-        if (overwrite) {
-            // Wiersz PARTIAL jest nasz (z samej koperty): treść z ponownego pobrania zastępuje pustą.
-            sets.push('Subject = ?', 'Body = ?', '`From` = ?', '`To` = ?', 'Html = ?', 'Attachments = ?', 'ContentHash = ?', 'RecipientAddresses = ?', 'BodyTruncated = ?', "SyncStatus = 'COMPLETE'");
-            params.push(m.subject, m.body, m.from, m.to, m.html, m.attachments, m.contentHash, m.recipientAddresses, m.bodyTruncated ? 1 : 0);
+        if (plan.refillTo) {
+            sets.push('`To` = ?');
+            params.push(m.to);
+        }
+        if (plan.overwrite) {
+            sets.push('Subject = ?', 'Body = ?', '`From` = ?', '`To` = ?', 'Html = ?', 'Attachments = ?', 'ContentHash = ?', 'BodyTruncated = ?');
+            params.push(m.subject, m.body, m.from, m.to, m.html, m.attachments, m.contentHash, m.bodyTruncated ? 1 : 0);
         }
         await ToolsDb.getQueryCallbackAsync(`UPDATE IncomingMails SET ${sets.join(', ')} WHERE Id = ?`, conn, [...params, id]);
     }
 }
+
+const MAIL_COLUMNS = `im.Id AS id, im.MessageId AS messageId, im.ContentHash AS contentHash, im.SyncStatus AS syncStatus,
+    (SELECT COUNT(*) FROM MailboxMessages l WHERE l.IncomingMailId = im.Id) AS locations, im.Body = '' AS bodyEmpty, im.\`To\` = '' AS toEmpty`;
+
+const toExisting = (r: any): ExistingMail => ({
+    id: r.id, messageId: r.messageId, contentHash: r.contentHash ?? null, syncStatus: r.syncStatus ?? null,
+    locations: Number(r.locations), bodyEmpty: !!Number(r.bodyEmpty), toEmpty: !!Number(r.toEmpty),
+});

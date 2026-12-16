@@ -10,7 +10,7 @@ import CorrespondenceValidator from './CorrespondenceValidator';
 import { connectMailbox, MailGateway, MailGatewayFactory } from './ImapMailboxGateway';
 import { AttachmentMeta } from './mailHeaders';
 import MailSyncController from './MailSyncController';
-import { matchSentLetter, SentMatch, warsawDay } from './matchSentLetter';
+import { matchSentLetter, pickOutLocation, SentMatch, warsawDay } from './matchSentLetter';
 
 /** Budżet synchronizacji z ekranu: limit żądania Heroku to 30 s. */
 const SCREEN_SYNC_BUDGET_MS = 20_000;
@@ -52,7 +52,7 @@ export function canDisplayInline(contentType: string, firstBytes: Buffer): boole
     return !!MAGIC[contentType.toLowerCase()]?.(firstBytes);
 }
 
-/** Adresy odbiorców z koperty IMAP (kolumna RecipientAddresses), nigdy z tekstu Do/DW z nazwami wyświetlanymi. */
+/** Adresy odbiorców z koperty IMAP danej kopii (MailboxMessages.RecipientAddresses), nigdy z tekstu Do/DW z nazwami wyświetlanymi. */
 const recipients = (stored: string | null | undefined) => String(stored ?? '').split(' ').filter((a) => a.includes('@'));
 
 const parseAttachments = (json: string | null): AttachmentMeta[] => {
@@ -73,6 +73,12 @@ function caseLabel(row: any): string {
     const display = row.parentNumber !== null && row.parentNumber !== undefined ? `S${num(row.parentNumber)}.${num(row.subCaseNumber ?? row.number)}` : `S${num(row.number)}`;
     return `${base} | ${display} ${row.name ?? ''}`.trim();
 }
+
+/** Czas ostatniej próby i ostatniej zakończonej synchronizacji; "Zsynchronizowano" ekran pokazuje tylko z drugiego. */
+const syncTimes = (state?: { lastAttemptAt: Date | null; lastSuccessAt: Date | null }) => ({
+    lastAttemptAt: state?.lastAttemptAt ? new Date(state.lastAttemptAt).toISOString() : null,
+    lastSuccessAt: state?.lastSuccessAt ? new Date(state.lastSuccessAt).toISOString() : null,
+});
 
 /** Agent systemowy (token agenta, nie agent osoby): synchronizacja i stare trasy skilla bez reguły skrzynek osoby. */
 const isSystemAgent = (user: UserData | undefined) => user?.systemEmail === AGENT_SYSTEM_EMAIL && !user.isPersonAgent;
@@ -119,7 +125,7 @@ export default class CorrespondenceController {
         return {
             mailboxes: boxes.map((b) => {
                 const state = states.get(b.mailboxId);
-                return { id: b.mailboxId, address: b.address, lastRunAt: state?.lastRunAt ? new Date(state.lastRunAt).toISOString() : null, error: state?.lastError ?? null };
+                return { id: b.mailboxId, address: b.address, ...syncTimes(state), error: state?.error ?? null };
             }),
         };
     }
@@ -138,7 +144,8 @@ export default class CorrespondenceController {
         const wantsReview = groups.some((g) => g.toReview);
         const rows = await this.deps.repo.listThreads(groups, readable, scope, LIST_LIMIT);
         const preferred = groups.length === 1 ? groups[0] : undefined;
-        let dtos = await this.toDtos(rows, readable, scope, { preferred, withMatch: groups.some((g) => g.folder === 'SENT') });
+        let dtos = await this.toDtos(rows, readable, scope, { preferred, mailboxId: preferred?.mailboxId, withMatch: groups.some((g) => g.folder === 'SENT') });
+        // Bez wskazanej skrzynki i przy kilku kopiach w Wysłanych propozycji nie ma (pickOutLocation).
         // "Tylko do sprawdzenia": propozycje pism (HIGH i LOW) wśród Wysłanych.
         if (wantsReview) dtos = dtos.filter((d) => d._sentMatch && ['HIGH', 'LOW'].includes(d._sentMatch.level));
         return dtos;
@@ -147,13 +154,15 @@ export default class CorrespondenceController {
         return this.shared.list(user, scope, body);
     }
 
-    async thread(user: UserData | undefined, scope: ProjectScope | undefined, id: number) {
+    /** `viewedMailbox`: skrzynka wybrana na ekranie - z jej kopii w Wysłanych liczona jest propozycja pisma. */
+    async thread(user: UserData | undefined, scope: ProjectScope | undefined, id: number, viewedMailbox?: unknown) {
+        const mailboxId = CorrespondenceValidator.optionalMailboxId(viewedMailbox);
         const readable = await this.deps.readableMailboxIds(user);
         // Obca albo nieistniejąca wiadomość to 404, nie 403: nie zdradzamy, że istnieje.
         if (!(await this.deps.repo.visibleMessage(id, readable))) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
         const rows = await this.deps.repo.threadMessages(id, readable);
         const locations = await this.deps.repo.locations(rows.map((r) => r.id), readable);
-        const messages = (await this.toDtos(rows, readable, scope, { withMatch: true, locations })).map((dto, i) => ({
+        const messages = (await this.toDtos(rows, readable, scope, { withMatch: true, locations, mailboxId })).map((dto, i) => ({
             ...dto,
             body: rows[i].body ?? '',
             html: rows[i].html ?? null,
@@ -164,15 +173,15 @@ export default class CorrespondenceController {
         }));
         return { messages };
     }
-    static thread(user: UserData | undefined, scope: ProjectScope | undefined, id: number) {
-        return this.shared.thread(user, scope, id);
+    static thread(user: UserData | undefined, scope: ProjectScope | undefined, id: number, viewedMailbox?: unknown) {
+        return this.shared.thread(user, scope, id, viewedMailbox);
     }
 
     private async toDtos(
         rows: MessageRow[],
         readable: number[],
         scope: ProjectScope | undefined,
-        opts: { preferred?: ListCriteria; withMatch: boolean; locations?: LocationRow[] },
+        opts: { preferred?: ListCriteria; mailboxId?: number; withMatch: boolean; locations?: LocationRow[] },
     ) {
         const { repo } = this.deps;
         const ids = rows.map((r) => r.id);
@@ -185,12 +194,12 @@ export default class CorrespondenceController {
         const caseIdOf = (row: MessageRow) => row.caseId ?? letterCaseOf(row);
         const cases = new Map((await repo.cases([...new Set(rows.map(caseIdOf).filter((c): c is number => !!c))], scope)).map((c) => [c.id, c]));
 
-        const matches = opts.withMatch ? await this.sentMatches(rows, locations, mailboxes, scope) : new Map<number, SentMatch>();
+        const matches = opts.withMatch ? await this.sentMatches(rows, locations, mailboxes, scope, opts.mailboxId) : new Map<number, SentMatch>();
 
         return rows.map((row) => {
             const own = locations.filter((l) => l.incomingMailId === row.id);
             const wanted = opts.preferred?.folder ? (opts.preferred.folder === 'SENT' ? 'OUT' : 'IN') : undefined;
-            const primary = own.find((l) => !l.deletedAt && (!wanted || l.direction === wanted) && (!opts.preferred?.mailboxId || l.mailboxId === opts.preferred.mailboxId)) ?? own[0];
+            const primary = own.find((l) => !l.deletedAt && (!wanted || l.direction === wanted) && (!opts.mailboxId || l.mailboxId === opts.mailboxId)) ?? own[0];
             const mailbox: MailboxRow | undefined = primary && mailboxes.get(primary.mailboxId);
             const state = primary && states.get(primary.mailboxId);
             const caseRow = cases.get(caseIdOf(row) ?? -1);
@@ -210,8 +219,8 @@ export default class CorrespondenceController {
                     projectId: mailbox.projectId ?? mailbox.projectDbId,
                     projectOurId: mailbox.projectOurId,
                     contractId: mailbox.contractId,
-                    lastRunAt: state?.lastRunAt ? new Date(state.lastRunAt).toISOString() : null,
-                    lastError: state?.lastError ?? null,
+                    ...syncTimes(state),
+                    lastError: state?.error ?? null,
                 },
                 _letters: letters.filter((l) => l.incomingMailId === row.id).map((l) => ({ id: l.id, number: l.number })),
                 // fromLetter: sprawa wynika z pisma - odpiąć ją można tylko w piśmie, nie w mailu.
@@ -221,36 +230,38 @@ export default class CorrespondenceController {
         });
     }
 
-    /** Propozycje dla wiadomości z położeniem w Wysłanych: kandydaci pobierani raz na projekt skrzynki. */
-    private async sentMatches(rows: MessageRow[], locations: LocationRow[], mailboxes: Map<number, MailboxRow>, scope: ProjectScope | undefined) {
+    /**
+     * Propozycje dla wiadomości z kopią w Wysłanych. Projekt, kandydaci i adresaci pochodzą z jednej kopii
+     * (`pickOutLocation`: skrzynka oglądana albo jedyna kopia). Kandydaci pobierani raz na projekt skrzynki.
+     */
+    private async sentMatches(rows: MessageRow[], locations: LocationRow[], mailboxes: Map<number, MailboxRow>, scope: ProjectScope | undefined, mailboxId?: number) {
         const result = new Map<number, SentMatch>();
-        const outRows = rows.filter((r) => locations.some((l) => l.incomingMailId === r.id && l.direction === 'OUT' && !l.deletedAt));
-        const byProject = new Map<number, { rows: MessageRow[]; minDay: string }>();
-        for (const row of outRows) {
-            const loc = locations.find((l) => l.incomingMailId === row.id && l.direction === 'OUT' && !l.deletedAt)!;
-            const projectDbId = mailboxes.get(loc.mailboxId)?.projectDbId;
-            if (!projectDbId) continue;
+        const byProject = new Map<number, { rows: { row: MessageRow; loc: LocationRow }[]; minDay: string }>();
+        for (const row of rows) {
+            const loc = pickOutLocation(locations.filter((l) => l.incomingMailId === row.id), mailboxId);
+            const projectDbId = loc && mailboxes.get(loc.mailboxId)?.projectDbId;
+            if (!loc || !projectDbId) continue;
             const day = warsawDay(new Date(row.date));
             const entry = byProject.get(projectDbId) ?? { rows: [], minDay: day };
-            entry.rows.push(row);
+            entry.rows.push({ row, loc });
             if (day < entry.minDay) entry.minDay = day;
             byProject.set(projectDbId, entry);
         }
         for (const [projectDbId, entry] of byProject) {
             // Kandydaci tylko z pism, które wołający widzi: propozycja nie może zdradzić numeru cudzego pisma.
             const candidates = await this.deps.repo.sentCandidates(projectDbId, entry.minDay, scope);
-            for (const row of entry.rows) result.set(row.id, this.matchOne(row, candidates));
+            for (const { row, loc } of entry.rows) result.set(row.id, this.matchOne(row, loc.recipientAddresses, candidates));
         }
         return result;
     }
 
-    private matchOne(row: Pick<MessageRow, 'id' | 'date' | 'subject' | 'attachments' | 'recipientAddresses'>, candidates: SentCandidateRow[]): SentMatch {
+    private matchOne(row: Pick<MessageRow, 'id' | 'date' | 'subject' | 'attachments'>, recipientAddresses: string | null, candidates: SentCandidateRow[]): SentMatch {
         const attachments = parseAttachments(row.attachments);
         const day = warsawDay(new Date(row.date));
         const earliest = new Date(`${day}T00:00:00Z`);
         earliest.setUTCDate(earliest.getUTCDate() - 60);
         return matchSentLetter(
-            { id: row.id, day, subject: row.subject, attachmentNames: attachments.map((a) => a.filename), recipients: recipients(row.recipientAddresses), hasPdf: attachments.some(isPdf) },
+            { id: row.id, day, subject: row.subject, attachmentNames: attachments.map((a) => a.filename), recipients: recipients(recipientAddresses), hasPdf: attachments.some(isPdf) },
             candidates.filter((c) => c.creationDay >= earliest.toISOString().slice(0, 10)),
         );
     }
@@ -338,23 +349,24 @@ export default class CorrespondenceController {
      * i zapisuje status "Wysłany", datę nadania (data maila w Europe/Warsaw) oraz powiązanie z mailem. Idempotentne.
      */
     async confirmSent(user: UserData | undefined, scope: ProjectScope | undefined, id: number, body: unknown) {
-        const { letterId } = CorrespondenceValidator.confirmRequest(body);
+        const { letterId, mailboxId } = CorrespondenceValidator.confirmRequest(body);
         const readable = await this.deps.readableMailboxIds(user);
         await this.deps.scope.assertLetterInScope(letterId, scope);
         return this.deps.transaction(async (conn) => {
             const { repo } = this.deps;
             const letter = await repo.lockLetter(conn, letterId);
             if (!letter || !letter.IsOur) throw new CorrespondenceError('Nie znaleziono naszego pisma.', 404);
-            // Najpierw skrzynka projektu PISMA: także odpowiedź "już potwierdzone" wymaga widocznego położenia w jej Wysłanych.
-            const location = letter.ProjectId ? await repo.visibleOutLocation(conn, id, readable, letter.ProjectId) : undefined;
-            if (!location) throw new CorrespondenceError('Ta wiadomość nie leży w Wysłanych czytelnej skrzynki projektu tego pisma.', 409);
+            // Najpierw kopia w Wysłanych skrzynki projektu PISMA (ta sama reguła wyboru co w propozycji): także odpowiedź
+            // "już potwierdzone" jej wymaga, a adresaci do dopasowania pochodzą z tej kopii.
+            const location = letter.ProjectId ? pickOutLocation(await repo.visibleOutLocations(conn, id, readable, letter.ProjectId), mailboxId) : undefined;
+            if (!location) throw new CorrespondenceError('Ta wiadomość nie leży (jednoznacznie) w Wysłanych czytelnej skrzynki projektu tego pisma.', 409);
             if (/anul|cancel/i.test(letter.Status)) throw new CorrespondenceError('Pismo jest anulowane.', 409);
             if (letter.IncomingMailId === id && letter.Status === 'Wysłany') return { id, letterId, status: 'Wysłany', alreadyConfirmed: true };
             const mail = await repo.mailForMatch(id, conn);
             if (!mail) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
             const day = warsawDay(new Date(mail.date));
             const candidates = await repo.sentCandidates(letter.ProjectId!, day, scope, conn);
-            const match = this.matchOne(mail, candidates);
+            const match = this.matchOne(mail, location.recipientAddresses, candidates);
             if (match.letterId !== letterId || !['HIGH', 'LOW'].includes(match.level))
                 throw new CorrespondenceError(`Dopasowanie pisma do maila nie jest już jednoznaczne (${match.reasons.join(' ')}). Odśwież widok.`, 409);
             await repo.markLetterSent(conn, letterId, id, day, user!.enviId);

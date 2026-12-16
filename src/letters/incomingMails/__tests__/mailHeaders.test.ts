@@ -64,8 +64,9 @@ describe('klucze tozsamosci', () => {
         expect(contentHash({ ...mail, attachments: [{ filename: 'a.pdf', size: 800 }] })).not.toBe(a);
         expect(contentHash({ ...mail, messageId: '<b@x>' })).not.toBe(a);
     });
-    test('klucz kolizji zalezy od polozenia', () => {
-        expect(collisionMessageId('<a>', 1, '5', 7)).not.toBe(collisionMessageId('<a>', 1, '5', 8));
+    test('klucz kolizji zalezy od polozenia, takze od folderu (runda 3 pkt 6)', () => {
+        expect(collisionMessageId('<a>', 1, 'INBOX', '5', 7)).not.toBe(collisionMessageId('<a>', 1, 'INBOX', '5', 8));
+        expect(collisionMessageId('<a>', 1, 'INBOX', '5', 7)).not.toBe(collisionMessageId('<a>', 1, 'Sent', '5', 7));
     });
 });
 

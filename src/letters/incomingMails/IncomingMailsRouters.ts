@@ -107,7 +107,7 @@ app.post('/correspondenceMessages', async (req: Request, res: Response, next) =>
 
 app.get('/correspondenceMessages/:id', async (req: Request, res: Response, next) => {
     try {
-        res.send(await CorrespondenceController.thread(user(req), req.projectScope, messageId(req)));
+        res.send(await CorrespondenceController.thread(user(req), req.projectScope, messageId(req), req.query.mailboxId));
     } catch (error) {
         next(error);
     }

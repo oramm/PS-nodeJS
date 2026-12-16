@@ -80,7 +80,12 @@ export default class CorrespondenceValidator {
         return { letterId: this.positiveInt(b?.letterId, 'letterId'), unlink: b?.unlink === true };
     }
 
-    static confirmRequest(body: unknown): { letterId: number } {
-        return { letterId: this.positiveInt((body as any)?.letterId, 'letterId') };
+    /** `mailboxId`: skrzynka, której kopię w Wysłanych osoba ogląda; bez niej wiadomość musi mieć jedną kopię w projekcie pisma. */
+    static confirmRequest(body: unknown): { letterId: number; mailboxId?: number } {
+        return { letterId: this.positiveInt((body as any)?.letterId, 'letterId'), mailboxId: this.optionalMailboxId((body as any)?.mailboxId) };
+    }
+
+    static optionalMailboxId(raw: unknown): number | undefined {
+        return raw === undefined || raw === null || raw === '' ? undefined : this.positiveInt(raw, 'mailboxId');
     }
 }

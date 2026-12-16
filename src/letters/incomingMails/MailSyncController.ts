@@ -50,10 +50,11 @@ export type MailSyncDeps = {
     now: () => number;
 };
 
-export type MailSyncMailboxReport = { id: number; address: string; lastRunAt: Date | null; error: string | null; busy: boolean };
-export type MailSyncReport = { mailboxes: MailSyncMailboxReport[]; remaining: number };
+export type MailSyncMailboxReport = { id: number; address: string; lastAttemptAt: Date | null; lastSuccessAt: Date | null; error: string | null; busy: boolean };
+/** `remaining`: skrzynki niedokończone; `held`: z nich te, w których serwer nie oddał wiadomości (ponowienie nic nie da od razu). */
+export type MailSyncReport = { mailboxes: MailSyncMailboxReport[]; remaining: number; held: number };
 
-type FolderOutcome = { done: boolean; busy: boolean };
+type FolderOutcome = { done: boolean; busy: boolean; held: boolean };
 type FolderContext = { gateway: MailGateway; mailbox: SyncMailbox; folder: string; direction: 'IN' | 'OUT'; uidValidity: string; conn: mysql.PoolConnection };
 
 async function onConnection<T>(conn: mysql.PoolConnection, work: (conn: mysql.PoolConnection) => Promise<T>): Promise<T> {
@@ -106,6 +107,7 @@ export default class MailSyncController {
         const mailboxes = await this.deps.store.syncableMailboxes(mailboxIds);
         const busy = new Set<number>();
         let remaining = 0;
+        let held = 0;
         for (const mailbox of mailboxes) {
             if (this.deps.now() >= deadline) {
                 remaining++;
@@ -114,17 +116,20 @@ export default class MailSyncController {
             const outcome = await this.syncMailbox(mailbox, deadline);
             if (outcome.busy) busy.add(mailbox.id);
             if (!outcome.done) remaining++;
+            if (outcome.held) held++;
         }
         const statuses = new Map<number, MailboxStatus>((await this.deps.store.statuses(mailboxes.map((m) => m.id))).map((s) => [s.mailboxId, s]));
         return {
             mailboxes: mailboxes.map((m) => ({
                 id: m.id,
                 address: m.address,
-                lastRunAt: statuses.get(m.id)?.lastRunAt ?? null,
+                lastAttemptAt: statuses.get(m.id)?.lastAttemptAt ?? null,
+                lastSuccessAt: statuses.get(m.id)?.lastSuccessAt ?? null,
                 error: statuses.get(m.id)?.error ?? null,
                 busy: busy.has(m.id),
             })),
             remaining,
+            held,
         };
     }
 
@@ -136,27 +141,33 @@ export default class MailSyncController {
             const message = describeError(error);
             console.error(`[MAILSYNC] ${mailbox.code}: logowanie nieudane: ${message}`);
             await this.deps.store.recordRun(undefined, mailbox.id, INBOX, message);
-            return { done: true, busy: false };
+            return { done: true, busy: false, held: false };
         }
         let done = true;
         let busy = false;
+        let held = false;
         try {
             const sent = await gateway.sentFolderPath().catch(() => 'Sent');
             for (const [folder, direction] of [[INBOX, 'IN'], [sent, 'OUT']] as const) {
+                if (this.deps.now() >= deadline) {
+                    done = false; // następny folder w kolejnym przebiegu, nie po budżecie
+                    break;
+                }
                 const outcome = await this.syncFolder(gateway, mailbox, folder, direction, deadline);
                 done &&= outcome.done;
                 busy ||= outcome.busy;
+                held ||= outcome.held;
             }
         } finally {
             await gateway.logout();
         }
-        return { done, busy };
+        return { done, busy, held };
     }
 
     private async syncFolder(gateway: MailGateway, mailbox: SyncMailbox, folder: string, direction: 'IN' | 'OUT', deadline: number): Promise<FolderOutcome> {
         const { store } = this.deps;
         const lock = await store.tryLock(lockName(mailbox.id, folder));
-        if (!lock) return { done: false, busy: true };
+        if (!lock) return { done: false, busy: true, held: false };
         const conn = lock.conn;
         try {
             const opened = await gateway.openReadOnly(folder);
@@ -170,75 +181,72 @@ export default class MailSyncController {
             for (const uid of await store.partialUids(conn, mailbox.id, folder, opened.uidValidity, PARTIAL_RETRY)) {
                 if (this.deps.now() >= deadline) return this.stopOnBudget(conn, mailbox, folder);
                 await store.markRetried(conn, mailbox.id, folder, opened.uidValidity, uid);
-                await this.processUids(ctx, [uid], false, deadline);
+                await this.processUids(ctx, [uid], deadline);
+            }
+
+            // Nowe UID-y. Kursor nie mija UID-u, którego serwer nie oddał (`held`), ale dalsze UID-y są zapisywane;
+            // w kolejnych przebiegach UID-y już zapisane (mają położenie) nie są pobierane drugi raz.
+            const known = new Set(await store.liveUids(conn, mailbox.id, folder, opened.uidValidity));
+            const uids = (await gateway.searchUidsFrom(state.lastUid + 1)).filter((uid) => uid > state!.lastUid);
+            const settled = new Set(uids.filter((uid) => known.has(uid)));
+            const held: number[] = [];
+            let cursor = state.lastUid;
+            for (let i = 0; i < uids.length; i += BATCH) {
+                if (this.deps.now() >= deadline) return this.stopOnBudget(conn, mailbox, folder, held);
+                const batch = uids.slice(i, i + BATCH);
+                const result = await this.processUids(ctx, batch.filter((uid) => !settled.has(uid)), deadline);
+                result.settled.forEach((uid) => settled.add(uid));
+                held.push(...result.held);
+                const next = safeCursor(uids.slice(0, i + BATCH), settled, state.lastUid);
+                if (next > cursor) await store.advanceCursor(conn, mailbox.id, folder, opened.uidValidity, (cursor = next));
+                if (result.outOfTime) return this.stopOnBudget(conn, mailbox, folder, held);
             }
 
             // Wykrywanie usuniętych liczy się tylko z listy UID pobranej w tym samym przebiegu, pod blokadą.
-            const uids = (await gateway.searchUidsFrom(state.lastUid + 1)).filter((uid) => uid > state!.lastUid);
-            let cursor = state.lastUid;
-            let held: string | null = null;
-            for (let i = 0; i < uids.length; i += BATCH) {
-                const result = await this.processUids(ctx, uids.slice(i, i + BATCH), true, deadline, cursor);
-                cursor = result.cursor;
-                if (result.held) {
-                    held = result.held;
-                    break; // kursor stoi przed nierozliczonym UID - dalsze partie i tak nie przesuną go dalej
-                }
-                if (result.outOfTime) return this.stopOnBudget(conn, mailbox, folder);
-            }
-
             const present = new Set(await gateway.searchAllUids());
             const gone = (await store.liveUids(conn, mailbox.id, folder, opened.uidValidity)).filter((uid) => !present.has(uid));
             if (gone.length) await store.markDeleted(conn, mailbox.id, folder, opened.uidValidity, gone);
-            await store.recordRun(conn, mailbox.id, folder, held);
-            return { done: true, busy: false };
+            await store.recordRun(conn, mailbox.id, folder, heldMessage(held), !held.length);
+            return { done: !held.length, busy: false, held: held.length > 0 };
         } catch (error) {
             const message = describeError(error);
             console.error(`[MAILSYNC] ${mailbox.code}/${folder}: ${message}`);
             await store.recordRun(conn, mailbox.id, folder, message).catch(() => undefined);
-            return { done: true, busy: false };
+            return { done: true, busy: false, held: false };
         } finally {
             await lock.release().catch(() => undefined);
         }
     }
 
-    /** Budżet wyczerpany: kursor jest zapisany, następny przebieg dokończy; LastRunAt przesuwa skrzynkę w kolejce. */
-    private async stopOnBudget(conn: mysql.PoolConnection, mailbox: SyncMailbox, folder: string): Promise<FolderOutcome> {
-        await this.deps.store.recordRun(conn, mailbox.id, folder, null);
-        return { done: false, busy: false };
+    /** Budżet wyczerpany: kursor jest zapisany, następny przebieg dokończy; LastAttemptAt przesuwa skrzynkę w kolejce. */
+    private async stopOnBudget(conn: mysql.PoolConnection, mailbox: SyncMailbox, folder: string, held: number[] = []): Promise<FolderOutcome> {
+        await this.deps.store.recordRun(conn, mailbox.id, folder, heldMessage(held));
+        return { done: false, busy: false, held: held.length > 0 };
     }
 
     /**
-     * Zapisuje partię i przesuwa kursor tylko do najwyższego UID, przed którym wszystko jest zapisane albo
-     * potwierdzone jako usunięte. UID, którego FETCH nie zwrócił, jest sprawdzany ponownym UID SEARCH pod tą
-     * samą blokadą: nadal istnieje -> kursor zostaje przed nim (`held`), wiadomość wróci w następnym przebiegu.
+     * Zapisuje partię. Rozliczone (`settled`) są UID-y zapisane i te, których - według ponownego UID SEARCH pod tą
+     * samą blokadą - już nie ma na serwerze. UID, którego FETCH nie zwrócił, a który nadal istnieje, trafia do `held`.
      * Budżet czasu sprawdzany przed każdą wiadomością.
      */
-    private async processUids(ctx: FolderContext, uids: number[], advance: boolean, deadline: number, cursor = 0) {
-        const metas = await ctx.gateway.fetchMeta(uids);
+    private async processUids(ctx: FolderContext, uids: number[], deadline: number) {
         const settled = new Set<number>();
-        let outOfTime = false;
+        const held: number[] = [];
+        if (!uids.length) return { settled, held, outOfTime: false };
+        const metas = await ctx.gateway.fetchMeta(uids);
         for (const meta of metas) {
-            if (this.deps.now() >= deadline) {
-                outOfTime = true;
-                break;
-            }
+            if (this.deps.now() >= deadline) return { settled, held, outOfTime: true };
             await this.storeOne(ctx, meta);
             settled.add(meta.uid);
         }
-        let held: string | null = null;
-        if (!outOfTime) {
-            const missing = uids.filter((uid) => !metas.some((m) => m.uid === uid));
-            const stillThere = new Set(await ctx.gateway.searchExisting(missing));
-            for (const uid of missing) if (!stillThere.has(uid)) settled.add(uid);
-            if (stillThere.size) {
-                held = `Serwer nie oddał wiadomości UID ${[...stillThere].join(', ')}; ponowienie w następnym przebiegu.`;
-                console.error(`[MAILSYNC] ${ctx.mailbox.code}/${ctx.folder}: ${held}`);
-            }
+        const missing = uids.filter((uid) => !metas.some((m) => m.uid === uid));
+        const stillThere = new Set(missing.length ? await ctx.gateway.searchExisting(missing) : []);
+        for (const uid of missing) {
+            if (stillThere.has(uid)) held.push(uid);
+            else settled.add(uid);
         }
-        const next = safeCursor(uids, settled, cursor);
-        if (advance && next > cursor) await this.deps.store.advanceCursor(ctx.conn, ctx.mailbox.id, ctx.folder, ctx.uidValidity, next);
-        return { cursor: next, held, outOfTime };
+        if (held.length) console.error(`[MAILSYNC] ${ctx.mailbox.code}/${ctx.folder}: ${heldMessage(held)}`);
+        return { settled, held, outOfTime: false };
     }
 
     /**
@@ -265,10 +273,14 @@ export default class MailSyncController {
 
     private async save(ctx: FolderContext, meta: RawMeta, message: SyncedMessage): Promise<void> {
         const { store } = this.deps;
-        const location = { mailboxId: ctx.mailbox.id, folder: ctx.folder, direction: ctx.direction, uidValidity: ctx.uidValidity, uid: meta.uid, internalDate: validDate(meta.internalDate) };
+        const list = (v: unknown) => (Array.isArray(v) ? v : []);
+        const location = {
+            mailboxId: ctx.mailbox.id, folder: ctx.folder, direction: ctx.direction, uidValidity: ctx.uidValidity, uid: meta.uid,
+            internalDate: validDate(meta.internalDate), recipientAddresses: envelopeAddresses(list(meta.envelope?.to), list(meta.envelope?.cc)).join(' '),
+        };
         const collisionId = (id: string) => {
             console.error(`[MAILSYNC] Kolizja Message-ID ${id}: ta sama wartość u różnych wiadomości, zapis pod kluczem pochodnym.`);
-            return collisionMessageId(id, ctx.mailbox.id, ctx.uidValidity, meta.uid);
+            return collisionMessageId(id, ctx.mailbox.id, ctx.folder, ctx.uidValidity, meta.uid);
         };
         for (let attempt = 1; ; attempt++) {
             try {
@@ -291,36 +303,42 @@ export default class MailSyncController {
 
     /** Koperta i treść z IMAP; pobieranie przed transakcją SQL, więc transakcja nie czeka na sieć. */
     private async readMessage(ctx: FolderContext, meta: RawMeta): Promise<SyncedMessage> {
+        // Bez struktury nie wiadomo, czy wiadomość ma treść: sama koperta (PARTIAL), nie pusta treść jako COMPLETE.
+        if (!meta.bodyStructure) throw new Error('Serwer nie oddał struktury wiadomości.');
         const message = this.envelopeOnly(ctx, meta);
         const summary = attachmentsFromBodyStructure(meta.bodyStructure as any);
-        let body = '';
+        let plain = '';
         let html: string | null = null;
         let truncated = false;
         try {
             if (summary.textPart) {
                 const got = await ctx.gateway.downloadText(meta.uid, summary.textPart.part, MAX_PART_BYTES);
-                body = got.text;
+                plain = got.text;
                 truncated ||= got.truncated;
             }
             if (summary.htmlPart) {
                 const got = await ctx.gateway.downloadText(meta.uid, summary.htmlPart.part, MAX_PART_BYTES);
                 html = got.text;
                 truncated ||= got.truncated;
-                if (!body) body = htmlToSearchText(html);
             }
         } catch (error) {
             // Nic nie ginie po cichu: sama koperta z oznaczeniem PARTIAL, treść wróci przy następnym przebiegu.
             console.error(`[MAILSYNC] ${ctx.mailbox.code}/${ctx.folder} UID ${meta.uid}: treść niepobrana: ${describeError(error)}`);
             return { ...message, attachments: attachmentsJson(summary.attachments) };
         }
-        const hash = contentHash({
-            messageId: message.messageId,
-            from: message.from,
-            date: message.date,
-            subject: message.subject,
-            text: body || html || '',
-            attachments: summary.attachments,
-        });
+        // Odcisk z właściwej części MIME (text/plain, a w braku - surowy text/html, nie tekst wyszukiwarki).
+        // Treść ucięta nie daje odcisku: taka wiadomość z żadną inną się nie łączy (decideStore).
+        const hash = truncated
+            ? null
+            : contentHash({
+                  messageId: message.messageId,
+                  from: message.from,
+                  date: message.date,
+                  subject: message.subject,
+                  text: summary.textPart ? plain : html ?? '',
+                  attachments: summary.attachments,
+              });
+        const body = summary.textPart ? plain : html ? htmlToSearchText(html) : '';
         return { ...message, body, html, bodyTruncated: truncated, attachments: attachmentsJson(summary.attachments), contentHash: hash, status: 'COMPLETE' };
     }
 
@@ -344,7 +362,6 @@ export default class MailSyncController {
             from: clip(from, 255),
             to: clip(formatAddresses(list(envelope.to)), 1000),
             cc: clip(formatAddresses(list(envelope.cc)), 1000),
-            recipientAddresses: envelopeAddresses(list(envelope.to), list(envelope.cc)).join(' '),
             date,
             inReplyTo: inReplyTo ? clip(inReplyTo, 255) : null,
             referencesHeader: references.length ? clip(references.join(' '), 60000) : null,
@@ -359,3 +376,6 @@ export default class MailSyncController {
         };
     }
 }
+
+const heldMessage = (held: number[]) =>
+    held.length ? `Serwer nie oddał wiadomości UID ${held.join(', ')}; kursor stoi przed nią, ponowienie w następnym przebiegu.` : null;

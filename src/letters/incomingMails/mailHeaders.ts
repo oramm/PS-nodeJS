@@ -50,14 +50,15 @@ export function syntheticMessageId(input: SyntheticIdInput): string {
 }
 
 /** Klucz pochodny przy kolizji Message-ID z inną wiadomością (patrz MailSyncController). */
-export function collisionMessageId(messageId: string, mailboxId: number, uidValidity: string, uid: number): string {
-    return `<${sha('sha1', `${messageId}|${mailboxId}|${uidValidity}|${uid}`)}@ps.collision>`;
+export function collisionMessageId(messageId: string, mailboxId: number, folder: string, uidValidity: string, uid: number): string {
+    return `<${sha('sha1', `${messageId}|${mailboxId}|${folder}|${uidValidity}|${uid}`)}@ps.collision>`;
 }
 
 /**
  * Odcisk treści: odróżnia dwie różne wiadomości z tym samym Message-ID. Bez rozmiaru całej wiadomości
  * (kopia w Odebranych i w Wysłanych różni się dopisanymi nagłówkami `Received`), za to ze zdekodowaną
- * treścią tekstową (text/plain, a w braku - text/html) i listą załączników (nazwa i rozmiar).
+ * treścią właściwej części MIME (text/plain, a w braku - surowy text/html, przed zamianą na tekst wyszukiwarki,
+ * więc różne adresy linków dają różne odciski) i listą załączników (nazwa i rozmiar).
  */
 export function contentHash(input: {
     messageId: string;

@@ -4,18 +4,22 @@ jest.mock('../../../mailboxes/MailboxPasswordService', () => ({ mailboxPassword:
 import MailSyncController, { MailSyncDeps, MailSyncStore } from '../MailSyncController';
 import { MailGateway, RawMeta } from '../ImapMailboxGateway';
 import { SyncedLocation, SyncedMessage, SyncMailbox } from '../MailboxMessageRepository';
-import { decideStore } from '../mailSyncRules';
+import { decideCollision, decideStore, ExistingMail } from '../mailSyncRules';
+
+type Row = { id: number; msg: SyncedMessage; syncStatus: 'COMPLETE' | 'PARTIAL' | null };
 
 const LOCK_CONN = { lock: true } as any;
 
 /**
- * Pamięciowy odpowiednik repozytorium. Decyzję zapisu (kolizja, nadpisanie PARTIAL) podejmuje ta sama funkcja
- * `decideStore` co w repozytorium; SQL (kolejka PARTIAL, przejmowanie wątków) sprawdza skrypt na MariaDB.
+ * Pamięciowy odpowiednik repozytorium. Decyzje zapisu (kolizja, klucz pochodny, uzupełnienie, SyncStatus) podejmują
+ * te same funkcje `decideStore`, `decideCollision` i `planFill` co w repozytorium - fake tylko je wykonuje;
+ * SQL (kolejka PARTIAL, przejmowanie wątków) sprawdza skrypt na MariaDB.
  */
 class FakeStore implements MailSyncStore {
-    mails = new Map<string, { id: number; msg: SyncedMessage; agent: boolean }>();
+    mails = new Map<string, Row>();
+    fetchBatches: number[][] = [];
     locations: (SyncedLocation & { mailId: number; deletedAt?: boolean })[] = [];
-    states = new Map<string, { uidValidity: string; lastUid: number; error?: string | null; runs: number }>();
+    states = new Map<string, { uidValidity: string; lastUid: number; error?: string | null; runs: number; success?: boolean }>();
     locked = new Set<string>();
     retried: number[] = [];
     conns = new Set<unknown>();
@@ -40,13 +44,17 @@ class FakeStore implements MailSyncStore {
         const s = this.states.get(this.key(m, f));
         if (s && s.uidValidity === uv) s.lastUid = Math.max(s.lastUid, uid);
     }
-    async recordRun(c: any, m: number, f: string, error: string | null) {
+    async recordRun(c: any, m: number, f: string, error: string | null, completed = false) {
         if (c) this.seen(c);
         const s = this.states.get(this.key(m, f)) ?? { uidValidity: '0', lastUid: 0, runs: 0 };
-        this.states.set(this.key(m, f), { ...s, error, runs: s.runs + 1 });
+        this.states.set(this.key(m, f), { ...s, error, runs: s.runs + 1, success: s.success || (completed && !error) });
     }
     async statuses(ids: number[]) {
-        return ids.map((id) => ({ mailboxId: id, lastRunAt: new Date(), error: [...this.states].find(([k, s]) => k.startsWith(`${id}|`) && s.error)?.[1].error ?? null }));
+        return ids.map((id) => {
+            const own = [...this.states].filter(([k]) => k.startsWith(`${id}|`)).map(([, s]) => s);
+            const success = own.length > 0 && own.every((s) => s.success);
+            return { mailboxId: id, lastAttemptAt: new Date(), lastSuccessAt: success ? new Date() : null, error: own.find((s) => s.error)?.error ?? null };
+        });
     }
     async partialUids(c: any, m: number, f: string, uv: string, limit: number) {
         this.seen(c);
@@ -61,31 +69,46 @@ class FakeStore implements MailSyncStore {
     }
     async parentThreadKey(c: any, ids: string[]) { this.seen(c); return ids.map((id) => this.mails.get(id)?.msg.threadKey).find(Boolean) ?? null; }
     async adoptChildren(c: any) { this.seen(c); /* SQL przejmowania wątków: skrypt na MariaDB (dowody-r2) */ }
+    view(r?: Row): ExistingMail | undefined {
+        return r && {
+            id: r.id, messageId: r.msg.messageId, contentHash: r.msg.contentHash, syncStatus: r.syncStatus,
+            locations: this.locations.filter((l) => l.mailId === r.id).length, bodyEmpty: r.msg.body === '', toEmpty: r.msg.to === '',
+        };
+    }
     async storeMessage(c: any, message: SyncedMessage, loc: SyncedLocation, collisionId: (id: string) => string) {
         this.seen(c);
         const at = this.locations.find((l) => l.mailboxId === loc.mailboxId && l.folder === loc.folder && l.uidValidity === loc.uidValidity && l.uid === loc.uid);
-        const view = (r?: { id: number; msg: SyncedMessage; agent: boolean }) =>
-            r && { id: r.id, contentHash: r.msg.contentHash, syncStatus: r.agent ? null : r.msg.status, locations: this.locations.filter((l) => l.mailId === r.id).length };
-        const known = at && view(this.byId(at.mailId));
-        let current = message;
-        let decision = decideStore(message, known, view(this.mails.get(message.messageId)));
+        let decision = decideStore(message, this.view(at && this.byId(at.mailId)), this.view(this.mails.get(message.messageId)));
         const collision = decision.action === 'collision';
-        if (collision) {
-            current = { ...message, messageId: collisionId(message.messageId) };
-            const twin = view(this.mails.get(current.messageId));
-            decision = twin ? { action: 'update', id: twin.id, overwrite: twin.syncStatus === 'PARTIAL' && current.status === 'COMPLETE' } : { action: 'insert' };
+        if (decision.action === 'collision') {
+            const derived = collisionId(message.messageId);
+            decision = decideCollision(message, derived, this.view(this.mails.get(derived)));
         }
-        let row = decision.action === 'update' ? this.byId(decision.id)! : undefined;
-        if (!row) {
-            row = { id: this.mails.size + 1, msg: current, agent: false };
+        if (decision.action === 'collision') throw new Error('nieosiagalne');
+        const current = { ...message, messageId: decision.messageId, threadKey: decision.threadKey };
+        let row: Row;
+        if (decision.action === 'insert') {
+            row = { id: this.mails.size + 1, msg: current, syncStatus: current.status };
             this.mails.set(current.messageId, row);
-        } else if (decision.action === 'update' && decision.overwrite) row.msg = { ...current, messageId: row.msg.messageId };
+        } else {
+            row = this.byId(decision.id)!;
+            const { fill } = decision;
+            if (fill.overwrite) row.msg = { ...current, messageId: row.msg.messageId };
+            row.msg = { ...row.msg, threadKey: current.threadKey, contentHash: row.msg.contentHash ?? current.contentHash, status: fill.syncStatus };
+            if (fill.refillBody) row.msg = { ...row.msg, body: current.body, bodyTruncated: current.bodyTruncated };
+            if (fill.refillTo) row.msg = { ...row.msg, to: current.to };
+            row.syncStatus = fill.syncStatus;
+        }
         if (!at) this.locations.push({ ...loc, mailId: row.id });
+        else if (!at.recipientAddresses) at.recipientAddresses = loc.recipientAddresses;
         return { incomingMailId: row.id, messageId: current.messageId, threadKey: current.threadKey, collision };
     }
 }
 
-type Msg = { uid: number; messageId?: string; subject?: string; inReplyTo?: string; size?: number; body?: string; date?: unknown; hidden?: boolean; refs?: string };
+type Msg = {
+    uid: number; messageId?: string; subject?: string; inReplyTo?: string; size?: number; body?: string; date?: unknown; hidden?: boolean; refs?: string;
+    html?: string; truncated?: boolean; noStructure?: boolean; to?: string; failBody?: boolean;
+};
 class FakeGateway implements MailGateway {
     opened: Array<{ path: string; readOnly: boolean }> = [];
     folders: Record<string, { uidValidity: string; messages: Msg[] }> = { INBOX: { uidValidity: '10', messages: [] }, Sent: { uidValidity: '20', messages: [] } };
@@ -98,17 +121,20 @@ class FakeGateway implements MailGateway {
     async searchUidsFrom(from: number) { if (this.searchFails) throw new Error('Serwer poczty nie zwrócił wyniku wyszukiwania.'); return this.msgs().map((m) => m.uid).filter((u) => u >= from).sort((a, b) => a - b); }
     async searchAllUids() { return this.msgs().map((m) => m.uid); }
     async searchExisting(uids: number[]) { return this.msgs().map((m) => m.uid).filter((u) => uids.includes(u)); }
+    fetches: { folder: string; uids: number[] }[] = [];
     async fetchMeta(uids: number[]): Promise<RawMeta[]> {
+        this.fetches.push({ folder: this.current, uids });
         // `hidden`: serwer nie oddaje wiadomości w FETCH, choć UID istnieje.
         return this.msgs().filter((m) => uids.includes(m.uid) && !m.hidden).sort((a, b) => a.uid - b.uid).map((m) => ({
             uid: m.uid, size: m.size ?? 100 + m.uid, internalDate: new Date('2026-01-01T10:00:00Z'), referencesHeader: m.refs ?? null,
-            envelope: { messageId: m.messageId, subject: m.subject ?? 'Temat', date: (m.date ?? new Date('2026-01-01T09:00:00Z')) as Date, from: [{ address: 'a@x.pl' }], to: [{ name: 'a@x.pl', address: 'p1@envi.com.pl' }], inReplyTo: m.inReplyTo },
-            bodyStructure: { type: 'text/plain', size: 10, part: String(m.uid) },
+            envelope: { messageId: m.messageId, subject: m.subject ?? 'Temat', date: (m.date ?? new Date('2026-01-01T09:00:00Z')) as Date, from: [{ address: 'a@x.pl' }], to: [{ name: 'a@x.pl', address: m.to ?? 'p1@envi.com.pl' }], inReplyTo: m.inReplyTo },
+            bodyStructure: m.noStructure ? undefined : { type: m.html ? 'text/html' : 'text/plain', size: 10, part: String(m.uid) },
         }));
     }
     async downloadText(uid: number) {
-        if (this.failBody) throw new Error('timeout');
-        return { text: this.msgs().find((m) => m.uid === uid)?.body ?? 'treść', truncated: false };
+        const m = this.msgs().find((x) => x.uid === uid);
+        if (this.failBody || m?.failBody) throw new Error('timeout');
+        return { text: m?.html ?? m?.body ?? 'treść', truncated: !!m?.truncated };
     }
     async downloadStream(): Promise<any> { throw new Error('nie uzywane'); }
     async logout() { /* */ }
@@ -337,4 +363,106 @@ test('pkt 13: klucz watku przeliczany przy kazdym zapisie, nie zostaje stary (CO
     store.storeMessage = async (c, m, l, id) => { stored.push(m.threadKey); return original(c, m, l, id); };
     await run();
     expect(stored).toEqual(['<r@x>']);
+});
+
+// ---- runda 3 (uwagi Astry po odbiorze kodu, runda 2)
+
+test('r3 pkt 1: ten sam Message-ID i ten sam tekst, ale inne adresy linkow w HTML - dwa wiersze', async () => {
+    gateway.folders.INBOX.messages = [{ uid: 1, messageId: '<a@x>', html: '<a href="https://a.example/1">Pismo</a>' }];
+    gateway.folders.Sent.messages = [{ uid: 5, messageId: '<a@x>', html: '<a href="https://b.example/2">Pismo</a>' }];
+    await run();
+    expect(store.mails.size).toBe(2);
+    expect(store.mails.get('<a@x>')!.msg.html).toContain('a.example');
+    expect(store.mails.get('<a@x>')!.msg.body).toBe('Pismo'); // tekst wyszukiwarki dalej z HTML
+});
+
+test('r3 pkt 1: tresc ucieta nie ma odcisku i nigdy nie laczy sie z inna wiadomoscia', async () => {
+    gateway.folders.INBOX.messages = [{ uid: 1, messageId: '<a@x>', body: 'Ta sama tresc' }];
+    gateway.folders.Sent.messages = [{ uid: 5, messageId: '<a@x>', body: 'Ta sama tresc', truncated: true }];
+    await run();
+    expect(store.mails.size).toBe(2);
+    const derived = [...store.mails.values()].find((r) => r.msg.messageId !== '<a@x>')!;
+    expect(derived.msg).toMatchObject({ contentHash: null, bodyTruncated: true, status: 'COMPLETE' });
+});
+
+test('r3 pkt 2: wiersz zostawiony przez cofniecie 006 (bez statusu, tresci i polozen) po ponownej synchronizacji ma tresc i SyncStatus', async () => {
+    gateway.folders.INBOX.messages = [{ uid: 1, messageId: '<a@x>', body: 'Tresc' }];
+    await run();
+    const row = store.mails.get('<a@x>')!;
+    // stan po down -> up: pismo trzymało wiersz, treść i Do wyczyszczone, położenia i stan folderu usunięte
+    row.msg = { ...row.msg, body: '', to: '', contentHash: null };
+    row.syncStatus = null;
+    store.locations = [];
+    store.states.clear();
+    await run();
+    expect(row.syncStatus).toBe('COMPLETE');
+    expect(row.msg).toMatchObject({ body: 'Tresc', status: 'COMPLETE' });
+    expect(row.msg.to).not.toBe('');
+    // utrata położeń po ponownym up (np. zmiana UIDVALIDITY): wiersz zostaje chroniony (SyncStatus IS NOT NULL)
+    store.locations = [];
+    expect(row.syncStatus).not.toBeNull();
+});
+
+test('r3 pkt 3: adresaci zapisywani przy kopii (polozeniu), nie przy wiadomosci', async () => {
+    gateway.folders.INBOX.messages = [{ uid: 1, messageId: '<a@x>', to: 'p1@envi.com.pl' }];
+    gateway.folders.Sent.messages = [{ uid: 5, messageId: '<a@x>', to: 'klient@gmina.pl' }];
+    await run();
+    expect(store.mails.size).toBe(1);
+    expect(store.locations.map((l) => [l.folder, l.recipientAddresses])).toEqual([['INBOX', 'p1@envi.com.pl'], ['Sent', 'klient@gmina.pl']]);
+});
+
+test('r3 pkt 4: trwaly brak UID 9 - folder niedokonczony, dalsze UID zapisane, kursor przed brakiem, bez ponownego pobierania', async () => {
+    gateway.folders.INBOX.messages = Array.from({ length: 30 }, (_, i) => ({ uid: i + 1, messageId: `<m${i + 1}@x>`, hidden: i + 1 === 9 }));
+    const first = await run();
+    expect(first).toMatchObject({ remaining: 1, held: 1 });
+    expect(first.mailboxes[0].error).toMatch(/UID 9/);
+    expect(first.mailboxes[0].lastSuccessAt).toBeNull();
+    expect(store.states.get('1|INBOX')!.lastUid).toBe(8);
+    expect(store.mails.size).toBe(29); // 1-8 i 10-30
+    gateway.fetches = [];
+    const second = await run();
+    expect(second).toMatchObject({ remaining: 1, held: 1 });
+    expect(gateway.fetches.filter((f) => f.folder === 'INBOX').map((f) => f.uids)).toEqual([[9]]); // tylko brakujący
+    expect(store.states.get('1|INBOX')!.lastUid).toBe(8);
+    gateway.folders.INBOX.messages[8].hidden = false;
+    const third = await run();
+    expect(third).toMatchObject({ remaining: 0, held: 0 });
+    expect(store.states.get('1|INBOX')!.lastUid).toBe(30);
+    expect(third.mailboxes[0].lastSuccessAt).not.toBeNull();
+});
+
+test('r3 pkt 7: wiadomosc bez struktury (bodyStructure) to sama koperta PARTIAL do ponowienia, nie pusta tresc COMPLETE', async () => {
+    gateway.folders.INBOX.messages = [{ uid: 1, messageId: '<a@x>', noStructure: true }];
+    await run();
+    expect(store.mails.get('<a@x>')!.msg).toMatchObject({ status: 'PARTIAL', contentHash: null });
+    gateway.folders.INBOX.messages[0].noStructure = false;
+    await run();
+    expect(store.mails.get('<a@x>')!.msg).toMatchObject({ status: 'COMPLETE', body: 'treść' });
+});
+
+test('r3 pkt 8: 25 wiadomosci i czas na 20 - FETCH 21-25 nie startuje, nastepny folder nie jest otwierany', async () => {
+    gateway.folders.INBOX.messages = Array.from({ length: 25 }, (_, i) => ({ uid: i + 1, messageId: `<m${i + 1}@x>` }));
+    gateway.folders.Sent.messages = [{ uid: 1, messageId: '<s@x>' }];
+    const original = store.storeMessage.bind(store);
+    store.storeMessage = async (c, m, l, id) => { clock += 100; return original(c, m, l, id); };
+    const report = await run(1950); // termin 2950: po 20. wiadomości zegar = 3000
+    expect(gateway.fetches.map((f) => f.uids.length)).toEqual([20]);
+    expect(gateway.opened.map((o) => o.path)).toEqual(['INBOX']);
+    expect(store.states.get('1|INBOX')!.lastUid).toBe(20);
+    expect(report.remaining).toBe(1);
+    expect(report.mailboxes[0].lastSuccessAt).toBeNull();
+});
+
+test('r3 pkt 6: ponowny zapis wiersza kolizyjnego zachowuje klucz pochodny i watek, pierwszy wiersz nietkniety', async () => {
+    gateway.folders.INBOX.messages = [{ uid: 1, messageId: '<a@x>', body: 'A' }, { uid: 2, messageId: '<a@x>', body: 'B', failBody: true }];
+    await run();
+    const derived = () => [...store.mails.values()].find((r) => r.msg.messageId !== '<a@x>')!;
+    expect(derived().msg).toMatchObject({ status: 'PARTIAL' });
+    const key = derived().msg.messageId;
+    expect(derived().msg.threadKey).toBe(key);
+    gateway.folders.INBOX.messages[1].failBody = false;
+    await run(); // ponowienie PARTIAL po położeniu
+    expect(store.mails.size).toBe(2);
+    expect(derived().msg).toMatchObject({ messageId: key, threadKey: key, status: 'COMPLETE', body: 'B' });
+    expect(store.mails.get('<a@x>')!.msg).toMatchObject({ body: 'A', threadKey: '<a@x>' });
 });

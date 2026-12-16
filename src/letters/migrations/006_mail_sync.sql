@@ -32,7 +32,6 @@ WHERE REGEXP_REPLACE(REGEXP_REPLACE(MessageId, '\\s+', ''), '^<+|>+$', '') <> ''
 
 ALTER TABLE IncomingMails
     ADD COLUMN IF NOT EXISTS Cc varchar(1000) NULL,
-    ADD COLUMN IF NOT EXISTS RecipientAddresses text NULL COMMENT 'Adresy Do i DW z koperty IMAP (male litery, spacja), bez nazw wyswietlanych: dopasowanie pism wyslanych.',
     ADD COLUMN IF NOT EXISTS InReplyTo varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL,
     ADD COLUMN IF NOT EXISTS ReferencesHeader text NULL,
     ADD COLUMN IF NOT EXISTS ThreadKey varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL COMMENT 'Klucz watku; NULL traktowany jako MessageId (zapytania uzywaja COALESCE).',
@@ -53,8 +52,12 @@ ALTER TABLE IncomingMails
 ALTER TABLE IncomingMails
     ADD CONSTRAINT IncomingMails_Case_fk FOREIGN KEY IF NOT EXISTS (CaseId) REFERENCES Cases (Id) ON DELETE SET NULL ON UPDATE CASCADE;
 
--- Wszystkie dotychczasowe wiersze zalozyl skill; LastUpdated = LastUpdated chroni znacznik przed ON UPDATE.
-UPDATE IncomingMails SET AgentRegisteredAt = LastUpdated, LastUpdated = LastUpdated WHERE AgentRegisteredAt IS NULL AND EditorId IS NOT NULL;
+-- Dotychczasowe wiersze zalozyl skill (takze te z EditorId NULL po usunieciu osoby); LastUpdated = LastUpdated chroni
+-- znacznik przed ON UPDATE. Wyjatek: wiersz bez autora z pusta trescia i pustym Do to wiersz synchronizacji zostawiony
+-- przez cofniecie 006 (wiersz z pismem) - zostaje bez znacznika, a ponowna synchronizacja uzupelni go i oznaczy SyncStatus.
+-- Przed pierwszym wdrozeniem lista czynnosci sprawdza, ze takich wierszy na produkcji nie ma.
+UPDATE IncomingMails SET AgentRegisteredAt = LastUpdated, LastUpdated = LastUpdated
+WHERE AgentRegisteredAt IS NULL AND (EditorId IS NOT NULL OR Body <> '' OR `To` <> '');
 
 -- 2. Polozenia wiadomosci na serwerze (ten sam mail moze lezec w INBOX jednej skrzynki i w Sent drugiej).
 CREATE TABLE IF NOT EXISTS MailboxMessages (
@@ -67,6 +70,7 @@ CREATE TABLE IF NOT EXISTS MailboxMessages (
     IncomingMailId int(11) NOT NULL,
     InternalDate datetime NULL,
     DeletedAt datetime NULL COMMENT 'Wiadomosci nie ma juz na serwerze (UID nie wraca w tej samej UIDVALIDITY).',
+    RecipientAddresses text NULL COMMENT 'Adresy Do i DW z koperty IMAP tej kopii (male litery, spacja), bez nazw wyswietlanych: dopasowanie pism wyslanych.',
     RetriedAt datetime NULL COMMENT 'Ostatnie ponowienie pobrania tresci wiadomosci PARTIAL: kolejka ponowien od najdawniej ponawianych.',
     CreatedAt timestamp NOT NULL DEFAULT current_timestamp(),
     PRIMARY KEY (Id),
@@ -83,8 +87,9 @@ CREATE TABLE IF NOT EXISTS MailboxSyncStates (
     Folder varchar(100) NOT NULL,
     UidValidity int unsigned NOT NULL,
     LastUid int unsigned NOT NULL DEFAULT 0,
-    LastRunAt datetime NULL,
-    LastError varchar(500) NULL,
+    LastAttemptAt datetime NULL COMMENT 'Ostatnia proba (takze nieudana albo przerwana budzetem czasu); kolejnosc skrzynek.',
+    LastSuccessAt datetime NULL COMMENT 'Ostatnie doczytanie folderu do konca bez bledu: ekran pokazuje "Zsynchronizowano" tylko z tej daty.',
+    LastError varchar(500) NULL COMMENT 'Blad ostatniej proby albo lista UID nieoddanych przez serwer (kursor stoi przed nimi do ponowienia).',
     CreatedAt timestamp NOT NULL DEFAULT current_timestamp(),
     PRIMARY KEY (Id),
     UNIQUE KEY uq_mailbox_sync_states_folder (MailboxId, Folder),

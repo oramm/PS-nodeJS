@@ -86,3 +86,12 @@ export function matchSentLetter(mail: SentMatchMail, candidates: SentMatchCandid
     }
     return none('Brak pasującego pisma.');
 }
+
+/**
+ * Kopia w Wysłanych, dla której liczy się propozycję, adresatów i potwierdzenie: w skrzynce, którą osoba ogląda,
+ * a bez wskazania - jedyna nieusunięta kopia OUT. Kilka kopii bez wskazania = brak propozycji (nie zgadujemy projektu).
+ */
+export function pickOutLocation<T extends { direction: 'IN' | 'OUT'; mailboxId: number; deletedAt: unknown }>(locations: T[], mailboxId?: number): T | undefined {
+    const out = locations.filter((l) => l.direction === 'OUT' && !l.deletedAt);
+    return mailboxId ? out.find((l) => l.mailboxId === mailboxId) : out.length === 1 ? out[0] : undefined;
+}
