@@ -112,6 +112,7 @@ class FakeStore implements MailSyncStore {
 type Msg = {
     uid: number; messageId?: string; subject?: string; inReplyTo?: string; size?: number; body?: string; date?: unknown; hidden?: boolean; refs?: string;
     html?: string; truncated?: boolean; noStructure?: boolean; to?: string; failBody?: boolean;
+    encoding?: string; charset?: string;
     /** multipart/alternative: część 1 text/plain, część 2 text/html */
     alt?: { plain: string; html: string };
     /** serwer kończy pobranie części po tylu bajtach (przerwany strumień), choć struktura podaje pełny rozmiar */
@@ -140,7 +141,10 @@ class FakeGateway implements MailGateway {
                 ? undefined
                 : m.alt
                   ? { type: 'multipart/alternative', childNodes: [{ type: 'text/plain', part: '1', size: Buffer.byteLength(m.alt.plain) }, { type: 'text/html', part: '2', size: Buffer.byteLength(m.alt.html) }] }
-                  : { type: m.html ? 'text/html' : 'text/plain', size: m.truncated ? 2 * 1024 * 1024 : Buffer.byteLength(this.text(m)), part: String(m.uid) },
+                  : {
+                        type: m.html ? 'text/html' : 'text/plain', size: m.truncated ? 2 * 1024 * 1024 : Buffer.byteLength(this.text(m)), part: String(m.uid),
+                        encoding: m.encoding, parameters: m.charset ? { charset: m.charset } : undefined,
+                    },
         }));
     }
     text(m: Msg) { return m.html ?? m.body ?? 'treść'; }
@@ -589,4 +593,48 @@ test('r5 B4: wiersz z pismem po cofnieciu 006 (koperta wyczyszczona) odzyskuje t
     expect(store.byId(1)!.msg.subject).not.toBe('');
     expect(store.byId(1)!.msg.from).not.toBe('');
     expect(store.byId(1)!.msg.date.getTime()).not.toBe(0);
+});
+
+// ---- runda 6
+
+test.each(['IBM852', 'cp852'])('r6 P1: %s quoted-printable - sąd i sód przy tych samych nagłówkach mają różne odciski i wiersze', async (charset) => {
+    const meta = { messageId: '<a@x>', size: 800, charset, encoding: 'quoted-printable' };
+    gateway.folders.INBOX.messages = [{ ...meta, uid: 1, body: 's=A5d' }, { ...meta, uid: 2, body: 's=A2d' }];
+    await run();
+    const messages = [...store.mails.values()].map((row) => row.msg);
+    expect(messages.map((m) => m.body)).toEqual(['sąd', 'sód']);
+    expect(store.locations[0].mailId).not.toBe(store.locations[1].mailId);
+    expect(messages.map((m) => m.contentHash)).toEqual([expect.any(String), expect.any(String)]);
+    expect(messages[0].contentHash).not.toBe(messages[1].contentHash);
+});
+
+test.each([
+    ['windows1250', '=A3=F3d=9F'],
+    ['windows-1250', '=A3=F3d=9F'],
+    ['iso-8859-2', '=A3=F3d=BC'],
+    ['utf-8', '=C5=81=C3=B3d=C5=BA'],
+])('r6 P1: %s - Łódź ma ten sam odcisk co kopia w UTF-8', async (charset, body) => {
+    gateway.folders.INBOX.messages = [{ uid: 1, messageId: '<a@x>', charset, encoding: 'quoted-printable', body }];
+    gateway.folders.Sent.messages = [{ uid: 2, messageId: '<a@x>', charset: 'utf-8', body: 'Łódź' }];
+    await run();
+    expect(store.mails.get('<a@x>')!.msg).toMatchObject({ status: 'COMPLETE', body: 'Łódź', contentHash: expect.any(String) });
+    expect(store.locations.map((l) => l.mailId)).toEqual([1, 1]);
+});
+
+test('r6 P1: znak U+FFFD zapisany w poprawnym UTF-8 nie oznacza błędu dekodowania', async () => {
+    gateway.folders.INBOX.messages = [{ uid: 1, messageId: '<a@x>', charset: 'utf-8', encoding: 'quoted-printable', body: 's=EF=BF=BDd' }];
+    await run();
+    expect(store.mails.get('<a@x>')!.msg).toMatchObject({ status: 'COMPLETE', body: 's\uFFFDd', contentHash: expect.any(String) });
+});
+
+test.each([
+    ['x-unknown', 'ASCII'],
+    ['utf-8', 's=A5d'],
+    ['windows-1250', 's=81d'],
+])('r6 P1: nieznany zestaw lub błędne bajty (%s) - osobne wiersze PARTIAL bez odcisku', async (charset, body) => {
+    const message = { messageId: '<a@x>', charset, encoding: 'quoted-printable', body };
+    gateway.folders.INBOX.messages = [{ ...message, uid: 1 }, { ...message, uid: 2 }];
+    await run();
+    expect(store.mails.get('<a@x>')!.msg).toMatchObject({ status: 'PARTIAL', contentHash: null });
+    expect(store.mails.size).toBe(2);
 });

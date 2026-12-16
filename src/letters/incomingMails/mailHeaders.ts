@@ -1,4 +1,6 @@
+import { isUtf8 } from 'buffer';
 import { createHash } from 'crypto';
+import iconv from 'iconv-lite';
 
 /**
  * Funkcje czyste do synchronizacji poczty projektów (POCZTA_PROJEKTU-2): tożsamość wiadomości,
@@ -167,11 +169,14 @@ export function decodeTextPart(raw: Buffer, p: Pick<TextPart, 'part' | 'size' | 
     if (p.encoding === 'base64') bytes = Buffer.from(raw.toString('latin1').replace(/[^A-Za-z0-9+/]/g, ''), 'base64');
     else if (p.encoding === 'quoted-printable')
         bytes = Buffer.from(raw.toString('latin1').replace(/=\r?\n/g, '').replace(/=([0-9A-Fa-f]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16))), 'latin1');
-    let text: string;
-    try {
-        text = new TextDecoder(p.charset || 'utf-8').decode(bytes);
-    } catch {
-        text = new TextDecoder('utf-8').decode(bytes);
+    // Jak w imapflow i mailparser, iconv-lite rozpoznaje aliasy (windows1250, IBM852, cp852).
+    // Nieznany zestaw zgłasza błąd, więc synchronizacja zapisze PARTIAL bez odcisku.
+    const charset = (p.charset ?? 'utf-8').trim();
+    const text = iconv.decode(bytes, charset);
+    if (!truncated && text.includes('\uFFFD')) {
+        // W poprawnym UTF-8 znak zastępczy mógł już być w treści. Ucięte części i tak nie mają odcisku.
+        const literal = /^utf[-_]?8$/i.test(charset) && isUtf8(bytes);
+        if (!literal) throw new Error(`Nieprawidłowe bajty części ${p.part} w kodowaniu ${charset}.`);
     }
     return { text, truncated };
 }
