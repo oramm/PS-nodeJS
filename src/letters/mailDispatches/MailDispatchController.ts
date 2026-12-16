@@ -6,7 +6,7 @@ import { ProjectScope, UserData } from '../../types/sessionTypes';
 import { canDisplayInline } from '../incomingMails/canDisplayInline';
 import { FileContent, makeProjectFooter } from './dispatchComposer';
 import { Box, checkDrive, Dispatch, Draft, drivePin, DrivePin, key, Letter, Location, pdfWarning, Pin, selectPins, suggestCc, view } from './dispatchDraft';
-import { addresses, CHOOSE_REPLY, conflict, DispatchError, letterSubject, unavailable } from './dispatchRules';
+import { addresses, CHOOSE_REPLY, conflict, DispatchError, dispatchMailboxIds, letterSubject, unavailable } from './dispatchRules';
 import { fromSource, mailBytes, sourcePins } from './dispatchSource';
 import MailDispatchRepository from './MailDispatchRepository';
 import Validator from './MailDispatchValidator';
@@ -24,8 +24,8 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
 
     protected async boxes(actor: Actor) {
         const ids = await MailboxController.readableMailboxIds(actor.user);
-        const pilot = (process.env.MAIL_DISPATCH_MAILBOX_IDS ?? '').split(',').map(s => s.trim());
-        return this.repository.boxes(ids.filter(id => pilot.includes(String(id))));
+        const pilot = dispatchMailboxIds();
+        return this.repository.boxes(ids.filter(id => pilot.has(String(id))));
     }
     private async scoped(id: number, actor: Actor) {
         try { await ProjectScopeGuard.assertLetterInScope(id, actor.scope); }

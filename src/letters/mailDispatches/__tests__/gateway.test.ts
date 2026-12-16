@@ -29,6 +29,7 @@ test('transport STARTTLS dostaje dokładne bajty i wyłącznie dozwoloną kopert
 test('SQL bramki wyklucza drugiego pracownika i starą próbę', async () => {
     const conn = { query: jest.fn().mockResolvedValue([{ affectedRows: 0 }]) };
     const r = new MailDispatchRepository();
-    expect(await r.startSmtp(conn as any, { id: 5, attempt: 7, rawSha256: 'hash' } as any)).toBe(0);
-    expect(conn.query).toHaveBeenCalledWith(expect.stringMatching(/WHERE Id=\? AND State='SENDING' AND Attempt=\? AND SmtpStartedAt IS NULL/), [5, 7, 'hash']);
+    const claimedAt = new Date(0);
+    expect(await r.startSmtp(conn as any, { id: 5, attempt: 7, rawSha256: 'hash', claimedAt } as any)).toBe(0);
+    expect(conn.query).toHaveBeenCalledWith(expect.stringMatching(/ClaimedAt=\?\s+WHERE Id=\? AND State='SENDING' AND Attempt=\? AND SmtpStartedAt IS NULL AND RawSha256=\?/), [claimedAt, 5, 7, 'hash']);
 });

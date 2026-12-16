@@ -5,6 +5,7 @@ export class DispatchError extends Error {
     constructor(message: string, readonly status = 400) { super(message); }
 }
 export const conflict = () => new DispatchError('Stan lub wersja zlecenia uległy zmianie. Odśwież widok.', 409);
+export const dispatchMailboxIds = () => new Set((process.env.MAIL_DISPATCH_MAILBOX_IDS ?? '').split(',').map(s => s.trim()));
 export const unavailable = () => new DispatchError('Nie znaleziono zlecenia lub powiązania.', 404);
 export type State = 'DRAFT' | 'SENDING' | 'SENT' | 'TO_CLARIFY';
 export type Reason = 'PARTIAL' | 'REJECTED' | 'UNKNOWN';

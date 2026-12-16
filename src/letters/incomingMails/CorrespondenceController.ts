@@ -1,6 +1,7 @@
 import { canDisplayInline } from './canDisplayInline';
 export { canDisplayInline } from './canDisplayInline';
 import { withMutableLetter } from '../LetterDispatchGuard';
+import { dispatchMailboxIds } from '../mailDispatches/dispatchRules';
 import mysql from 'mysql2/promise';
 import { Readable } from 'stream';
 import MailboxController from '../../mailboxes/MailboxController';
@@ -101,7 +102,9 @@ export default class CorrespondenceController {
     }
 
     async sync(user: UserData | undefined, body: unknown) {
-        return MailSyncController.run({ mailboxIds: await this.syncScope(user, body), budgetMs: SCREEN_SYNC_BUDGET_MS });
+        const result = await MailSyncController.run({ mailboxIds: await this.syncScope(user, body), budgetMs: SCREEN_SYNC_BUDGET_MS });
+        const pilot = dispatchMailboxIds();
+        return { ...result, mailboxes: result.mailboxes.map(b => ({ ...b, canDispatch: pilot.has(String(b.id)) })) };
     }
 
     /**
@@ -112,10 +115,12 @@ export default class CorrespondenceController {
         const { scope } = CorrespondenceValidator.syncRequest(body);
         const boxes = await this.deps.repo.syncableInScope(await this.deps.readableMailboxIds(user), scope);
         const states = new Map((await this.deps.repo.syncStates(boxes.map((b) => b.mailboxId))).map((s) => [s.mailboxId, s]));
+        const pilot = dispatchMailboxIds();
         return {
             mailboxes: boxes.map((b) => {
                 const state = states.get(b.mailboxId);
-                return { id: b.mailboxId, address: b.address, ...syncTimes(state), error: state?.error ?? null };
+                return { id: b.mailboxId, address: b.address, projectOurId: b.projectOurId, canDispatch: pilot.has(String(b.mailboxId)),
+                    ...syncTimes(state), error: state?.error ?? null };
             }),
         };
     }

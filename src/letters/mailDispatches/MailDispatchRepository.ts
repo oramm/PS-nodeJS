@@ -145,11 +145,20 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
         return result.affectedRows;
     }
 
+    async refreshClaim(d: Dispatch) {
+        const [r] = await ToolsDb.pool.query<mysql.ResultSetHeader>(
+            `UPDATE MailDispatches SET ClaimedAt=UTC_TIMESTAMP()
+             WHERE Id=? AND State='SENDING' AND Attempt=? AND SmtpStartedAt IS NULL`,
+            [d.id, d.attempt]);
+        return r.affectedRows;
+    }
+
     async startSmtp(conn: Conn, d: Dispatch) {
+        // Od teraz limit liczy się od SMTP. Przywróć czas przejęcia dla kontroli zmian pisma źródłowego.
         const [r] = await conn.query<mysql.ResultSetHeader>(
-            `UPDATE MailDispatches SET SmtpStartedAt=UTC_TIMESTAMP()
+            `UPDATE MailDispatches SET SmtpStartedAt=UTC_TIMESTAMP(), ClaimedAt=?
              WHERE Id=? AND State='SENDING' AND Attempt=? AND SmtpStartedAt IS NULL AND RawSha256=?`,
-            [d.id, d.attempt, d.rawSha256]);
+            [d.claimedAt, d.id, d.attempt, d.rawSha256]);
         return r.affectedRows;
     }
     async evidence(d: Dispatch, fields: object) {

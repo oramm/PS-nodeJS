@@ -54,6 +54,7 @@ const setup = () => {
             if ('RepliesToLetterId' in patch) d.repliesToLetterId = patch.RepliesToLetterId;
             return 1;
         }),
+        refreshClaim: jest.fn(async () => { d.claimedAt = new Date(); return 1; }),
         startSmtp: jest.fn(async () => { d.smtpStartedAt = new Date(); return 1; }),
         outcome: jest.fn(), history: jest.fn().mockResolvedValue([]), evidence: jest.fn().mockResolvedValue(undefined),
     };
@@ -68,6 +69,45 @@ afterEach(() => {
     jest.restoreAllMocks(); jest.clearAllMocks();
     delete process.env.MAIL_DISPATCH_RECIPIENT_ALLOWLIST;
     delete process.env.MAIL_DISPATCH_MAILBOX_IDS;
+});
+
+test('K6: druga wysyłka czeka na APPEND w innym kontrolerze, także ponad 15 minut', async () => {
+    jest.useFakeTimers();
+    let release!: () => void;
+    const append = new Promise<void>(resolve => { release = resolve; });
+    const first = new DeliveryController(repo);
+    jest.spyOn(first as any, 'access').mockResolvedValue(ctx);
+    jest.spyOn(first as any, 'current').mockResolvedValue(undefined);
+    jest.spyOn(first, 'copyRetries').mockReturnValue(append);
+    const second = { ...d, id: 10, messageId: '<second@test.pl>' };
+    const one = first.deliver({ ...d }, actor, ctx);
+    const two = service.deliver({ ...second }, actor, ctx);
+    try {
+        await jest.advanceTimersByTimeAsync(0);
+        expect(first.copyRetries).toHaveBeenCalledTimes(1);
+        d = second;
+        await jest.advanceTimersByTimeAsync(19 * 60_000);
+        expect(await service.details(actor, 10)).toMatchObject({ state: 'SENDING' });
+        expect(repo.raw).toHaveBeenCalledTimes(1);
+        expect(smtp).toHaveBeenCalledTimes(1);
+    } finally {
+        release();
+        jest.useRealTimers();
+        await Promise.all([one, two]);
+    }
+    expect(repo.raw).toHaveBeenCalledTimes(2);
+    expect(smtp).toHaveBeenCalledTimes(2);
+    expect(service.copyRetries).toHaveBeenCalledTimes(1);
+    expect(d.state).toBe('SENT');
+});
+
+test('K6: awaria zadania nie blokuje kolejki, utracona próba nie składa wiadomości', async () => {
+    repo.refreshClaim.mockRejectedValueOnce(new Error('DB')).mockResolvedValueOnce(0);
+    const send = () => service.deliver({ ...d }, actor, ctx);
+    const results = await Promise.allSettled([send(), send(), send()]);
+    expect(results.map(r => r.status)).toEqual(['rejected', 'fulfilled', 'fulfilled']);
+    expect(repo.raw).toHaveBeenCalledTimes(1);
+    expect(smtp).toHaveBeenCalledTimes(1);
 });
 
 test('K5: zapis, SHA-256, SMTP i kopia używają tych samych bajtów MIME z CRLF', async () => {

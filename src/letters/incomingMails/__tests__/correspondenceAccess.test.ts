@@ -279,14 +279,17 @@ describe('CorrespondenceController', () => {
 
     test('pkt 17: stan synchronizacji z listy skrzynek w zawezeniu, takze bez wiadomosci i z bledem logowania', async () => {
         Object.assign(repo, {
-            syncableInScope: jest.fn().mockResolvedValue([{ mailboxId: 1, address: 'a@envi.com.pl' }, { mailboxId: 4, address: 'nys@envi.com.pl' }]),
+            syncableInScope: jest.fn().mockResolvedValue([{ mailboxId: 1, address: 'a@envi.com.pl', projectOurId: 'A' }, { mailboxId: 4, address: 'nys@envi.com.pl', projectOurId: 'B' }]),
             // r3 pkt 12: próba i sukces osobno - skrzynka 4 próbowana, ale nigdy nie zsynchronizowana do końca
             syncStates: jest.fn().mockResolvedValue([{ mailboxId: 4, lastAttemptAt: new Date('2026-12-15T10:00:00Z'), lastSuccessAt: null, error: 'Logowanie odrzucone' }]),
         });
-        expect(await controller.status(u, { contractId: 7 })).toEqual({
+        const env = jest.replaceProperty(process, 'env', { ...process.env, MAIL_DISPATCH_MAILBOX_IDS: '1' });
+        const status = await controller.status(u, { contractId: 7 });
+        env.restore();
+        expect(status).toEqual({
             mailboxes: [
-                { id: 1, address: 'a@envi.com.pl', lastAttemptAt: null, lastSuccessAt: null, error: null },
-                { id: 4, address: 'nys@envi.com.pl', lastAttemptAt: '2026-12-15T10:00:00.000Z', lastSuccessAt: null, error: 'Logowanie odrzucone' },
+                { id: 1, address: 'a@envi.com.pl', projectOurId: 'A', canDispatch: true, lastAttemptAt: null, lastSuccessAt: null, error: null },
+                { id: 4, address: 'nys@envi.com.pl', projectOurId: 'B', canDispatch: false, lastAttemptAt: '2026-12-15T10:00:00.000Z', lastSuccessAt: null, error: 'Logowanie odrzucone' },
             ],
         });
         expect(repo.syncableInScope).toHaveBeenCalledWith([1], { contractId: 7 });

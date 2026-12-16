@@ -29,6 +29,14 @@ const evidence = (outcome: Outcome) => ({
 const acceptedButUnsaved = 'Serwer przyjął wiadomość, ale zapis wyniku w PS nie powiódł się. Sprawdź historię próby.';
 const sourceWarning = 'Pismo źródłowe zmieniło się lub jest poza zakresem skrzynki. PS nie oznaczył odpowiedzi jako wysłanej.';
 
+// Jeden bufor MIME w obsłudze na proces, również przy osobnym ponowieniu APPEND.
+let tail = Promise.resolve();
+function enqueue(work: () => Promise<void>) {
+    const job = tail.then(work);
+    tail = job.catch(() => undefined);
+    return job;
+}
+
 export default class DeliveryController extends MailDispatchController {
     private readonly letters = new LetterDispatchRepository();
 
@@ -95,7 +103,19 @@ export default class DeliveryController extends MailDispatchController {
         return raw;
     }
 
-    async deliver(d: Dispatch, actor: Actor, ctx: Context) {
+    deliver(d: Dispatch, actor: Actor, ctx: Context) {
+        // Przegląd zawieszonych działa też w osobnym procesie. Odnawiamy tylko czekającą próbę.
+        const timer = setInterval(() => {
+            void this.repository.refreshClaim(d).catch(() => report(d, 'CLAIM_REFRESH_ERROR'));
+        }, STALLED_MINUTES * 60_000 / 3);
+        return enqueue(async () => {
+            clearInterval(timer);
+            if (await this.repository.refreshClaim(d) !== 1) return;
+            await this.deliverNow(d, actor, ctx);
+        });
+    }
+
+    private async deliverNow(d: Dispatch, actor: Actor, ctx: Context) {
         const atClaim = ctx;
         let raw: Buffer;
         try {
@@ -244,7 +264,12 @@ export default class DeliveryController extends MailDispatchController {
         return { copyState: d.copyState };
     }
 
-    async copyRetries(d: Dispatch, actor: Actor, raw?: Buffer) {
+    copyRetries(d: Dispatch, actor: Actor, raw?: Buffer) {
+        // Z buforem wywołuje nas deliverNow, które już zajmuje miejsce w kolejce.
+        return raw ? this.copyNow(d, actor, raw) : enqueue(() => this.copyNow(d, actor));
+    }
+
+    private async copyNow(d: Dispatch, actor: Actor, raw?: Buffer) {
         for (const delay of [0, 5000, 30000]) {
             if (delay) await wait(delay);
             try {
