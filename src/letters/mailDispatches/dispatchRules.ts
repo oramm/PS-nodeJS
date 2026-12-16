@@ -19,6 +19,10 @@ export function transition(s: Snapshot, event: Event, attempt: number) {
     if (s.state === 'DRAFT' && event === 'CLAIM') return next('SENDING');
     if (s.state === 'TO_CLARIFY') {
         if (s.clarifyReason === 'REJECTED' && event === 'BACK_TO_DRAFT') return next('DRAFT');
+        if (s.clarifyReason === 'PARTIAL') {
+            if (event === 'CONFIRM_SENT') return next('SENT');
+            return event === 'BACK_TO_DRAFT' ? next('DRAFT') : null;
+        }
         if (s.clarifyReason !== 'UNKNOWN') return null;
         if (event === 'CONFIRM_SENT') return next('SENT');
         if (event === 'RESEND') return next('DRAFT');

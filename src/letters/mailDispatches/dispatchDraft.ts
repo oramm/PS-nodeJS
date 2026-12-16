@@ -65,7 +65,7 @@ export function view(d: Dispatch, warning: string | null) {
     if (d.state === 'DRAFT' && d.letterId && !d.attachments.some(p => p.kind === 'DRIVE'))
         warnings.push('Wybierz PDF pisma. Jeśli go brakuje, wyeksportuj dokument do PDF.');
     if (d.state === 'SENT' && d.rejectedRecipients.length)
-        warnings.push('Serwer nie przyjął wszystkich adresatów DW. Sprawdź odrzucone adresy.');
+        warnings.push('Serwer nie przyjął wszystkich adresatów. Sprawdź odrzucone adresy.');
     if ([...d.to, ...d.cc].some(internal)) warnings.push('Wśród adresatów jest adres ENVI.');
     if (warning && warning !== d.pdfOlderAck) warnings.push('Dokument zmieniono po utworzeniu PDF. Potwierdź wersję.');
     return {

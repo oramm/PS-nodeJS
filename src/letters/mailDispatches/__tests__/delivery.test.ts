@@ -53,7 +53,7 @@ const setup = () => {
             return 1;
         }),
         startSmtp: jest.fn(async () => { d.smtpStartedAt = new Date(); return 1; }),
-        outcome: jest.fn(), evidence: jest.fn().mockResolvedValue(undefined),
+        outcome: jest.fn(), history: jest.fn().mockResolvedValue([]), evidence: jest.fn().mockResolvedValue(undefined),
     };
     service = new DeliveryController(repo);
     jest.spyOn(service as any, 'access').mockResolvedValue(ctx);
@@ -202,6 +202,36 @@ test('UNKNOWN: potwierdzenie wymaga daty i podstawy, RESEND zgody', async () => 
     expect(mark.mock.calls[0][3]).toBe('2026-01-04');
     expect(d.state).toBe('SENT');
     expect(smtp).not.toHaveBeenCalled();
+});
+
+describe.each(['PARTIAL', 'UNKNOWN'] as const)('częściowe przyjęcie, powód %s', reason => {
+    const proof = { Outcome: 'PARTIAL', AcceptedRecipients: '["a@test.pl"]', RejectedRecipients: '["b@test.pl"]' };
+    beforeEach(() => {
+        d.state = 'TO_CLARIFY'; d.clarifyReason = reason; d.smtpStartedAt = new Date();
+        repo.outcome.mockResolvedValue(proof);
+    });
+    test('tylko świadome potwierdzenie zamyka pismo, zachowuje dowód i odblokowuje edycję', async () => {
+        const confirm = { action: 'CONFIRM_SENT', sentAt: '2026-01-03T23:10:00Z', version: 1 };
+        await expect(service.resolve(actor, 9, { ...confirm, basis: ' ' })).rejects.toMatchObject({ status: 400 });
+        await expect(service.resolve(actor, 9, { action: 'RESEND', acceptDuplicateRisk: true, version: 1 })).rejects.toMatchObject({ status: 409 });
+        d.copyState = 'OK';
+        await service.resolve(actor, 9, { ...confirm, basis: 'telefon' });
+        expect(d.state).toBe('SENT');
+        expect(mark).toHaveBeenCalledTimes(1);
+        expect(repo.attempt.mock.calls[0][1]).toEqual({ ResolvedBy: 3, Resolution: 'CONFIRM_SENT', ResolutionNote: 'telefon', ResolvedAt: expect.any(Date) });
+        (LetterDispatchRepository.dispatchState as jest.Mock).mockResolvedValue(d.state);
+        await expect(withMutableLetter(7, async () => true)).resolves.toBe(true);
+        expect(smtp).not.toHaveBeenCalled();
+    });
+    test('powrót nie wysyła ponownie i nie przypisuje starej kopii do nowej próby', async () => {
+        d.copyState = 'OK';
+        await service.resolve(actor, 9, { action: 'BACK_TO_DRAFT', version: 1 });
+        expect(d).toMatchObject({ state: 'DRAFT', attempt: 2 });
+        expect(repo.change.mock.calls[0][3]).toMatchObject({ MessageId: null, RawSha256: null, CopyState: 'NONE', IncomingMailId: null });
+        expect(repo.attempt.mock.calls[0][1]).toEqual({ ResolvedBy: 3, Resolution: 'BACK_TO_DRAFT', ResolutionNote: null, ResolvedAt: expect.any(Date) });
+        expect(mark).not.toHaveBeenCalled();
+        expect(smtp).not.toHaveBeenCalled();
+    });
 });
 
 test('po restarcie i podmianie PDF ponowienie kopii nie pobiera pliku z Dysku', async () => {

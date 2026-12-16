@@ -150,7 +150,6 @@ export default class DeliveryController extends MailDispatchController {
                 fields = { LastError: current.lastError ?? 'Próba przekroczyła 15 minut.' };
                 if (event === 'UNKNOWN') {
                     const proof = await this.repository.outcome(c, current);
-                    // Częściowego przyjęcia nie wolno potwierdzić jak pełnego, nawet po awarii transakcji.
                     if (proof?.Outcome === 'PARTIAL') event = 'PARTIAL';
                     if (proof?.Outcome === 'ACCEPTED' || proof?.Outcome === 'PARTIAL') {
                         fields = {
@@ -161,17 +160,25 @@ export default class DeliveryController extends MailDispatchController {
                     }
                 }
             }
-            const next = transition(current, event, d.attempt);
+            const proof = manual && current.clarifyReason === 'UNKNOWN' ? await this.repository.outcome(c, current) : undefined;
+            const snapshot = proof?.Outcome === 'PARTIAL' ? { ...current, clarifyReason: 'PARTIAL' as const } : current;
+            const next = transition(snapshot, event, d.attempt);
             if (manual && (!next || current.version !== d.version || (event === 'RESEND' && current.copyState !== 'NONE'))) throw conflict();
             if (!next) return;
-            if (manual && current.clarifyReason === 'UNKNOWN') {
-                const proof = await this.repository.outcome(c, current);
-                if (proof?.Outcome === 'PARTIAL' || (proof?.Outcome === 'ACCEPTED' && event === 'RESEND')) throw conflict();
-            }
+            if (proof?.Outcome === 'ACCEPTED' && event === 'RESEND') throw conflict();
             const effect = effects(event);
             const editor = manual?.person ?? current.claimedBy;
             const patch = {
                 ...fields,
+                ...(proof?.Outcome === 'PARTIAL' && event === 'CONFIRM_SENT' ? {
+                    SmtpResponse: proof.SmtpResponse, AcceptedRecipients: proof.AcceptedRecipients, RejectedRecipients: proof.RejectedRecipients,
+                } : {}),
+                // Kopia dotyczy poprzedniej próby. Po jej potwierdzeniu bajtów MIME nie ma już w PS.
+                ...(snapshot.clarifyReason === 'PARTIAL' && next.state === 'DRAFT' ? {
+                    MessageId: null, DateHeader: null, RawSha256: null, RawSize: null, IncomingMailId: null,
+                    CopyState: 'NONE', CopyAttempts: 0, CopyError: null, SentFolder: null, SentUidValidity: null, SentUid: null,
+                    SmtpResponse: null, AcceptedRecipients: null, RejectedRecipients: null,
+                } : {}),
                 ...(next.state === 'DRAFT' ? { SmtpStartedAt: null, ClaimedAt: null } : {}),
                 ...(effect.closeLetter ? { SentAt: at } : {}),
                 ...(effect.copy && current.copyState === 'NONE' ? { CopyState: 'PENDING' } : {}),
@@ -200,7 +207,7 @@ export default class DeliveryController extends MailDispatchController {
         await this.finish(d, ctx.box, r.event, { LastError: null }, r.sentAt ?? new Date(), { person: actor.user.enviId, note: r.note });
         if (r.event === 'CONFIRM_SENT' && d.copyState === 'NONE')
             setImmediate(() => void this.copyRetries(d, actor).catch(() => report(d, 'COPY_ERROR')));
-        return this.get(actor, d.id);
+        return this.withHistory(actor, d.id);
     }
 
     private async recover(d: Dispatch, box: Box) {
@@ -212,8 +219,12 @@ export default class DeliveryController extends MailDispatchController {
     async details(actor: Actor, id: unknown) {
         const { d, ctx } = await this.load(actor, id);
         await this.recover(d, ctx.box);
-        const dto = await this.get(actor, d.id);
-        return { ...dto, attempts: await this.repository.history(d.id) };
+        return this.withHistory(actor, d.id);
+    }
+
+    private async withHistory(actor: Actor, id: number) {
+        const dto = await this.get(actor, id);
+        return { ...dto, attempts: await this.repository.history(id) };
     }
 
     async retryCopy(actor: Actor, id: unknown) {

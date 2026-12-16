@@ -26,7 +26,11 @@ test('przejścia odrzucają stare wyniki, cofnięcie unieważnia próbę, SENT n
     expect(transition(unknown, 'RESEND', 2)?.attempt).toBe(3);
     expect(transition(unknown, 'BACK_TO_DRAFT', 2)).toBeNull();
     expect(transition(unknown, 'CONFIRM_SENT', 2)?.state).toBe('SENT');
-    expect(transition({ ...unknown, clarifyReason: 'PARTIAL' }, 'CONFIRM_SENT', 2)).toBeNull();
+    const partial: Snapshot = { ...unknown, clarifyReason: 'PARTIAL' };
+    expect(transition(partial, 'CONFIRM_SENT', 2)?.state).toBe('SENT');
+    expect(transition(partial, 'BACK_TO_DRAFT', 2)).toMatchObject({ state: 'DRAFT', attempt: 3 });
+    expect(transition(partial, 'RESEND', 2)).toBeNull();
+    expect(transition(partial, 'ACCEPTED', 2)).toBeNull();
     expect(stalled({ ...s, claimedAt: new Date(0) }, 900001)).toBe('UNKNOWN');
     expect(stalled({ ...s, smtpStartedAt: null, claimedAt: new Date(0) }, 900001)).toBe('PRE_FAILURE');
 });
