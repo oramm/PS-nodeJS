@@ -71,6 +71,7 @@ describe('SKO-2 hasła skrzynek zarządzanych', () => {
         const byId = (id: number) => mailboxes.find((m) => m.id === id);
         jest.spyOn(ToolsDb, 'transaction').mockImplementation(async (fn: any) => fn({}));
         jest.spyOn(MailboxRepository.prototype, 'openChange').mockResolvedValue(undefined);
+        jest.spyOn(MailboxRepository.prototype, 'openCleanup').mockResolvedValue(undefined);
         jest.spyOn(MailboxRepository.prototype, 'find').mockImplementation(async () => mailboxes.map((m) => ({ ...m })));
         jest.spyOn(MailboxRepository.prototype, 'get').mockImplementation(async (id: number) => byId(id) && { ...byId(id)! });
         jest.spyOn(MailboxRepository.prototype, 'findWithAssignees').mockImplementation(async () => rows);

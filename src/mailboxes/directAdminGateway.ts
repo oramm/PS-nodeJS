@@ -24,6 +24,8 @@ export default class DirectAdminGateway {
     /** Pojemność konta w MB jako tekst (np. "2048" albo "unlimited"); undefined = konta nie ma na liście. */
     static async accountQuota(address: string): Promise<string | undefined> {
         const result = await this.send('CMD_API_POP', new URLSearchParams({ action: 'full_list', domain: 'envi.com.pl' }), true);
+        if ([...result.keys()].every(key => key === 'error'))
+            throw new DirectAdminUnknownResultError('Nie udało się odczytać listy skrzynek z serwera poczty.');
         const row = result.get(address.split('@')[0]);
         return row === null ? undefined : new URLSearchParams(row).get('quota') ?? undefined;
     }
@@ -41,7 +43,7 @@ export default class DirectAdminGateway {
      */
     static async redirectTo(oldAddress: string, newAddress: string): Promise<void> {
         const user = oldAddress.split('@')[0];
-        const list = await this.send('CMD_API_EMAIL_FORWARDERS', new URLSearchParams({ action: 'list', domain: 'envi.com.pl' }), true);
+        const list = await this.forwarderList();
         const existing = list.get(user);
         const copy = process.env.DIRECTADMIN_AGENT_COPY_ADDRESS?.trim().toLowerCase();
         const recipients = (existing === null ? [] : existing.split(',')).map(r => r.trim()).filter(r => r && r.toLowerCase() !== copy);
@@ -52,17 +54,23 @@ export default class DirectAdminGateway {
         }));
     }
 
-    /** Adresy, na które przekierowuje nazwa (pusta lista = brak przekierowania). */
-    static async forwarderTargets(address: string): Promise<string[]> {
+    /** Lista przekierowań domeny; pusta odpowiedź nie jest dowodem braku przekierowań (w domenie są zawsze), więc = wynik niepewny. */
+    private static async forwarderList(): Promise<URLSearchParams> {
         const list = await this.send('CMD_API_EMAIL_FORWARDERS', new URLSearchParams({ action: 'list', domain: 'envi.com.pl' }), true);
-        const row = list.get(address.split('@')[0]);
+        if ([...list.keys()].every(key => key === 'error'))
+            throw new DirectAdminUnknownResultError('Nie udało się odczytać listy przekierowań z serwera poczty.');
+        return list;
+    }
+
+    /** Adresy, na które przekierowuje nazwa (pusta lista = potwierdzony brak przekierowania). */
+    static async forwarderTargets(address: string): Promise<string[]> {
+        const row = (await this.forwarderList()).get(address.split('@')[0]);
         return row === null ? [] : row.split(',').map(target => target.trim().toLowerCase()).filter(Boolean);
     }
 
     /** Czy nazwa jest już przekierowaniem (taki adres nie może zostać nową skrzynką). */
     static async forwarderExists(address: string): Promise<boolean> {
-        const list = await this.send('CMD_API_EMAIL_FORWARDERS', new URLSearchParams({ action: 'list', domain: 'envi.com.pl' }), true);
-        return list.get(address.split('@')[0]) !== null;
+        return (await this.forwarderList()).get(address.split('@')[0]) !== null;
     }
 
     static async changePassword(address: string, password: string): Promise<void> {
@@ -88,7 +96,8 @@ export default class DirectAdminGateway {
 
     static async accountExists(address: string): Promise<boolean> {
         const result = await this.send('CMD_API_POP', new URLSearchParams({ action: 'list', domain: 'envi.com.pl' }), true);
-        if ([...result.keys()].some(key => key !== 'list[]' && key !== 'error') ||
+        // Potwierdzony brak konta tylko przy poprawnej liście (list[] obecne, error=0); pusta albo dziwna odpowiedź = wynik niepewny.
+        if (!result.has('list[]') || [...result.keys()].some(key => key !== 'list[]' && key !== 'error') ||
             result.getAll('list[]').some(user => !/^[a-z0-9][a-z0-9._+-]*$/i.test(user)))
             throw new DirectAdminUnknownResultError('Nie udało się odczytać listy skrzynek z serwera poczty.');
         return result.getAll('list[]').some(user => user.toLowerCase() === address.split('@')[0].toLowerCase());
@@ -121,6 +130,7 @@ export default class DirectAdminGateway {
         if (address.toLowerCase() === copy)
             throw new Error('Nie można ustawić kopii konta technicznego na nie samo');
         const user = address.split('@')[0];
+        // Kopia dla agenta: pusta lista przekierowań jest tu prawidłowa (nic nie zdejmujemy), więc bez ostrej kontroli jak w forwarderList.
         const list = await this.send('CMD_API_EMAIL_FORWARDERS', new URLSearchParams({ action: 'list', domain: 'envi.com.pl' }), true);
         const existing = list.get(user);
         return { copy, user, existing, recipients: existing === null ? [] : existing.split(',') };

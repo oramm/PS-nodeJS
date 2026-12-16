@@ -23,7 +23,7 @@ jest.mock('../directAdminGateway', () => ({ ...jest.requireActual('../directAdmi
 } }));
 jest.mock('../MailboxRepository', () => ({ __esModule: true, default: jest.fn(() => ({
     find: jest.fn(), get: jest.fn(), forOwner: jest.fn(), addressExists: jest.fn(), reserve: jest.fn(),
-    setState: jest.fn(), setAgentCopyState: jest.fn(), project: jest.fn(), contract: jest.fn(), moveToProject: jest.fn(), findWithAssignees: jest.fn(), optOutContract: jest.fn(), contractOptedOut: jest.fn(),
+    lockAddress: jest.fn(async () => true), unlockAddress: jest.fn(), setState: jest.fn(), setAgentCopyState: jest.fn(), project: jest.fn(), contract: jest.fn(), moveToProject: jest.fn(), findWithAssignees: jest.fn(), optOutContract: jest.fn(), contractOptedOut: jest.fn(),
 })) }));
 jest.mock('../../contracts/ContractsController', () => ({ __esModule: true, default: {
     find: jest.fn(), createContractFromDto: jest.fn(), addWithAuth: jest.fn(), editWithAuth: jest.fn(), deleteWithAuth: jest.fn(),
@@ -212,7 +212,7 @@ describe('MBX-3 rejestracja i trasy (prawdziwy kontroler i TaskStore, atrapy DB 
         }, 77);
         expect(registered.next).not.toHaveBeenCalled();
         expect(rows[0].createdByPersonId).toBe(77);
-        expect(repository.reserve).toHaveBeenCalledWith(rows[0].address, rows[0].code, rows[0].projectId, rows[0].contractId, 77);
+        expect(repository.reserve).toHaveBeenCalledWith(rows[0].address, rows[0].code, rows[0].projectId, rows[0].contractId, 77, expect.anything());
         const password = await call('post /mailboxes/:id/password', {}, 77, { id: '1' });
         expect(password.next).not.toHaveBeenCalled();
         expect(password.body.password).toMatch(/^[a-zA-Z0-9]{16,}$/);
@@ -452,7 +452,7 @@ describe('MBX-3 rejestracja i trasy (prawdziwy kontroler i TaskStore, atrapy DB 
         const actual = new ActualRepository();
         (ToolsDb.executeSQL as jest.Mock).mockResolvedValue({ insertId: 1 });
         const mailbox = await actual.reserve('new@envi.com.pl', 'new', 10, null, 77);
-        expect(ToolsDb.executeSQL).toHaveBeenCalledWith(expect.stringContaining('CreatedByPersonId'), ['new', 'new@envi.com.pl', 10, null, 77]);
+        expect(ToolsDb.executeSQL).toHaveBeenCalledWith(expect.stringContaining('CreatedByPersonId'), ['new', 'new@envi.com.pl', 10, null, 77], undefined);
         expect(mailbox.createdByPersonId).toBe(77);
         (ToolsDb.getQueryCallbackAsync as jest.Mock).mockResolvedValue([mailbox]);
         expect(await actual.get(1)).toEqual(mailbox);

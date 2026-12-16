@@ -5,9 +5,13 @@ export interface MailItem { uid: number; key: string }
 
 const sha256 = (data: Buffer) => createHash('sha256').update(data).digest('hex');
 
+const header = (headers: string, name: string) =>
+    new RegExp(`^${name}:[ \\t]*(.*)$`, 'im').exec(headers)?.[1]?.trim().replace(/\s+/g, ' ').toLowerCase() ?? '';
+
 /**
- * Klucz wiadomości: Message-ID + SHA-256 treści (bajty po pierwszej pustej linii, bo przekierowanie zmienia tylko nagłówki).
- * Bez Message-ID: SHA-256 całej wiadomości.
+ * Klucz wiadomości: Message-ID + SHA-256 treści (bajty po pierwszej pustej linii, bo przekierowanie zmienia tylko nagłówki)
+ * + znormalizowany Subject + nagłówek Date. Różnica w którymkolwiek elemencie = inna wiadomość (kopiujemy obie; nadmiarowa kopia
+ * jest dopuszczalna, utrata nie). Bez Message-ID: SHA-256 całej wiadomości.
  */
 export function messageKey(source: Buffer): string {
     const crlf = source.indexOf('\r\n\r\n');
@@ -17,7 +21,9 @@ export function messageKey(source: Buffer): string {
     const bodyStart = split === -1 ? source.length : split + (useCrlf ? 4 : 2);
     const headers = source.subarray(0, split === -1 ? source.length : split).toString('latin1').replace(/\r?\n[ \t]+/g, ' ');
     const id = /^message-id:[ \t]*(<[^>\r\n]*>)/im.exec(headers)?.[1];
-    return id ? `${id}|${sha256(source.subarray(bodyStart))}` : `sha256:${sha256(source)}`;
+    return id
+        ? `${id}|${sha256(source.subarray(bodyStart))}|${header(headers, 'subject')}|${header(headers, 'date')}`
+        : `sha256:${sha256(source)}`;
 }
 
 /**

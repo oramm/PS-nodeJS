@@ -39,15 +39,32 @@ async function folderPaths(c: ImapFlow): Promise<string[]> {
     return (await c.list()).filter(f => !f.flags.has('\\Noselect') && !f.flags.has('\\NonExistent')).map(f => f.path);
 }
 
-/** Klucze wszystkich wiadomości folderu (czyta całą treść, po UID) i UIDVALIDITY. Folder pusty lub brak = []. */
-async function scanFolder(c: ImapFlow, path: string): Promise<{ items: MailItem[]; uidValidity: string }> {
+/** Niepełny odczyt (brak treści, UID albo mniej wiadomości niż zgłasza folder) zatrzymuje operację; wiadomości nie wolno pominąć. */
+export class IncompleteReadError extends Error {}
+
+/** Minimalny kształt klienta IMAP potrzebny do odczytu folderu (podmieniany w testach). */
+export interface FolderReader {
+    mailbox: false | { exists: number; uidValidity: bigint | string | number };
+    getMailboxLock(path: string, options: { readOnly: boolean }): Promise<{ release(): void }>;
+    fetch(range: string, query: { uid: true; source: true }, options: { uid: true }): AsyncIterable<{ uid?: number; source?: Buffer }>;
+}
+
+/** Klucze wszystkich wiadomości folderu (czyta całą treść, po UID) i UIDVALIDITY. Pusty folder = []. */
+export async function scanFolder(c: FolderReader, path: string): Promise<{ items: MailItem[]; uidValidity: string }> {
     const lock = await c.getMailboxLock(path, { readOnly: true });
     try {
-        const uidValidity = String(c.mailbox ? c.mailbox.uidValidity : '');
+        if (!c.mailbox) throw new IncompleteReadError('Folder nie został otwarty.');
+        const uidValidity = String(c.mailbox.uidValidity ?? '');
+        if (!uidValidity) throw new IncompleteReadError('Brak numeracji UID folderu.');
+        const expected = c.mailbox.exists;
         const items: MailItem[] = [];
-        if (c.mailbox && c.mailbox.exists > 0)
-            for await (const m of c.fetch('1:*', { uid: true, source: true }, { uid: true }))
-                if (m.source) items.push({ uid: m.uid, key: messageKey(m.source) });
+        if (expected > 0)
+            for await (const m of c.fetch('1:*', { uid: true, source: true }, { uid: true })) {
+                if (!m.uid || !m.source) throw new IncompleteReadError('Serwer nie zwrócił numeru albo treści wiadomości.');
+                items.push({ uid: m.uid, key: messageKey(m.source) });
+            }
+        // Poczta, która doszła w trakcie odczytu, może zwiększyć liczbę; mniej niż zgłosił folder = odczyt niepełny.
+        if (items.length < expected) throw new IncompleteReadError(`Odczytano ${items.length} z ${expected} wiadomości folderu.`);
         return { items, uidValidity };
     } finally { lock.release(); }
 }
@@ -76,9 +93,9 @@ export const mailOps: MailOps = {
                 const existing = new Set(await folderPaths(dst));
                 for (const path of await folderPaths(src)) {
                     if (!existing.has(path)) { await dst.mailboxCreate(path); existing.add(path); }
-                    const source = await scanFolder(src, path);
+                    const source = await scanFolder(src as unknown as FolderReader, path);
                     uidValidity[path] = source.uidValidity;
-                    const target = await scanFolder(dst, path);
+                    const target = await scanFolder(dst as unknown as FolderReader, path);
                     for (const item of uncovered(source.items, target.items)) {
                         const lock = await src.getMailboxLock(path, { readOnly: true });
                         const chunks: Buffer[] = [];
@@ -99,8 +116,9 @@ export const mailOps: MailOps = {
                 }
             });
         } catch (error) {
-            const detail = error instanceof Error && error.message === 'source-changed'
-                ? 'Wiadomość na starym koncie zmieniła się w trakcie kopiowania.' : connectionProblem;
+            const detail = error instanceof IncompleteReadError ? `Niepełny odczyt poczty: ${error.message}`
+                : error instanceof Error && error.message === 'source-changed'
+                    ? 'Wiadomość na starym koncie zmieniła się w trakcie kopiowania.' : connectionProblem;
             return { ok: false, copied, uidValidity, detail };
         }
         return { ok: true, copied, uidValidity };
@@ -117,10 +135,10 @@ export const mailOps: MailOps = {
                 const missing: string[] = [];
                 const targetPaths = new Set(await folderPaths(dst));
                 for (const path of await folderPaths(src)) {
-                    const source = await scanFolder(src, path);
+                    const source = await scanFolder(src as unknown as FolderReader, path);
                     now[path] = source.uidValidity;
                     if (!targetPaths.has(path)) { if (source.items.length) missing.push(`${path} (brak folderu)`); continue; }
-                    const lacking = uncovered(source.items, (await scanFolder(dst, path)).items);
+                    const lacking = uncovered(source.items, (await scanFolder(dst as unknown as FolderReader, path)).items);
                     if (lacking.length) missing.push(`${path} (brakuje ${lacking.length})`);
                 }
                 const changed = uidValidityChanged(uidValidity, now);
@@ -129,6 +147,6 @@ export const mailOps: MailOps = {
                     ? { ok: false, detail: `W nowym koncie brakuje wiadomości ze starego: ${missing.join(', ')}.` }
                     : { ok: true };
             });
-        } catch { return { ok: false, detail: connectionProblem }; }
+        } catch (error) { return { ok: false, detail: error instanceof IncompleteReadError ? `Niepełny odczyt poczty: ${error.message}` : connectionProblem }; }
     },
 };

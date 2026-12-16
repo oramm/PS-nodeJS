@@ -239,4 +239,18 @@ describe('DirectAdminGateway (wyłącznie atrapa sieci)', () => {
         await expect(DirectAdminGateway.forwarderTargets(address)).resolves.toEqual(['a@envi.com.pl', 'b@x.pl']);
         await expect(DirectAdminGateway.forwarderTargets('brak@envi.com.pl')).resolves.toEqual([]);
     });
+
+    it('niepewny odczyt panelu to nie potwierdzony brak: pusta odpowiedź albo samo error=0 rzuca wynik niejasny', async () => {
+        for (const body of ['', 'error=0']) {
+            fetchMock.mockResolvedValue({ ok: true, text: async () => body });
+            await expect(DirectAdminGateway.accountExists(address)).rejects.toBeInstanceOf(DirectAdminUnknownResultError);
+            await expect(DirectAdminGateway.forwarderExists(address)).rejects.toBeInstanceOf(DirectAdminUnknownResultError);
+            await expect(DirectAdminGateway.forwarderTargets(address)).rejects.toBeInstanceOf(DirectAdminUnknownResultError);
+            await expect(DirectAdminGateway.accountQuota(address)).rejects.toBeInstanceOf(DirectAdminUnknownResultError);
+        }
+        fetchMock.mockResolvedValue({ ok: true, text: async () => 'list%5B%5D=inny&error=0' });
+        await expect(DirectAdminGateway.accountExists(address)).resolves.toBe(false);
+        fetchMock.mockResolvedValue({ ok: true, text: async () => 'inny=x%40envi.com.pl' });
+        await expect(DirectAdminGateway.forwarderExists(address)).resolves.toBe(false);
+    });
 });

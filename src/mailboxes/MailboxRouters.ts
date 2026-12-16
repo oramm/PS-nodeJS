@@ -70,7 +70,8 @@ app.get('/mailboxes', async (req, res, next) => {
         if (contractId) await ProjectScopeGuard.assertContractInScope(contractId, req.projectScope);
         else await ProjectScopeGuard.assertProjectInScope(projectId, req.projectScope);
         const mailboxes = await MailboxController.list(projectId, contractId, req.session?.userData);
-        res.send(contractId ? { mailboxes, contractOptedOut: await MailboxController.contractOptedOut(contractId) } : { mailboxes });
+        const canManage = await MailboxController.canManage(req.session?.userData);
+        res.send(contractId ? { mailboxes, canManage, contractOptedOut: await MailboxController.contractOptedOut(contractId) } : { mailboxes, canManage });
     } catch (error) { next(error); }
 });
 
@@ -116,6 +117,18 @@ app.post('/mailboxes/:id/address', async (req, res, next) => {
         const change = await controller.request(mailboxId, req.parsedBody?.address, req.session?.userData);
         res.send(change);
         void controller.run(change.id).catch(() => console.error('[MBX] Wykonawca zmiany adresu przerwany.'));
+    } catch (error) { next(error); }
+});
+
+/** "Usuń stare konto": osobna czynność po przełączeniu adresu; odpowiedź od razu, przebieg w tle. */
+app.post('/mailboxes/:id/address/cleanup', async (req, res, next) => {
+    try {
+        const mailboxId = id(req.params.id);
+        await MailboxController.assertAccess(mailboxId, req.session?.userData);
+        const controller = new MailboxAddressController();
+        const change = await controller.requestCleanup(mailboxId, id(String(req.parsedBody?.changeId)), req.session?.userData);
+        res.send(change);
+        void controller.runCleanup(change.id).catch(() => console.error('[MBX] Wykonawca usuwania starego konta przerwany.'));
     } catch (error) { next(error); }
 });
 

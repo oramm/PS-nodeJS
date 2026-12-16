@@ -107,7 +107,17 @@ export default class MailboxController {
         if (existing) return { _mailbox: existing, _mailboxCreated: false };
         const valid = validateMailboxAddress(address);
         let mailbox: MailboxRecord;
-        try { mailbox = await this.repository.reserve(valid.address, valid.code, projectId, contractId, createdByPersonId); }
+        try {
+            // Ta sama blokada adresu co przy zmianie adresu (MailboxAddressController.start): sprawdzenie zajętości i zapis nie rozjadą się.
+            mailbox = await ToolsDb.transaction<MailboxRecord>(async (conn) => {
+                if (!await this.repository.lockAddress(valid.address, conn)) throw new MailboxError('Ten adres jest właśnie rezerwowany. Spróbuj za chwilę.', 409);
+                try {
+                    if (await this.repository.addressExists(valid.address, valid.code, conn))
+                        throw new MailboxError('Ten adres lub jego oznaczenie jest już zajęte w PS. Wybierz inny adres.', 400);
+                    return await this.repository.reserve(valid.address, valid.code, projectId, contractId, createdByPersonId, conn);
+                } finally { await this.repository.unlockAddress(valid.address, conn); }
+            });
+        }
         catch (error) {
             // Równoległy kontrakt mógł właśnie zarezerwować tę samą skrzynkę projektu.
             const reserved = await this.repository.forOwner(projectId, contractId);
@@ -283,6 +293,9 @@ export default class MailboxController {
     }
 
     /** Rola ograniczona widzi tylko skrzynki, które daje jej ta sama reguła co hasło i akcje (assertAccess). */
+    /** Prawo zmiany adresu i usunięcia starego konta (ekran pokazuje przyciski tylko takim osobom). */
+    static canManage(user?: UserData): Promise<boolean> { return SbAccessController.canManage(user); }
+
     /** Czy przy kontrakcie zapisano świadomy wybór "bez własnej skrzynki". */
     static contractOptedOut(contractId: number): Promise<boolean> { return this.repository.contractOptedOut(contractId); }
 
