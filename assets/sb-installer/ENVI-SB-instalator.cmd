@@ -1,11 +1,11 @@
 @echo off
-REM ENVI Second Brain - instalator, wersja 0.32.11. Dwuklik: wypakowuje instalator do
+REM ENVI Second Brain - instalator, wersja 0.32.16. Dwuklik: wypakowuje instalator do
 REM %USERPROFILE%\.envi\instalator i uruchamia go. Log: tam, bootstrap.log.
 setlocal
 set "SB_INSTALATOR=%~f0"
 set "SB_INSTALATOR_DIR=%USERPROFILE%\.envi\instalator"
 set "SB_INSTALATOR_KONIEC=%SB_INSTALATOR_DIR%\bootstrap.koniec"
-set "SB_INSTALATOR_WERSJA=0.32.11"
+set "SB_INSTALATOR_WERSJA=0.32.16"
 set "PSModulePath="
 set "SB_TU=%~dp0"
 if defined CODEX_THREAD_ID goto :agent
@@ -67,7 +67,7 @@ echo  3. Jesli to sie powtorzy, sprawdz Kwarantanne antywirusa i wyslij wlascici
 pause
 exit /b 1
 :SB-LADUNEK
-#SB-PLIK bootstrap.ps1 195005
+#SB-PLIK bootstrap.ps1 198262
 #Requires -Version 5.1
 <#
   ENVI.SB canon bootstrap - two roles, resolved from server state, never asked as a
@@ -3326,7 +3326,7 @@ if ($env:SB_INSTALATOR_KONIEC) {
   catch { Log "Nie udalo sie zapisac znacznika konca '$env:SB_INSTALATOR_KONIEC' ($($_.Exception.Message)) - okno instalatora powie, ze przebieg sie urwal, choc doszedl do konca." }
 }
 
-#SB-PLIK README-onboarding.md 9811
+#SB-PLIK README-onboarding.md 9892
 # Second Brain ENVI: pierwsze uruchomienie na Twoim komputerze
 
 Ten dokument prowadzi Cię przez pierwsze uruchomienie firmowego Second Brain na nowym komputerze. Nie zakładasz żadnych kont i niczego nikomu nie wysyłasz: do wszystkiego używasz **jednego konta Google, którym logujesz się do PS ENVI**. Tym samym kontem logujesz się do Dysku Google i do GitHuba.
@@ -3409,7 +3409,7 @@ W obu przypadkach instalator wyświetli, co dokładnie zrobić. Dokończ brakuj�
 
 Jeśli prosimy Cię o zapis przebiegu instalacji: to plik `bootstrap.log` w folderze `%USERPROFILE%\.envi\instalator` (wklej tę ścieżkę w pasek adresu Eksploratora). Instalator podaje pełną ścieżkę na końcu każdego przebiegu.
 
-#SB-PLIK sb-google.py 13028
+#SB-PLIK sb-google.py 13298
 """Google Drive, Docs i Sheets dla agenta pracownika (token szyfrowany DPAPI).
 
 login [--force] - zgoda Google w przegladarce; dzialajacy token pomija login

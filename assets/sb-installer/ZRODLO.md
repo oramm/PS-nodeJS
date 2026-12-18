@@ -7,8 +7,8 @@ trasy: zamkniecie zakletego kregu "zeby zainstalowac SB, musisz juz miec dostep 
 SB konfiguruje").
 
 - Zrodlo: `envi-konsulting/ENVI.SB.Rdzen`, `bootstrap/`
-- Commit, z ktorego pochodzi ta kopia: `4defcbd3c8cab30d90d54b4cf27403aa460f8c5a`
-- Zlozono: 2026-10-28, wersja w naglowku pliku 0.18.1
+- Commit, z ktorego pochodzi ta kopia: `fc69b4507013b45f891cb78236db989f128a41aa`
+- Zlozono: 2026-12-18, wersja w naglowku pliku 0.32.16
 
 **`ENVI-SB-instalator.cmd` nie jest plikiem z repo - jest skladany.** Funkcja `New-InstalatorCmd`
 z `bootstrap/build-instalator.ps1` skleja naglowek wsadowy z `bootstrap.ps1` i README bajt w bajt.

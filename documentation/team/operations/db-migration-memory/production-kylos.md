@@ -2,6 +2,8 @@
 
 Live schema is the source of truth; this is a dated verification record.
 
+- 2026-12-18, produkcja envi-konsulting.kylos.pl/envikons_myEnvi. Zastosowano wyłącznie src/sbAccess/migrations/008_sb_conflicts.sql. Odczyt po migracji potwierdził 9 kolumn, klucz główny i 2 klucze obce. 116 migracji, 0 oczekujących, 0 rozbieżności. Kopia definicji tabel i rejestru migracji w C:/systems-dev/ps-envi/backups/pre-sb008-20261218-2156-schema.json. Bez eksportu danych osób. Przy wycofaniu przywrócić kod PS, pozostawić tabelę i zgłoszenia.
+
 - 2026-12-04, Claude (ENVI Podpis 1.4.8, zgoda ownera na wydanie): migrate list przed: repo113/pending1 (tylko signing006)/drift0. Kolejka podpisu pusta (ostatnie zlecenie 43 done).
 - Applied 11:45:37UTC: src/signing/migrations/006_signing_protected_pdf.sql, 652ms; verify PASS. information_schema: SigningJobFiles.SourceSha256 char(64) NULL, SigningJobFiles.SkipReason varchar(500) NULL, DocumentSignatures.SourceSha256 char(64) NULL.
 - Backup: C:/systems-dev/ps-envi/backups/pre-sig006_20261204-1245.sql (SigningJobs, SigningJobFiles, DocumentSignatures, SchemaMigrations; Dump completed). Rollback: najpierw starszy backend (1.4.7 dziala na nowym schemacie, kolumny addytywne); _down tylko po eksporcie skrotow i przyczyn.
