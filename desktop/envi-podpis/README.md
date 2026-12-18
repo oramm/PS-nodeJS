@@ -106,7 +106,7 @@ Nie zakladamy obecnosci zaleznosci z instalatora SB. Build na Node dolaczonym do
 
 ```
 build.cmd
-yarn node desktop/envi-podpis/package.cjs <katalog-paczki-pdf-worker>
+yarn node desktop/envi-podpis/package.cjs
 ```
 
 Komenda Yarn jest wykonywana z root repo i ponownie buduje release, aby uniknac starego EXE w nowym instalatorze. Ostatnia linia wskazuje `bin/installer-*`.

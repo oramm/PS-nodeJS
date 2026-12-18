@@ -5,10 +5,12 @@ const { createHash } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const AdmZip = require('adm-zip');
 const root = __dirname;
-const worker = path.resolve(process.argv[2] || '');
 const sha = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 if (process.platform !== 'win32' || process.arch !== 'x64') throw Error('Requires Windows x64.');
-execFileSync(process.env.ComSpec, ['/d', '/c', 'build.cmd'], { cwd: root, stdio: 'inherit' });
+execFileSync(process.env.ComSpec, ['/d', '/c', path.join(root, 'build.cmd')], { cwd: root, stdio: 'inherit' });
+// Always a fresh worker from src/signing: 1.4.8 shipped an old bin/pdf-worker-* and lost the BER-signature fix.
+const worker = execFileSync(process.execPath, [path.join(root, 'pdf-worker', 'build.cjs')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] })
+    .trim().split('\n').pop().trim();
 const manifest = JSON.parse(fs.readFileSync(path.join(worker, 'manifest.json'), 'utf8'));
 if (manifest.protocol !== 1 || manifest.runtime !== process.version) throw Error('Use the worker bundled Node runtime.');
 for (const file of manifest.files) {

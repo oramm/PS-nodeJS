@@ -132,7 +132,8 @@ export async function makeOutdatedLinearizedPdf(): Promise<Buffer> {
     text = text.replace('/PageExtra ' + extra, '/PageExtra ' + 'null'.padEnd(extra.length))
         .replace(/\/RootExtra \d+ 0 R/, '/RootExtra ' + extra);
     const bytes = Buffer.from(text, 'latin1');
-    expect(bytes).toHaveLength(pdf!.length);
+    // Not jest's expect: the ENVI Podpis worker build compiles this helper without jest types.
+    if (bytes.length !== pdf!.length) throw new Error('Linearized fixture changed length.');
     const streamAfter = (needle: string) => text.indexOf('stream\n', text.indexOf(needle)) + 7;
     // Cross-reference stream, /W [1 2 1]: free the last, unused object after the compressed ones.
     const entries = Number(/\/Index \[ \d+ (\d+) \]/.exec(text)![1]);
