@@ -159,7 +159,8 @@ describe('AGD-2: mapa dostępów agenta osoby', () => {
             const map = agentAccessMap(owner);
             expect(system(map,'fidman').details?.pilotReadOnly).toBe(true);
             expect(system(map,'fidman').sentence).toContain('XX-A (90001)');
-            expect(map.psRoutes.routes.some(r=>r.path.includes('fidmanPilot') && r.allowed)).toBe(true);
+            expect(map.psRoutes.routes.filter(r=>r.path.includes('fidmanPilot') && r.allowed)).toHaveLength(2);
+            expect(system(map,'fidman').sentence).toContain('PŚP');
             for (const change of [{personId:98761},{fidmanEnabled:false},{hasAgentKey:false},{statusCode:'INVITED' as const},{levels:input().levels}]) {
                 const denied = agentAccessMap({...owner,...change});
                 expect(system(denied,'fidman').state).toBe('agent tego nie robi');

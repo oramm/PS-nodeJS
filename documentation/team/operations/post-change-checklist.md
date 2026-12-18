@@ -11,6 +11,8 @@
 
 ## 2026-12-18 – EAG_FIN-7, odczyt pilota przez PS
 
+- Rozszerzenie o sześć sekcji wymaga zgodnego wydania API FIDmana przed PS. Bez nowych zmiennych, migracji ani zmian klienta PS. Po wydaniu sprawdzić obecność dwóch tras w ps_routes i stan mapy SB. Kontrolnie odczytać PŚP na obu dozwolonych umowach i odróżnić zerową liczbę wyników od awarii. Błąd odpowiedzi zatrzymuje próbę. W razie regresji wycofać rozszerzenie PS i FIDmana, odświeżyć mapę.
+
 - Wydawać z main. Najpierw FIDman z weryfikacją właściciela, strony i umów testowych. W PS ustawić prywatnie FIDMAN_PILOT_JSON zgodnie z .env.example. Wymaga działającego połączenia synchronizacji. Brak ustawienia wyłącza pilota. Bez zmian bazy, klienta i instalatora.
 - Po wydaniu i przy każdej zmianie konfiguracji sprawdzić stan wydania, migrate verify, ps_routes z filtrem fidmanPilot i mapę po synchronizacji SB. Odczytać przez ps_read tylko dwie umowy próbne dozwolone w mapie. Sprawdzić testy ukrycia trasy i odmowy. Przed go-live wyłączyć przez usunięcie FIDMAN_PILOT_JSON i odświeżyć mapę.
 

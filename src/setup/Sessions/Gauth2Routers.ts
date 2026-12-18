@@ -43,11 +43,13 @@ async function hasFidmanAccount(id: number) {
     return !!(await new PersonRepository().getPersonAccountV2(id))?.fidmanEnabled;
 }
 
-app.get('/fidmanPilot/:contractId', fidmanPilot({
+const readPilot = fidmanPilot({
     enabled: hasFidmanAccount,
     target: () => Setup.FidmanSync,
     send: (...args) => fetch(...args),
-}));
+});
+app.get('/fidmanPilot/:contractId', readPilot);
+app.get('/fidmanPilot/:contractId/:section', readPilot);
 
 /** AGD-1: agent osoby dostaje tabelę tras z tym, co wolno właśnie jemu, zamiast zgadywać adresy. */
 app.get('/agentRoutes', async (req: Request, res: Response, next) => {

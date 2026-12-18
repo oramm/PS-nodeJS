@@ -36,21 +36,54 @@ export function fidmanPilot(deps: PilotDependencies) {
         if (res.locals.authenticatedMachine !== true || req.method !== 'GET' || !who?.isPersonAgent || !req.headers['x-envi-sb-agent-key']
             || !['ro','rw'].includes(who.personAgentPsDb ?? '') || !['ADMIN','ENVI_MANAGER','ENVI_EMPLOYEE'].includes(who.systemRoleName ?? '')) return deny();
         const expected = pilotContracts(who.enviId)?.find(row => String(row.contractId) === id);
-        if (!expected) return deny();
+        const section = req.params.section;
+        if (!expected || (section !== undefined && !Object.prototype.hasOwnProperty.call(pilotFields, section))) return deny();
         try {
             if (!await deps.enabled(who.enviId)) return deny();
             const {baseUrl, token} = deps.target();
             if (!token || baseUrl?.replace(/\/$/,'') !== 'https://nowy.fidman.eu') throw new Error('config');
-            const upstream = await deps.send('https://nowy.fidman.eu/api/ps-sync/pilot-context/'+id,{
+            const upstream = await deps.send('https://nowy.fidman.eu/api/ps-sync/pilot-context/'+id+(section ? '/'+section : ''),{
                 headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(6000),
             });
             if (upstream.status===403) return deny();
             if (upstream.status!==200) throw new Error('unavailable');
             const row = await upstream.json() as {contractId:number;number:string;name:string};
             if (row.contractId!==Number(id) || row.number!==expected.number || row.name!==expected.name) return deny();
-            return res.send({contractId:row.contractId,number:row.number,name:row.name});
+            const context = {contractId:row.contractId,number:row.number,name:row.name};
+            if (section === undefined) return res.send(context);
+            const summary = readSummary(section, row);
+            return res.send({...context, ...summary});
         } catch {
             return res.status(503).send({errorMessage:'Nie udało się potwierdzić kontekstu testowego. Zatrzymaj próbę.'});
         }
     };
+}
+
+
+const pilotFields: Record<string, readonly string[]> = {
+    contract: ['number', 'name', 'project', 'settlement', 'signDate', 'startDate', 'endDate', 'period', 'protocolNumber', 'quantitiesLocked', 'contractValue', 'estimatedValue', 'minimumPspValue', 'delayPenaltyValue', 'conditionalAmount', 'annexCount', 'pspCount'],
+    psp: ['kind', 'number', 'issuedOn', 'documentState', 'settledValue', 'periodCount', 'periodFrom', 'periodTo'],
+    annexes: ['number', 'signDate', 'protocolCount'],
+    prices: ['part', 'section', 'number', 'code', 'description', 'unit', 'reference', 'unitPrice', 'value'],
+    quantities: ['part', 'section', 'number', 'code', 'description', 'unit', 'quantity', 'estimatedQuantity', 'completed'],
+    materials: ['number', 'title', 'state', 'submittedAt', 'withRemarks', 'itemCount'],
+};
+
+function readSummary(section: string, response: unknown) {
+    const {section: returned, total, items} = response as {section: string; total: number; items: unknown[]};
+    if (section !== returned || !Number.isSafeInteger(total) || total < 0 ||
+        !Array.isArray(items) || items.length !== Math.min(total, 30)) throw new Error('section');
+    const filtered = items.map(item => {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('row');
+        const result: Record<string, unknown> = {};
+        for (const field of pilotFields[section]) {
+            if (!Object.prototype.hasOwnProperty.call(item, field)) throw new Error('field');
+            const value = (item as Record<string, unknown>)[field];
+            if (value !== null && typeof value !== 'boolean' && !Number.isFinite(value) &&
+                !(typeof value === 'string' && Array.from(value).length <= 250)) throw new Error('value');
+            result[field] = value;
+        }
+        return result;
+    });
+    return {section, total, items: filtered};
 }

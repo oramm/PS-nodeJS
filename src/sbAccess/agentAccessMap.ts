@@ -156,7 +156,7 @@ export function agentAccessMap(input: AgentAccessInput): AgentAccessMap {
                     : entry('fin', 'FIN', 'ma', 'Agent pracuje w FIN tym samym kluczem co w PS (znacznik „Użytkownik FIN”).'),
             pilot
                 ? entry('fidman', 'FIDman — pilot odczytu przez PS', 'ma',
-                    `Przez ps_routes i ps_read wolno sprawdzić tylko nazwę i numer umowy ${pilot.map(c => c.number + ' (' + c.contractId + ')').join(' lub ')}. FIDman sprawdza uprawnienia przy odczycie. Bez dostępu do plików, zapisów ani czynności w aplikacji.`,
+                    `Przez ps_routes i ps_read wolno odczytać dane umowy, PŚP, aneksy, wykazy cen, przedmiary i wnioski materiałowe tylko dla ${pilot.map(c => c.number + ' (' + c.contractId + ')').join(' lub ')}. Sekcje contract, psp, annexes, prices, quantities, materials. FIDman sprawdza uprawnienia przy odczycie. Bez dostępu do plików, zapisów ani czynności w aplikacji.`,
                     [], {hasAccount:true, pilotReadOnly:true})
                 : entry('fidman', 'FIDman', 'agent tego nie robi',
                 'Agent nie ma narzędzia do FIDmana i nie zrobi tam nic za Ciebie; pracujesz w aplikacji FIDman. '
