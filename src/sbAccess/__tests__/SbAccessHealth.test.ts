@@ -63,6 +63,7 @@ describe('Alarmy PS na liście stanowisk', () => {
     });
 
     it('po upływie następnych 24 h zastępuje alarm dla 0.32.10 jednym alarmem dla 0.32.11', () => {
+        const due = new Date('2026-12-17T15:58:51+01:00');
         const before = new Date(due.getTime() - 1);
         expect(healthAlerts(null, null, before)[0].error).toContain('0.32.10');
         expect(healthAlerts(old, before, before)).toEqual([]);
@@ -75,10 +76,14 @@ describe('Alarmy PS na liście stanowisk', () => {
     });
 
     it('po dokładnie 24 h ocenia rdzeń, nie instalator, i przyjmuje nowszy rdzeń', () => {
-        expect(healthAlerts(old, published, new Date(due.getTime() - 1))).toEqual([]);
+        const lastRelease = { ...old, sbVersion: '0.32.12' };
+        const before = new Date(due.getTime() - 1);
+        expect(healthAlerts(old, published, before)[0].error).toContain('0.32.12');
+        expect(healthAlerts(lastRelease, published, before)).toEqual([]);
+        expect(healthAlerts(lastRelease, published, due)[0].error).toContain('0.32.16');
         expect(healthAlerts(old, published, due)).toMatchObject([{ name: 'aktualizacja-sb', ok: false }]);
         expect(healthAlerts(current, published, due)).toEqual([]);
-        for (const sbVersion of ['0.32.12', '0.33.0', '1.0.0']) {
+        for (const sbVersion of ['0.32.17', '0.33.0', '1.0.0']) {
             expect(healthAlerts({ ...current, sbVersion }, published, due)).toEqual([]);
         }
     });
@@ -97,9 +102,9 @@ describe('Alarmy PS na liście stanowisk', () => {
         ['synchronizacja-projektow', 'synchronizacja projektów wstrzymana od 2026-12-09 - blad wysylki'],
     ])('pauza %s widoczna natychmiast, również po potwierdzeniu wersji', (name, error) => {
         const tools = [{ name, error, ok: false }];
-        expect(healthAlerts({ ...old, tools }, previous, published)).toMatchObject([{ name: 'pauza-projektow' }]);
+        expect(healthAlerts({ ...old, sbVersion: '0.32.12', tools }, previous, published)).toMatchObject([{ name: 'pauza-projektow' }]);
         expect(healthAlerts({ ...current, tools }, due, due)).toMatchObject([{ name: 'pauza-projektow' }]);
-        expect(healthAlerts({ ...old, tools }, due, due).map(t => t.name)).toEqual(['pauza-projektow', 'aktualizacja-sb']);
+        expect(healthAlerts({ ...old, sbVersion: '0.32.12', tools }, due, due).map(t => t.name)).toEqual(['pauza-projektow', 'aktualizacja-sb']);
     });
 
     it.each([
@@ -121,7 +126,7 @@ describe('Alarmy PS na liście stanowisk', () => {
         expect(alerts.map(t => t.name)).toEqual(['konflikt-projektow', 'pauza-projektow']);
         expect(alerts[0].error).toContain('rozstrzygnięcia właścicielowi');
         expect(JSON.stringify(alerts)).not.toContain('test.md');
-        expect(healthAlerts({ ...old, tools }, due, due).map(t => t.name))
+        expect(healthAlerts({ ...old, sbVersion: '0.32.12', tools }, due, due).map(t => t.name))
             .toEqual(['konflikt-projektow', 'pauza-projektow', 'aktualizacja-sb']);
     });
 

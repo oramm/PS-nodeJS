@@ -91,11 +91,13 @@ export function isHealthStale(reportedAt: Date, now: Date = new Date()): boolean
 }
 
 /** Czas udostępnienia rdzenia na stanowiskach, niezależny od późniejszych wdrożeń PS. */
-export const SB_CORE_RELEASE = { version: '0.32.11', publishedAt: Date.parse('2026-12-16T15:58:51+01:00') };
+export const SB_CORE_RELEASE = { version: '0.32.16', publishedAt: Date.parse('2026-12-18T22:04:28+01:00') };
 
 // Najnowsze wydanie, któremu upłynęły 24 godziny. Publikacja kolejnego nie odracza zaległego alarmu.
 const CORE_RELEASES = [
     SB_CORE_RELEASE,
+    { version: '0.32.12', publishedAt: Date.parse('2026-12-18T12:29:01+01:00') },
+    { version: '0.32.11', publishedAt: Date.parse('2026-12-16T15:58:51+01:00') },
     { version: '0.32.10', publishedAt: Date.parse('2026-12-15T17:53:35+01:00') },
 ];
 
