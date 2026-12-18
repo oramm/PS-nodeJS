@@ -148,6 +148,28 @@ describe('AGD-2: mapa dostępów agenta osoby', () => {
         expect(unchecked.sentence).toContain('nie sprawdził');
     });
 
+    it('pilot PS obejmuje tylko aktywnego właściciela z kontem, kluczem i odczytem PS', () => {
+        const previous = process.env.FIDMAN_PILOT_JSON;
+        try {
+            process.env.FIDMAN_PILOT_JSON = JSON.stringify({owner:98760, contracts:[
+                {contractId:90001,number:'XX-A',name:'Example A'},
+                {contractId:90002,number:'XX-B',name:'Example B'},
+            ]});
+            const owner = input({personId:98760, levels:{...NO_LEVELS,psDb:'ro',mail:[]}});
+            const map = agentAccessMap(owner);
+            expect(system(map,'fidman').details?.pilotReadOnly).toBe(true);
+            expect(system(map,'fidman').sentence).toContain('XX-A (90001)');
+            expect(map.psRoutes.routes.some(r=>r.path.includes('fidmanPilot') && r.allowed)).toBe(true);
+            for (const change of [{personId:98761},{fidmanEnabled:false},{hasAgentKey:false},{statusCode:'INVITED' as const},{levels:input().levels}]) {
+                const denied = agentAccessMap({...owner,...change});
+                expect(system(denied,'fidman').state).toBe('agent tego nie robi');
+                expect(denied.psRoutes.routes.some(r=>r.path.includes('fidmanPilot'))).toBe(false);
+            }
+        } finally {
+            if(previous===undefined) delete process.env.FIDMAN_PILOT_JSON;
+            else process.env.FIDMAN_PILOT_JSON=previous;
+        }
+    });
     it('FIDman, TAR, AQM: agent tego nie robi; FIN i faktury kosztowe ze znaczników osoby', () => {
         const map = agentAccessMap(input());
         for (const name of ['fidman', 'tar', 'aqm']) expect(system(map, name).state).toBe('agent tego nie robi');

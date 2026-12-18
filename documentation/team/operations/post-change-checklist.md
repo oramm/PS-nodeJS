@@ -4,6 +4,11 @@
 - Zachować termin poprzedniego wydania do pełnej doby od nowego. Przed kolejnym wydaniem zaktualizować listę progów. Zweryfikować nowy i poprzedni próg, stan projektu i zawartość po drugiej stronie.
 - Bez zmian schematu, zmiennych, zależności i klienta PS. Kontrole sbAccess, sbInstaller, build, migrate verify i stan procesu Heroku. Poprzedni kod 57449036. Manifest rdzenia jest publikowany oddzielnie, w razie regresji poprawka z wyższym numerem.
 
+## 2026-12-18 – EAG_FIN-7, odczyt pilota przez PS
+
+- Wydawać z main. Najpierw FIDman z weryfikacją właściciela, strony i umów testowych. W PS ustawić prywatnie FIDMAN_PILOT_JSON zgodnie z .env.example. Wymaga działającego połączenia synchronizacji. Brak ustawienia wyłącza pilota. Bez zmian bazy, klienta i instalatora.
+- Po wydaniu i przy każdej zmianie konfiguracji sprawdzić stan wydania, migrate verify, ps_routes z filtrem fidmanPilot i mapę po synchronizacji SB. Odczytać przez ps_read tylko dwie umowy próbne dozwolone w mapie. Sprawdzić testy ukrycia trasy i odmowy. Przed go-live wyłączyć przez usunięcie FIDMAN_PILOT_JSON i odświeżyć mapę.
+
 ## 2026-12-16 – wysyłka pism (POCZTA_PROJEKTU-3)
 
 - Po 006, przed aktualizacją backendu i zadania mail-sync, wykonaj kopię bazy. Sprawdź `yarn migrate:list`, zastosuj `src/letters/migrations/007_mail_dispatches.sql` przez `yarn migrate:apply`, sprawdź `yarn migrate:verify` i obecność tabel MailDispatches, MailDispatchAttempts, MailDispatchRaw oraz kolumny IncomingMails.ReplyTo. Lokalny test SQL up/down/up bez runnera nie rejestruje migracji. Przed użyciem runnera porównaj stan schematu i schemamigrations. Nie powtarzaj CREATE na istniejących tabelach.

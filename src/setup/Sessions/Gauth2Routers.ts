@@ -1,3 +1,6 @@
+import PersonRepository from '../../persons/PersonRepository';
+import Setup from '../Setup';
+import { fidmanPilot, pilotContracts } from '../../sbAccess/fidmanPilot';
 import { canReadPomocTask } from '../../pomoc/service';
 import express, { Request, Response } from 'express';
 import ToolsGd from '../../tools/ToolsGd';
@@ -36,13 +39,28 @@ app.get('/session', (req: Request, res: Response) => {
     }
 });
 
+async function hasFidmanAccount(id: number) {
+    return !!(await new PersonRepository().getPersonAccountV2(id))?.fidmanEnabled;
+}
+
+app.get('/fidmanPilot/:contractId', fidmanPilot({
+    enabled: hasFidmanAccount,
+    target: () => Setup.FidmanSync,
+    send: (...args) => fetch(...args),
+}));
+
 /** AGD-1: agent osoby dostaje tabelę tras z tym, co wolno właśnie jemu, zamiast zgadywać adresy. */
-app.get('/agentRoutes', (req: Request, res: Response) => {
+app.get('/agentRoutes', async (req: Request, res: Response, next) => {
     const userData = req.session?.userData;
     if (!userData?.isPersonAgent)
         return res.status(403).send({ errorMessage: 'Lista tras jest dla agenta pracownika.' });
     const psDb = userData.personAgentPsDb === 'rw' ? 'rw' : 'ro';
-    res.send({ psDb, administrator: AGENT_ADMINISTRATOR, routes: agentRoutesFor(psDb) });
+    try {
+        const owner = pilotContracts(userData.enviId) && await hasFidmanAccount(userData.enviId);
+        res.send({ psDb, administrator: AGENT_ADMINISTRATOR, routes: agentRoutesFor(psDb, !!owner) });
+    } catch (error) {
+        next(error);
+    }
 });
 
 app.get('/sessionTaskStatus/:taskId', (req: Request, res: Response) => {
