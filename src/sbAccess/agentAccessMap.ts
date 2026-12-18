@@ -1,3 +1,4 @@
+import { pilotContracts } from './fidmanPilot';
 import SbDriveGateway from './SbDriveGateway';
 import { AGENT_ADMINISTRATOR, AgentRouteAccess, agentRoutesFor } from '../setup/Sessions/agentRouteTable';
 import { PersonMailbox } from '../mailboxes/mailboxAccessPolicy';
@@ -109,7 +110,8 @@ export function agentAccessMap(input: AgentAccessInput): AgentAccessMap {
         ?? (input.hasAgentKey ? null : 'komputer nie zarejestrował jeszcze klucza agenta w PS (uruchom ponownie instalator Second Brain)');
     const psWorks = !psBlocker;
 
-    const routes = agentRoutesFor(psDb === 'rw' ? 'rw' : 'ro').map((r) => ({ ...r, allowed: psWorks && r.allowed }));
+    const pilot = input.fidmanEnabled && psWorks ? pilotContracts(input.personId) : undefined;
+    const routes = agentRoutesFor(psDb === 'rw' ? 'rw' : 'ro', !!pilot).map((r) => ({ ...r, allowed: psWorks && r.allowed }));
     const counts = { odczyt: 0, zapis: 0, zamkniete: 0 } as Record<AgentRouteAccess, number>;
     for (const r of routes) counts[r.access]++;
     const allowed = routes.filter((r) => r.allowed).length;
@@ -152,7 +154,11 @@ export function agentAccessMap(input: AgentAccessInput): AgentAccessMap {
                 : sbBlocker || !input.hasAgentKey
                     ? entry('fin', 'FIN', 'nie ma', `Masz konto FIN, ale klucz agenta nie działa: ${sbBlocker ?? 'komputer nie zarejestrował jeszcze klucza agenta (uruchom ponownie instalator Second Brain)'}. ${ask(sbAsk)}`, sbAsk)
                     : entry('fin', 'FIN', 'ma', 'Agent pracuje w FIN tym samym kluczem co w PS (znacznik „Użytkownik FIN”).'),
-            entry('fidman', 'FIDman', 'agent tego nie robi',
+            pilot
+                ? entry('fidman', 'FIDman — pilot odczytu przez PS', 'ma',
+                    `Przez ps_routes i ps_read wolno sprawdzić tylko nazwę i numer umowy ${pilot.map(c => c.number + ' (' + c.contractId + ')').join(' lub ')}. FIDman sprawdza uprawnienia przy odczycie. Bez dostępu do plików, zapisów ani czynności w aplikacji.`,
+                    [], {hasAccount:true, pilotReadOnly:true})
+                : entry('fidman', 'FIDman', 'agent tego nie robi',
                 'Agent nie ma narzędzia do FIDmana i nie zrobi tam nic za Ciebie; pracujesz w aplikacji FIDman. '
                 + (input.fidmanEnabled ? 'Masz konto FIDmana nadane z PS.' : `Nie masz konta FIDmana nadanego z PS (znacznik „Użytkownik FIDmana”, Personel i uprawnienia). ${ask(accountAsk, 'Personel i uprawnienia')}`),
                 input.fidmanEnabled ? [] : accountAsk, { hasAccount: input.fidmanEnabled }),
