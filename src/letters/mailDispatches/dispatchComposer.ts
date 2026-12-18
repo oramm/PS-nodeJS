@@ -2,14 +2,20 @@ import MailComposer from 'nodemailer/lib/mail-composer';
 import { createHash } from 'crypto';
 import { Address, checkSize } from './dispatchRules';
 
-const PROJECT_FOOTER = `{person}
-ENVI Konsulting - {project}
-Prosimy o kierowanie korespondencji na adres {address}.
-ul. Brzechwy 3, 49-305 Brzeg | NIP 747-191-75-75 | REGON 386527768 | envi.com.pl
-Wiadomość jest poufna i przeznaczona wyłącznie dla jej adresatów.`;
-
-export const makeProjectFooter = (person: string, project: string, address: string) =>
-    PROJECT_FOOTER.replace(/\{(person|project|address)\}/g, (_, key: 'person' | 'project' | 'address') => ({ person, project, address })[key]);
+export type Sender = { name: string; phone: string | null };
+const phone = (raw: string | null) => {
+    const digits = (raw ?? '').replace(/\D/g, '');
+    return digits.length === 9 ? digits.replace(/(\d{3})(\d{3})(\d{3})/, '$1 $2 $3') : (raw ?? '').trim();
+};
+export const fromName = (sender: Sender) => sender.name + ' | ENVI Konsulting';
+/** Jak podpis zespołu w Outlooku; e-mail to skrzynka projektu, żeby odpowiedzi trafiały do niej. */
+export const makeProjectFooter = (sender: Sender, address: string) => [
+    sender.name,
+    phone(sender.phone) && 'kom.      ' + phone(sender.phone),
+    'e-mail    ' + address,
+    'www       www.envi.com.pl   www.FIDman.eu   www.e-Aquamatic.pl',
+    'ENVI KONSULTING Marek Gazda, Lucyna Stecuła s.c., ul. Jana Brzechwy 3, 49-305 Brzeg',
+].filter(Boolean).join('\n');
 
 export const sha256 = (raw: Buffer) => createHash('sha256').update(raw).digest('hex');
 export type Message = {

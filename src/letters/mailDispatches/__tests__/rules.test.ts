@@ -62,7 +62,7 @@ test('ostateczna koperta, limity, cytowanie, wątek', () => {
 test('MIME: nagłówki, polskie znaki i stopka projektu', async () => {
     const raw = await compose({
         fromName: 'Żaneta | ENVI - A', fromAddress: to, to: addresses(cc), cc: [],
-        subject: 'Zażółć', bodyText: 'Treść <tekst>', footer: makeProjectFooter('Żaneta', 'A', to),
+        subject: 'Zażółć', bodyText: 'Treść <tekst>', footer: makeProjectFooter({ name: 'Żaneta', phone: null }, to),
         inReplyTo: '<parent@test.pl>', referencesHeader: '<parent@test.pl>'
     }, '<ps-x@envi.com.pl>', new Date(), []);
     const mail = await simpleParser(raw);

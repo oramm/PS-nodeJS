@@ -20,7 +20,7 @@ test('utworzenie jest idempotentne, wieloznaczna odpowiedź wymaga świadomego w
         boxes: async () => [box],
         letter: async (id: number) => id === 4 ? { id, isOur: 1, number: '42', description: 'Opis', related: 'x' } : undefined,
         find: async () => saved ? [{ ...saved }] : [],
-        person: async () => 'Jan',
+        person: async () => ({ name: 'Jan', phone: null }),
         recipients: async () => [{ role: 'MAIN', email: 'a@test.pl' }, { role: 'CC', email: 'p@envi.com.pl' }],
         candidates: async () => [{ id: 8 }, { id: 9 }],
         insertDraft: jest.fn(async draft => {
@@ -46,7 +46,7 @@ test('utworzenie jest idempotentne, wieloznaczna odpowiedź wymaga świadomego w
     await expect(controller.remove(actor, 1, 4)).rejects.toMatchObject({ status: 409 });
 });
 test('odpowiedź nie użyje innej czytelnej skrzynki niż położenie źródła', async () => {
-    const repo = { boxes: async () => [box], locations: jest.fn().mockResolvedValue([]), person: async () => 'Jan' };
+    const repo = { boxes: async () => [box], locations: jest.fn().mockResolvedValue([]), person: async () => ({ name: 'Jan', phone: null }) };
     const controller = new Controller(repo as any);
     await expect(controller.createDraft(actor, { kind: 'REPLY', sourceMailId: 7, mailboxId: 5 })).rejects.toMatchObject({ status: 404 });
     expect(repo.locations).toHaveBeenCalledWith(7, 5);

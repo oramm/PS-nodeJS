@@ -3,6 +3,7 @@ import mysql from 'mysql2/promise';
 import BaseRepository from '../../repositories/BaseRepository';
 import ToolsDb from '../../tools/ToolsDb';
 import { Box, Dispatch, Draft, Letter, Location } from './dispatchDraft';
+import { Sender } from './dispatchComposer';
 
 export type Conn = mysql.PoolConnection;
 const json = ['toAddresses', 'ccAddresses', 'warnings', 'attachments', 'acceptedRecipients', 'rejectedRecipients'];
@@ -79,8 +80,8 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
             undefined, [source, mailbox])) as Location[];
     }
     async person(id: number) {
-        const [row] = await ToolsDb.getQueryCallbackAsync("SELECT CONCAT_WS(' ',Name,Surname) person FROM Persons WHERE Id=?", undefined, [id]) as any[];
-        return row?.person as string | undefined;
+        const [row] = await ToolsDb.getQueryCallbackAsync("SELECT CONCAT_WS(' ',Name,Surname) name, Cellphone phone FROM Persons WHERE Id=?", undefined, [id]) as any[];
+        return row as Sender | undefined;
     }
     async insertDraft(d: Draft, editor: number) {
         const [result] = await ToolsDb.pool.query<mysql.ResultSetHeader>('INSERT INTO MailDispatches SET ?',

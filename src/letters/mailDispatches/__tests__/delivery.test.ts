@@ -46,7 +46,7 @@ const setup = () => {
     repo = {
         letter: jest.fn(async (id: number) => id === 8 ? { ...incoming } : { isOur: true, number: '42', status: approval, folder: 'folder' }),
         boxes: jest.fn(async (ids: number[]) => ids.includes(1) ? [box] : []),
-        find: jest.fn(async () => [{ ...d }]), person: async () => 'Jan',
+        find: jest.fn(async () => [{ ...d }]), person: async () => ({ name: 'Jan', phone: null }),
         raw: jest.fn().mockResolvedValue(raw), attempt: jest.fn().mockResolvedValue(undefined), beginAttempt: jest.fn(),
         change: jest.fn(async (_: unknown, old: Dispatch, next: any, patch: any) => {
             if (old.state !== d.state || old.attempt !== d.attempt || old.version !== d.version) return 0;
@@ -173,7 +173,7 @@ test('K6: awaria zadania nie blokuje kolejki, utracona próba nie składa wiadom
 
 test('K5: zapis, SHA-256, SMTP i kopia używają tych samych bajtów MIME z CRLF', async () => {
     const message = {
-        ...d, rawSha256: null, dateHeader: new Date(), footer: makeProjectFooter('Łukasz', 'Próba', box.address),
+        ...d, rawSha256: null, dateHeader: new Date(), footer: makeProjectFooter({ name: 'Łukasz', phone: '600881774' }, box.address),
         bodyText: 'Dzień dobry,\r\nprzesyłam pismo.\nPozdrawiam\rŁukasz',
     };
     jest.spyOn(service as any, 'content').mockResolvedValue({

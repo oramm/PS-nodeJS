@@ -4,7 +4,7 @@ import ProjectScopeGuard from '../../persons/projectAssignments/ProjectScopeGuar
 import ToolsGd from '../../tools/ToolsGd';
 import { ProjectScope, UserData } from '../../types/sessionTypes';
 import { canDisplayInline } from '../incomingMails/canDisplayInline';
-import { FileContent, makeProjectFooter } from './dispatchComposer';
+import { FileContent, fromName, makeProjectFooter } from './dispatchComposer';
 import { Box, checkDrive, Dispatch, Draft, drivePin, DrivePin, key, Letter, Location, pdfWarning, Pin, selectPins, suggestCc, view } from './dispatchDraft';
 import { addresses, CHOOSE_REPLY, conflict, DispatchError, dispatchMailboxIds, letterSubject, unavailable } from './dispatchRules';
 import { fromSource, mailBytes, sourcePins } from './dispatchSource';
@@ -75,8 +75,8 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         if (d.state === 'DRAFT') {
             const person = await this.repository.person(actor.user.enviId);
             if (!person) throw unavailable();
-            const name = person + ' | ENVI - ' + ctx.box.project;
-            const footer = makeProjectFooter(person, ctx.box.project, ctx.box.address);
+            const name = fromName(person);
+            const footer = makeProjectFooter(person, ctx.box.address);
             if (d.fromName !== name || d.footer !== footer)
                 Object.assign(d, { fromName: name, footer, messageId: null, rawSha256: null, rawSize: null, dateHeader: null });
         }
@@ -159,7 +159,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         if (!person) throw unavailable();
         const d: Draft = {
             kind, letterId, sourceMailId, mailboxId: box.id, repliesToLetterId: null,
-            fromAddress: box.address, fromName: person + ' | ENVI - ' + box.project, footer: makeProjectFooter(person, box.project, box.address),
+            fromAddress: box.address, fromName: fromName(person), footer: makeProjectFooter(person, box.address),
             subject: '', bodyText: '', to: [], cc: [], inReplyTo: null, referencesHeader: null, attachments: [], warnings: [], pdfOlderAck: null
         };
         const ctx = await this.access(actor, d, boxes);
