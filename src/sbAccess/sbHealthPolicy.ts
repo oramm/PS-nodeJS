@@ -118,7 +118,9 @@ export function healthAlerts(report: SbHealthReport | null, reportedAt: Date | n
             error: 'Ostatni raport wskazuje blokadę synchronizacji. Przekaż konflikt do rozstrzygnięcia właścicielowi i zachowaj obie wersje.' });
     }
     // Starszy instalator łączył kanon i projekty.
-    if (paused || report?.tools.some(tool => !tool.ok && tool.name === 'synchronizacja' &&
+    const managed = paused && (projects?.error === 'synchronizacja projektow wstrzymana - konflikt czeka na decyzje pracownika' ||
+        projects?.error === 'synchronizacja projektow wstrzymana - konflikt w kolejce administratora');
+    if ((paused && !managed) || report?.tools.some(tool => !tool.ok && tool.name === 'synchronizacja' &&
         /synchronizacja (?:projekt[oó]w )?wstrzymana\b/i.test(tool.error ?? ''))) {
         alerts.push({ name: 'pauza-projektow', ok: false,
             error: 'Ostatni raport wskazuje wstrzymanie synchronizacji projektów. Sprawdź przyczynę przed wznowieniem.' });

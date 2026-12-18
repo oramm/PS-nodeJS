@@ -103,6 +103,16 @@ describe('Alarmy PS na liście stanowisk', () => {
     });
 
     it.each([
+        ['konflikt czeka na decyzje pracownika', 0],
+        ['konflikt w kolejce administratora', 0],
+        ['okno konfliktu nie potwierdzilo wyswietlenia', 1],
+        ['nie udalo sie przekazac konfliktu do PS', 1],
+    ])('nie dubluje kolejki, pokazuje blokady techniczne: %s', (message, count) => {
+        const tools = [{ name: 'synchronizacja-projektow', ok: false, error: 'synchronizacja projektow wstrzymana - ' + message }];
+        expect(healthAlerts({ ...current, tools }, published, published)).toHaveLength(Number(count));
+    });
+
+    it.each([
         'synchronizacja projektow wstrzymana od 2026-12-09 12:34:56 - konflikt plikow. Po naprawie kliknij Synchronizuj teraz',
         'synchronizacja projektów wstrzymana - konflikt plików. test.md',
     ])('zgłasza zablokowany konflikt bez nazw plików w alarmie (%s)', error => {
@@ -507,7 +517,7 @@ describe('Raport zdrowia - trasy i uprawnienia', () => {
     it('pracownik nie podejrzy cudzego raportu: jedyna trasa odczytu jest za bramką, a trasy "me" nie biorą personId', () => {
         const mePaths = routes.filter((r) => r.path.startsWith('/sbAccess/me/')).map((r) => r.path).sort();
         expect(mePaths).toEqual(
-            ['/sbAccess/me/agentAccess', '/sbAccess/me/agentKey', '/sbAccess/me/githubAccount', '/sbAccess/me/health', '/sbAccess/me/healthRequest', '/sbAccess/me/mailboxes', '/sbAccess/me/publicKey', '/sbAccess/me/secrets'].sort(),
+            ['/sbAccess/me/agentAccess', '/sbAccess/me/agentKey', '/sbAccess/me/conflicts', '/sbAccess/me/githubAccount', '/sbAccess/me/health', '/sbAccess/me/healthRequest', '/sbAccess/me/mailboxes', '/sbAccess/me/publicKey', '/sbAccess/me/secrets'].sort(),
         );
         expect(routes.filter((r) => r.path.startsWith('/sbAccess/me/')).every((r) => r.order < guardOrder)).toBe(true);
         expect(route('get', '/sbAccess/:personId/healthReport').order).toBeGreaterThan(guardOrder);

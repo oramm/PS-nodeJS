@@ -96,8 +96,19 @@ describe('SbAccessRouters - bramka i trasy', () => {
             ['delete', '/sbAccess/:personId/secrets/:name'],
         ])
             expect(route(method, path).order).toBeGreaterThan(guardOrder);
-        // Nic poza trasami "dla każdego zalogowanego / instalatora" (access, me/githubAccount, publicKey, agentKey, secrets, mailboxes, health, healthRequest, agentAccess) nie stoi przed bramką.
-        expect(routes.filter((r) => r.order < guardOrder)).toHaveLength(9);
+        expect(route('post', '/sbAccess/me/conflicts').order).toBeLessThan(guardOrder);
+        expect(route('get', '/sbAccess/conflicts').order).toBeGreaterThan(guardOrder);
+        expect(route('post', '/sbAccess/conflicts/:id/decision').order).toBeGreaterThan(guardOrder);
+        // Nic poza trasami "dla każdego zalogowanego / instalatora" (access, me/githubAccount, publicKey, agentKey, secrets, mailboxes, health, healthRequest, agentAccess, conflicts) nie stoi przed bramką.
+        expect(routes.filter((r) => r.order < guardOrder)).toHaveLength(10);
+    });
+
+    it('sesja nie zastępuje urządzenia, a kierownik nie czyta treści konfliktów', async () => {
+        const res = { ...makeRes(), set: jest.fn() };
+        await route('post', '/sbAccess/me/conflicts').handler(req(ADMIN), res, jest.fn());
+        expect(res.status).toHaveBeenCalledWith(401);
+        await route('get', '/sbAccess/conflicts').handler(req(MANAGER), res, jest.fn());
+        expect(res.status).toHaveBeenCalledWith(403);
     });
 
     it('bez sesji -> 401', async () => {

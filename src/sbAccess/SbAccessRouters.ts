@@ -1,6 +1,8 @@
 import { NextFunction, Request, Response } from 'express';
 import { app } from '../index';
 import SbAccessController from './SbAccessController';
+import SbConflictQueue from './sbConflictQueue';
+import { deviceTokenHash } from './sbSecretsPolicy';
 import SbAccessValidator from './SbAccessValidator';
 import { SbAccessError } from './sbAccessPolicy';
 import {
@@ -194,7 +196,43 @@ async function sbAccessManagementGuard(
     }
 }
 
+const queue = new SbConflictQueue();
+
+app.post('/sbAccess/me/conflicts', async (req, res, next) => {
+    try {
+        res.set('Cache-Control', 'no-store');
+        const token = req.headers?.[SB_DEVICE_TOKEN_HEADER];
+        const deviceHash = deviceTokenHash(token);
+        if (!deviceHash) throw new SbAccessError(401, 'Wymagany token urządzenia.');
+        const record = await SbAccessController.resolveSelf(null, token);
+        if (record.statusCode !== 'ACTIVE') throw new SbAccessError(403, 'Wymagany aktywny dostęp SB.');
+        res.send(await queue.device({ personId: record.personId, deviceHash }, req.body));
+    } catch (error) {
+        handleError(error, res, next);
+    }
+});
+
 app.use('/sbAccess', sbAccessManagementGuard);
+
+app.get('/sbAccess/conflicts', async (req, res, next) => {
+    try {
+        res.set('Cache-Control', 'no-store');
+        await SbAccessController.requireConflictAdmin(requesterId(req));
+        res.send(await queue.list());
+    } catch (error) {
+        handleError(error, res, next);
+    }
+});
+
+app.post('/sbAccess/conflicts/:id/decision', async (req, res, next) => {
+    try {
+        const admin = requesterId(req);
+        await SbAccessController.requireConflictAdmin(admin);
+        res.send(await queue.decide(req.params.id, admin, req.body?.choices));
+    } catch (error) {
+        handleError(error, res, next);
+    }
+});
 
 // ------------------------------------------------ zarządzanie (za bramką)
 

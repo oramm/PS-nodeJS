@@ -84,6 +84,7 @@ const SB_DEVICE_ROUTES: { method: string; path: string }[] = [
     // Rejestracja skrótu osobistego klucza agenta (SBZ-1).
     { method: 'PUT', path: '/sbaccess/me/agentkey' },
     // Raport zdrowia komputera (SBD-4a): wysyłka raz dziennie i lekkie pytanie o prośbę admina.
+    { method: 'POST', path: '/sbaccess/me/conflicts' },
     { method: 'POST', path: '/sbaccess/me/health' },
     { method: 'GET', path: '/sbaccess/me/healthrequest' },
     // Mapa dostępów agenta osoby (AGD-2): komputer wpisuje ją co godzinę do instrukcji agenta.

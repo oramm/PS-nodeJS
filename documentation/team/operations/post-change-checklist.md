@@ -1,3 +1,8 @@
+## 2026-12-18 – Kolejka konfliktów SB
+
+- Przed wdrożeniem wykonać kopię bazy. Sprawdzić yarn migrate:list, zastosować src/sbAccess/migrations/008_sb_conflicts.sql przez yarn migrate:apply i potwierdzić przez yarn migrate:verify. Bez zmian konfiguracji środowiska.
+- Wdrożyć kolejno backend, panel PS i rdzeń SB. Zweryfikować na danych syntetycznych, że kierownik nie widzi fragmentów, administrator z prawem zarządzania SB rozstrzyga raz, a po zamknięciu Items jest NULL. Przy wycofaniu zachować tabelę i obsługę otwartych decyzji do potwierdzenia ich odbioru.
+
 ## 2026-12-16 – Second Brain 0.32.11
 
 - Agent w silniku scala niezależne dopiski Markdown w cyklu automatycznym. Istniejąca pauza wymaga czystego katalogu i zgodnych wersji. Sprzeczne wartości, zmiana obu stron tego samego pola, usunięcia i zmiana odcisku wymagają kontroli. PS zgłasza właścicielowi konflikt, bez ujawniania treści.

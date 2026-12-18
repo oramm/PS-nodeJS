@@ -180,6 +180,7 @@ describe('requireSession', () => {
             for (const [method, path] of [
                 ['PUT', '/sbAccess/me/publicKey'],
                 ['GET', '/sbAccess/me/secrets'],
+                ['POST', '/sbAccess/me/conflicts'],
                 ['POST', '/sbAccess/me/health'],
                 ['GET', '/sbAccess/me/healthRequest'],
                 ['GET', '/sbAccess/me/agentAccess'],
@@ -194,6 +195,9 @@ describe('requireSession', () => {
             for (const [method, path] of [
                 ['GET', '/sbAccess/me/publicKey'],
                 ['POST', '/sbAccess/me/secrets'],
+                ['GET', '/sbAccess/conflicts'],
+                ['POST', '/sbAccess/conflicts/id/decision'],
+                ['GET', '/sbAccess/me/conflicts'],
                 ['GET', '/sbAccess/entries'],
                 ['GET', '/sbAccess/152/agentAccess'],
                 ['PUT', '/sbAccess/5/secrets/baza-ps'],

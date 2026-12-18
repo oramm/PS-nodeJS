@@ -664,6 +664,12 @@ export default class SbAccessController {
         return this.events.listByPersonId(personId, limit);
     }
 
+    static async requireConflictAdmin(personId: number) {
+        const account = await this.repository.getPersonAccount(personId);
+        if (!account?.isActive || account.systemRoleName !== 'ADMIN')
+            throw new SbAccessError(403, 'Tylko administrator SB może rozstrzygać konflikty.');
+    }
+
     /**
      * Czy zalogowany zarządza dostępem do SB: rola z listy I znacznik przy osobie.
      * Rola i aktywność konta z BAZY, nie z sesji: sesja żyje do 30 dni, więc odebranie roli
