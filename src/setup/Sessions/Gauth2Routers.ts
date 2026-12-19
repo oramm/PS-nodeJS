@@ -1,7 +1,7 @@
 import PersonRepository from '../../persons/PersonRepository';
 import Setup from '../Setup';
 import { documentPilotEnabled } from '../../sbAccess/fidmanPilotDocuments';
-import { fidmanPilot, pilotContracts } from '../../sbAccess/fidmanPilot';
+import { fidmanPilot, pilotContracts, proposalsEnabled } from '../../sbAccess/fidmanPilot';
 import { canReadPomocTask } from '../../pomoc/service';
 import express, { Request, Response } from 'express';
 import ToolsGd from '../../tools/ToolsGd';
@@ -49,6 +49,9 @@ const readPilot = fidmanPilot({
     target: () => Setup.FidmanSync,
     send: (...args) => fetch(...args),
 });
+const proposals = fidmanPilot({enabled: hasFidmanAccount, target: () => Setup.FidmanSync, send: fetch}, true);
+app.get('/fidmanPilot/:contractId/proposals', proposals);
+app.post('/fidmanPilot/:contractId/proposals', proposals);
 app.get('/fidmanPilot/:contractId', readPilot);
 app.get('/fidmanPilot/:contractId/:section', readPilot);
 app.get('/fidmanPilot/:contractId/documents/list/:offset', readPilot);
@@ -63,7 +66,7 @@ app.get('/agentRoutes', async (req: Request, res: Response, next) => {
     try {
         const contracts = pilotContracts(userData.enviId);
         const owner = contracts && await hasFidmanAccount(userData.enviId);
-        res.send({ psDb, administrator: AGENT_ADMINISTRATOR, routes: agentRoutesFor(psDb, !!owner, documentPilotEnabled(contracts, userData.enviId)) });
+        res.send({ psDb, administrator: AGENT_ADMINISTRATOR, routes: agentRoutesFor(psDb, !!owner, documentPilotEnabled(contracts, userData.enviId), proposalsEnabled(userData.enviId)) });
     } catch (error) {
         next(error);
     }

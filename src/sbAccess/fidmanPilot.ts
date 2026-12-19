@@ -1,4 +1,5 @@
 import { documentPage, documentPilotEnabled, documentRequest, readDocumentBody } from './fidmanPilotDocuments';
+import { draftBody, proposalState } from './fidmanPilotProposals';
 import type {Request,Response} from 'express';
 
 interface PilotContract {
@@ -22,19 +23,25 @@ export function pilotContracts(personId?: number): PilotContract[] | undefined {
     }
 }
 
+export function proposalsEnabled(personId: number) {
+    if (!documentPilotEnabled(pilotContracts(personId),personId)) return false;
+    return JSON.parse(process.env.FIDMAN_PILOT_JSON!).proposals === true;
+}
+
 interface PilotDependencies {
     enabled: (id: number) => Promise<boolean>;
     target: () => {baseUrl?:string;token?:string};
     send: typeof fetch;
 }
 
-export function fidmanPilot(deps: PilotDependencies) {
+export function fidmanPilot(deps: PilotDependencies, proposals = false) {
     return async (req:Request, res:Response) => {
         res.setHeader('Cache-Control', 'no-store');
         const deny = () => res.status(403).send({errorMessage:'Próba jest dostępna tylko dla właściciela na dwóch uprawnionych kontraktach testowych. Sprawdź dostęp w PS i FIDmanie.'});
         const who = req.session?.userData;
         const id = req.params.contractId;
-        if (res.locals.authenticatedMachine !== true || req.method !== 'GET' || !who?.isPersonAgent || !req.headers['x-envi-sb-agent-key']
+        const writing = proposals && req.method === 'POST';
+        if (res.locals.authenticatedMachine !== true || (!writing && req.method !== 'GET') || (writing && who?.personAgentPsDb !== 'rw') || !who?.isPersonAgent || !req.headers['x-envi-sb-agent-key']
             || !['ro','rw'].includes(who.personAgentPsDb ?? '') || !['ADMIN','ENVI_MANAGER','ENVI_EMPLOYEE'].includes(who.systemRoleName ?? '')) return deny();
         const contracts = pilotContracts(who.enviId);
         const expected = contracts?.find(row => String(row.contractId) === id);
@@ -44,15 +51,25 @@ export function fidmanPilot(deps: PilotDependencies) {
         const page = documents ? documentRequest(req.params) : undefined;
         if (documents && (!page || section !== undefined || !documentPilotEnabled(contracts, who.enviId))) return deny();
         try {
+            if (proposals && (!proposalsEnabled(who.enviId) || documents || section !== undefined)) return deny();
+            const body = writing ? draftBody(req.body) : undefined;
+            if (writing && !body) return res.status(422).send({errorMessage:'Sprawdź format propozycji i limit 64 KiB.'});
             if (!await deps.enabled(who.enviId)) return deny();
             const {baseUrl, token} = deps.target();
             if (!token || baseUrl?.replace(/\/$/,'') !== 'https://nowy.fidman.eu') throw new Error('config');
-            const suffix = page?.path ?? (section ? '/'+section : '');
+            const suffix = proposals ? '/proposals' : page?.path ?? (section ? '/'+section : '');
             const headers: Record<string,string> = {Authorization:'Bearer '+token};
-            if (page) headers['X-PS-Person-Id'] = String(who.enviId);
+            if (writing) headers['Content-Type'] = 'application/json';
+            if (page || proposals) headers['X-PS-Person-Id'] = String(who.enviId);
             const upstream = await deps.send('https://nowy.fidman.eu/api/ps-sync/pilot-context/'+id+suffix,{
-                headers, redirect:'error', signal:AbortSignal.timeout(page ? 30_000 : 6000),
+                ...(writing ? {method:'POST',body} : {}),
+                headers, redirect:'error', signal:AbortSignal.timeout(page || proposals ? 30_000 : 6000),
             });
+            if (proposals && upstream.status !== 200) {
+                void upstream.body?.cancel().catch(() => undefined);
+                if (upstream.status === 409) return res.status(409).send({errorMessage:'Nieaktualna wersja. Sprawdź propozycję i źródła przed kolejnym zapisem.'});
+                if ([400,422].includes(upstream.status)) return res.status(422).send({errorMessage:'FIDman odrzucił dane propozycji. Sprawdź pozycje i źródła.'});
+            }
             if (page && upstream.status !== 200) {
                 void upstream.body?.cancel().catch(() => undefined);
                 if (upstream.status === 409) return res.status(409).send({errorMessage:'Wersja dokumentu zmieniła się. Pobierz listę ponownie.'});
@@ -60,9 +77,10 @@ export function fidmanPilot(deps: PilotDependencies) {
             }
             if (upstream.status===403) return deny();
             if (upstream.status!==200) throw new Error('unavailable');
-            const row = page ? await readDocumentBody(upstream) : await upstream.json() as Record<string,unknown>;
+            const row = page || proposals ? await readDocumentBody(upstream) : await upstream.json() as Record<string,unknown>;
             if (row.contractId!==Number(id) || row.number!==expected.number || row.name!==expected.name) return deny();
             const context = {contractId:row.contractId,number:row.number,name:row.name};
+            if (proposals) return res.send({...context,...proposalState(row,writing)});
             if (page) {
                 if (page.fileId && row.fileId !== page.fileId) return deny();
                 return res.send({...context, ...documentPage(page, row)});
@@ -71,6 +89,7 @@ export function fidmanPilot(deps: PilotDependencies) {
             const summary = readSummary(section, row);
             return res.send({...context, ...summary});
         } catch {
+            if (writing) return res.status(503).send({errorMessage:'Nie można potwierdzić zapisu. Sprawdź aktualną wersję bez ponawiania zapisu.'});
             return res.status(503).send({errorMessage:'Nie udało się potwierdzić kontekstu testowego. Zatrzymaj próbę.'});
         }
     };

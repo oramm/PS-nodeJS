@@ -1,3 +1,9 @@
+## 2026-12-19 – EAG-FID-2
+
+- Bez zmian schematu PS, zależności i klienta PS. Najpierw wdrożyć FIDmana z obsługą propozycji, potem PS po sprawdzeniu migracji. Dotychczasowa konfiguracja pozostawia obie trasy propozycji wyłączone.
+- Dopiero po zgodzie na udostępnienie ustawić w prywatnym FIDMAN_PILOT_JSON pole "proposals" na true dla osoby 125, kontraktów 186 i 188. Odświeżyć mapę SB. GET wymaga odczytu, POST wymaga zapisu PS. Zweryfikować trasy i blokadę zapisu kluczem ro. W pilocie sprawdzić wyłącznie uzgodniony szkic na danych testowych i brak zmiany zatwierdzonej wersji. Brak potwierdzenia zapisu wymaga odczytu stanu przed decyzją osoby o ponowieniu.
+- Wycofanie przez usunięcie pola "proposals" i odświeżenie mapy SB. Nie kasować historii. Zachować odczyt dokumentów.
+
 ## 2026-12-19 – EAG-FID-1
 
 - Wyłącznie odczyt przez PS dla właściciela 125 na Test 0 i Test 1. Bez zmian schematu, zmiennych i zależności. Najpierw potwierdzić wersję FIDmana i CI, potem wydać PS z kontrolą migracji.

@@ -148,6 +148,24 @@ describe('AGD-2: mapa dostępów agenta osoby', () => {
         expect(unchecked.sentence).toContain('nie sprawdził');
     });
 
+    it('propozycje tylko po aktywacji i zapis tylko z prawem rw', () => {
+        const previous = process.env.FIDMAN_PILOT_JSON;
+        try {
+            process.env.FIDMAN_PILOT_JSON = JSON.stringify({owner:125, proposals:true, contracts:[
+                {contractId:186,number:'Test 0',name:'A'}, {contractId:188,number:'Test 1',name:'B'},
+            ]});
+            for(const psDb of ['ro','rw'] as const) {
+                const map = agentAccessMap(input({personId:125, levels:{...NO_LEVELS,psDb,mail:[]}}));
+                expect(system(map,'fidman').details?.pilotReadOnly).toBe(psDb === 'ro');
+                expect(system(map,'fidman').sentence.includes('ps_write')).toBe(psDb === 'rw');
+                expect(map.psRoutes.routes.filter(r=>r.path.endsWith('/proposals') && r.allowed)).toHaveLength(psDb==='rw'?2:1);
+            }
+        } finally {
+            if(previous===undefined) delete process.env.FIDMAN_PILOT_JSON;
+            else process.env.FIDMAN_PILOT_JSON=previous;
+        }
+    });
+
     it('pilot PS obejmuje tylko aktywnego właściciela z kontem, kluczem i odczytem PS', () => {
         const previous = process.env.FIDMAN_PILOT_JSON;
         try {
