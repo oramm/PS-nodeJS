@@ -15,15 +15,35 @@ function item(v: unknown) {
     return exact(v,'id title kind party predecessors objects deadline sourceRefs assignments')
         && string(v.id) && string(v.title) && string(v.deadline)
         && (v.kind === 'document' || v.kind === 'action')
-        && (v.party === 'contractor' || v.party === 'engineer' || v.party === 'employer')
+        && (v.party === 'contractor' || v.party === 'engineer' || v.party === 'employer' || v.party === 'undetermined')
         && strings(v.predecessors) && strings(v.objects) && strings(v.assignments)
         && Array.isArray(v.sourceRefs) && v.sourceRefs.every(ref =>
             exact(ref,'fileId excerpt') && file(ref.fileId) && string(ref.excerpt));
 }
 
+function validChoices(groups: unknown, items: Row[]) {
+    if (!Array.isArray(groups)) return false;
+    const ids = new Set(items.map(i => i.id));
+    const groupIds = new Set<string>();
+    const used = new Set<string>();
+    for (const group of groups) {
+        if (!exact(group, 'id title options selected') || !string(group.id) || !group.id.trim()
+            || groupIds.has(group.id) || !string(group.title) || !group.title.trim()
+            || !Array.isArray(group.options) || group.options.length < 2
+            || (group.selected !== null && (!string(group.selected) || !group.options.includes(group.selected)))) return false;
+        groupIds.add(group.id);
+        for (const option of group.options) {
+            if (!string(option) || used.has(option) || !ids.has(option)) return false;
+            used.add(option);
+        }
+    }
+    return true;
+}
+
 function payload(v: unknown) {
-    return exact(v,'title sources items gaps') && string(v.title) && strings(v.gaps)
+    return (exact(v,'title sources items gaps') || exact(v,'title sources items gaps choices')) && string(v.title) && strings(v.gaps)
         && Array.isArray(v.items) && v.items.every(item)
+        && (!('choices' in v) || validChoices(v.choices, v.items))
         && Array.isArray(v.sources) && v.sources.every(source =>
             exact(source,'fileId version name') && file(source.fileId) && string(source.name)
             && string(source.version) && /^[a-f0-9]{64}$/.test(source.version));

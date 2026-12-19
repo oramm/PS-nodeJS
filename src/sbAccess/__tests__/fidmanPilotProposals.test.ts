@@ -76,3 +76,28 @@ test('no retries, no private details in errors, reject foreign context',async()=
     expect((await request()).status).toHaveBeenCalledWith(503);
     expect(send).toHaveBeenCalledTimes(6);
 });
+
+const group = {id:'decision',title:'Rozstrzygnięcie',options:['a','b'],selected:null};
+const steps = ['a','b','c','d'].map(id => ({...item,id,party:'undetermined'}));
+
+test.each(config.contracts)('open and selected alternatives round trip on $number', async contract => {
+    const data = {...payload,items:steps,choices:[group,{...group,id:'other',options:['c','d'],selected:'d'}]};
+    const expected = {...state,...contract,latest:{...latest,payload:data}};
+    for (const method of ['GET','POST']) {
+        send.mockResolvedValueOnce(new Response(JSON.stringify(expected)));
+        const result = await request(method,'rw',{...draft,payload:data},125,String(contract.contractId));
+        expect(result.send).toHaveBeenCalledWith(expected);
+    }
+    expect(JSON.parse(send.mock.calls[1][1].body).payload).toEqual(data);
+});
+
+test('reject unknown or repeated options and ambiguous decisions',async()=>{
+    for (const choices of [null,[{...group,options:['a']}],[{...group,options:['a','a']}],
+        [{...group,options:['a','foreign']}],[{...group,selected:'d'}],[{...group,selected:['a','b']}],
+        [group,{...group,id:'other',options:['b','c']}],[group,{...group,options:['c','d']}],
+        [{...group,approved:true}]]) {
+        const res = await request('POST','rw',{...draft,payload:{...payload,items:steps,choices}});
+        expect(res.status).toHaveBeenCalledWith(422);
+    }
+    expect(send).not.toHaveBeenCalled();
+});
