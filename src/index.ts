@@ -549,6 +549,8 @@ app.use(requirePrivacyAcknowledgement);
 app.use(projectScopedPolicy);
 
 app.use((req, res, next) => {
+    // Do not write document identifiers or the requesting session to application logs.
+    if (/^\/fidmanPilot\/[^/]+\/documents\//i.test(req.path)) return next();
     console.log(
         `Session  middleware:: ID: ${req.sessionID} path: ${req.path} userName: ${req.session.userData?.userName} / ${req.session.userData?.systemRoleName} / ${process.env.NODE_ENV} `,
     );

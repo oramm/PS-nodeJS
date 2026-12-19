@@ -1,3 +1,8 @@
+## 2026-12-19 – EAG-FID-1
+
+- Wyłącznie odczyt przez PS dla właściciela 125 na Test 0 i Test 1. Bez zmian schematu, zmiennych i zależności. Najpierw potwierdzić wersję FIDmana i CI, potem wydać PS z kontrolą migracji.
+- Sprawdzić stan wydania, proces web, mapę uprawnień, listę źródeł i zgodność wersji dokumentu. Po odmowie zakończyć próbę. Przy regresji wycofać najpierw obsługę tras PS do stanu 8ca2bf9.
+
 ## 2026-12-18 – Kolejka konfliktów SB
 
 - Przed wdrożeniem wykonać kopię bazy. Sprawdzić yarn migrate:list, zastosować src/sbAccess/migrations/008_sb_conflicts.sql przez yarn migrate:apply i potwierdzić przez yarn migrate:verify. Bez zmian konfiguracji środowiska.
