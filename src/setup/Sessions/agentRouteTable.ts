@@ -33,8 +33,9 @@ function isAllowedAccess(access: AgentRouteAccess, level: PersonAgentPsDb): bool
 }
 
 /** Tabela dla agenta osoby z danym poziomem: AGD-2 liczy z niej ekran, envi-ps czyta ją przez GET /agentRoutes. */
-export function agentRoutesFor(level: PersonAgentPsDb, pilotEnabled = false, documentsEnabled = false, proposals = false) {
+export function agentRoutesFor(level: PersonAgentPsDb, pilotEnabled = false, documentsEnabled = false, proposals = false, nysa = false) {
     return AGENT_ROUTE_TABLE.filter(([, path]) => {
+        if (path === '/fidmanStart/207') return nysa;
         if (!path.startsWith('/fidmanPilot/')) return true;
         if (!pilotEnabled) return false;
         if (path.endsWith('/proposals')) return documentsEnabled && proposals;
@@ -89,6 +90,8 @@ export const AGENT_ROUTE_TABLE: readonly AgentRouteRow[] = [
     ['POST', '/login', 'zamkniete', 'Logowanie do systemu.'],
     ['POST', '/logout', 'zamkniete', 'Wylogowanie i zniszczenie sesji.'],
     ['GET', '/session', 'odczyt', 'Mówi agentowi, kim jest (osoba z jego sesji).'],
+    ['GET', '/fidmanStart/207', 'odczyt', 'Stan uruchomienia Nysy, umowa 47/TIR/RB/2026. Sprawdź przed i po zapisie.'],
+    ['POST', '/fidmanStart/207', 'zapis', 'Tylko Nysa. JSON do 2 MiB {section: prices|register|materials|tender, mode: preview|apply, data}. Najpierw preview. Apply wymaga aktywacji i wyraźnego polecenia. Nie ponawiaj automatycznie.'],
     ['GET', '/fidmanPilot/:contractId', 'odczyt', 'Próba dla właściciela. Nazwa i numer wybranej umowy testowej.'],
     ['GET', '/fidmanPilot/:contractId/documents/list/:offset', 'odczyt', 'Pilot 186/188. Lista do 30 dokumentów od pozycji 0. Kontynuuj od next, sprawdź incomplete i skipped.'],
     ['GET', '/fidmanPilot/:contractId/documents/read/:fileId/:version/:offset', 'odczyt', 'Pilot 186/188. Użyj fileId i version z listy dla readable=true. Czytaj od 0 do 12 000 znaków, dalej od next.'],

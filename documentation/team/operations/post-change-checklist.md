@@ -1,3 +1,9 @@
+## 2026-12-19 – EAG-FID – uruchomienie Nysy
+
+- Bez zmian schematu PS, zależności i klienta PS. Lokalnie uruchomić yarn typecheck oraz yarn test fidmanStart agentRouteTable agentAccessMap --runInBand.
+- Najpierw wdrożyć FIDmana i PS z FIDMAN_NYSA_START=off. Po zgodzie ustawić na Heroku preview po obu stronach, odświeżyć mapę SB. Sprawdzić stan Nysy i wynik próbny, brak dostępu innym osobom i brak zmian danych.
+- Po decyzji o uruchomieniu zapisu ustawić apply po obu stronach, PS na końcu. Po każdym zapisie sprawdzić wynik odczytem. Przy braku potwierdzenia nie ponawiać automatycznie. Wycofanie rozpoczyna się od off w PS, następnie w FIDmanie i odświeżenia mapy SB. Nie zmieniać ustawień pilota Test 0/1.
+
 ## 2026-12-19 – EAG-FID-2
 
 - Bez zmian schematu PS, zależności i klienta PS. Najpierw wdrożyć FIDmana z obsługą propozycji, potem PS po sprawdzeniu migracji. Dotychczasowa konfiguracja pozostawia obie trasy propozycji wyłączone.

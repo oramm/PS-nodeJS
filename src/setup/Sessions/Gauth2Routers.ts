@@ -1,3 +1,5 @@
+import { fidmanStart, nysaStartMode } from '../../sbAccess/fidmanStart';
+import { nysaContractLinked } from '../../sbAccess/FidmanStartRepository';
 import PersonRepository from '../../persons/PersonRepository';
 import Setup from '../Setup';
 import { documentPilotEnabled } from '../../sbAccess/fidmanPilotDocuments';
@@ -44,6 +46,13 @@ async function hasFidmanAccount(id: number) {
     return !!(await new PersonRepository().getPersonAccountV2(id))?.fidmanEnabled;
 }
 
+const startNysa = fidmanStart({
+    enabled: hasFidmanAccount, linked: nysaContractLinked,
+    target: () => Setup.FidmanSync, send: (...args) => fetch(...args),
+});
+app.get('/fidmanStart/207', startNysa);
+app.post('/fidmanStart/207', startNysa);
+
 const readPilot = fidmanPilot({
     enabled: hasFidmanAccount,
     target: () => Setup.FidmanSync,
@@ -65,8 +74,10 @@ app.get('/agentRoutes', async (req: Request, res: Response, next) => {
     const psDb = userData.personAgentPsDb === 'rw' ? 'rw' : 'ro';
     try {
         const contracts = pilotContracts(userData.enviId);
-        const owner = contracts && await hasFidmanAccount(userData.enviId);
-        res.send({ psDb, administrator: AGENT_ADMINISTRATOR, routes: agentRoutesFor(psDb, !!owner, documentPilotEnabled(contracts, userData.enviId), proposalsEnabled(userData.enviId)) });
+        const nysa = nysaStartMode(userData.enviId);
+        const account = !!(contracts || nysa) && await hasFidmanAccount(userData.enviId);
+        const owner = contracts && account;
+        res.send({ psDb, administrator: AGENT_ADMINISTRATOR, routes: agentRoutesFor(psDb, !!owner, documentPilotEnabled(contracts, userData.enviId), proposalsEnabled(userData.enviId), !!nysa && account) });
     } catch (error) {
         next(error);
     }

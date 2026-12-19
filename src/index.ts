@@ -355,6 +355,7 @@ app.set('trust proxy', resolveTrustProxySetting());
 
 // Limit Pomocy przed ogólnym parserem, aby nie przyjmować 10 MB historii.
 app.use('/pomoc/ask', pomocJson, pomocBodyError);
+app.use('/fidmanStart/207', express.json({ limit: '2mb' }));
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ limit: '10mb', extended: true }));
 // Do NOT automatically parse multipart/form-data here — let route-level
@@ -550,6 +551,7 @@ app.use(projectScopedPolicy);
 
 app.use((req, res, next) => {
     // Do not write document identifiers, proposal calls or the requesting session to application logs.
+    if (/^\/fidmanStart\//i.test(req.path)) return next();
     if (/^\/fidmanPilot\/[^/]+\/(?:documents\/|proposals\/?$)/i.test(req.path)) return next();
     console.log(
         `Session  middleware:: ID: ${req.sessionID} path: ${req.path} userName: ${req.session.userData?.userName} / ${req.session.userData?.systemRoleName} / ${process.env.NODE_ENV} `,
