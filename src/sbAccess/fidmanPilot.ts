@@ -1,3 +1,4 @@
+import { documentPage, documentPilotEnabled, documentRequest, readDocumentBody } from './fidmanPilotDocuments';
 import type {Request,Response} from 'express';
 
 interface PilotContract {
@@ -35,21 +36,37 @@ export function fidmanPilot(deps: PilotDependencies) {
         const id = req.params.contractId;
         if (res.locals.authenticatedMachine !== true || req.method !== 'GET' || !who?.isPersonAgent || !req.headers['x-envi-sb-agent-key']
             || !['ro','rw'].includes(who.personAgentPsDb ?? '') || !['ADMIN','ENVI_MANAGER','ENVI_EMPLOYEE'].includes(who.systemRoleName ?? '')) return deny();
-        const expected = pilotContracts(who.enviId)?.find(row => String(row.contractId) === id);
+        const contracts = pilotContracts(who.enviId);
+        const expected = contracts?.find(row => String(row.contractId) === id);
         const section = req.params.section;
         if (!expected || (section !== undefined && !Object.prototype.hasOwnProperty.call(pilotFields, section))) return deny();
+        const documents = req.params.offset !== undefined || req.params.fileId !== undefined || req.params.version !== undefined;
+        const page = documents ? documentRequest(req.params) : undefined;
+        if (documents && (!page || section !== undefined || !documentPilotEnabled(contracts, who.enviId))) return deny();
         try {
             if (!await deps.enabled(who.enviId)) return deny();
             const {baseUrl, token} = deps.target();
             if (!token || baseUrl?.replace(/\/$/,'') !== 'https://nowy.fidman.eu') throw new Error('config');
-            const upstream = await deps.send('https://nowy.fidman.eu/api/ps-sync/pilot-context/'+id+(section ? '/'+section : ''),{
-                headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(6000),
+            const suffix = page?.path ?? (section ? '/'+section : '');
+            const headers: Record<string,string> = {Authorization:'Bearer '+token};
+            if (page) headers['X-PS-Person-Id'] = String(who.enviId);
+            const upstream = await deps.send('https://nowy.fidman.eu/api/ps-sync/pilot-context/'+id+suffix,{
+                headers, redirect:'error', signal:AbortSignal.timeout(page ? 30_000 : 6000),
             });
+            if (page && upstream.status !== 200) {
+                void upstream.body?.cancel().catch(() => undefined);
+                if (upstream.status === 409) return res.status(409).send({errorMessage:'Wersja dokumentu zmieniła się. Pobierz listę ponownie.'});
+                if (upstream.status === 422) return res.status(422).send({errorMessage:'Nie można odczytać tekstu tego dokumentu.'});
+            }
             if (upstream.status===403) return deny();
             if (upstream.status!==200) throw new Error('unavailable');
-            const row = await upstream.json() as {contractId:number;number:string;name:string};
+            const row = page ? await readDocumentBody(upstream) : await upstream.json() as Record<string,unknown>;
             if (row.contractId!==Number(id) || row.number!==expected.number || row.name!==expected.name) return deny();
             const context = {contractId:row.contractId,number:row.number,name:row.name};
+            if (page) {
+                if (page.fileId && row.fileId !== page.fileId) return deny();
+                return res.send({...context, ...documentPage(page, row)});
+            }
             if (section === undefined) return res.send(context);
             const summary = readSummary(section, row);
             return res.send({...context, ...summary});

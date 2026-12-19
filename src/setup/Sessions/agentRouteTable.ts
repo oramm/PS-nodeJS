@@ -33,8 +33,8 @@ function isAllowedAccess(access: AgentRouteAccess, level: PersonAgentPsDb): bool
 }
 
 /** Tabela dla agenta osoby z danym poziomem: AGD-2 liczy z niej ekran, envi-ps czyta ją przez GET /agentRoutes. */
-export function agentRoutesFor(level: PersonAgentPsDb, pilotEnabled = false) {
-    return AGENT_ROUTE_TABLE.filter(([, path]) => !path.startsWith('/fidmanPilot/') || pilotEnabled).map(([method, path, access, reason]) => ({
+export function agentRoutesFor(level: PersonAgentPsDb, pilotEnabled = false, documentsEnabled = false) {
+    return AGENT_ROUTE_TABLE.filter(([, path]) => !path.startsWith('/fidmanPilot/') || (pilotEnabled && (documentsEnabled || !path.includes('/documents/')))).map(([method, path, access, reason]) => ({
         method,
         path,
         access,
@@ -85,6 +85,8 @@ export const AGENT_ROUTE_TABLE: readonly AgentRouteRow[] = [
     ['POST', '/logout', 'zamkniete', 'Wylogowanie i zniszczenie sesji.'],
     ['GET', '/session', 'odczyt', 'Mówi agentowi, kim jest (osoba z jego sesji).'],
     ['GET', '/fidmanPilot/:contractId', 'odczyt', 'Próba dla właściciela. Nazwa i numer wybranej umowy testowej.'],
+    ['GET', '/fidmanPilot/:contractId/documents/list/:offset', 'odczyt', 'Pilot 186/188. Lista do 30 dokumentów od pozycji 0. Kontynuuj od next, sprawdź incomplete i skipped.'],
+    ['GET', '/fidmanPilot/:contractId/documents/read/:fileId/:version/:offset', 'odczyt', 'Pilot 186/188. Użyj fileId i version z listy dla readable=true. Czytaj od 0 do 12 000 znaków, dalej od next.'],
     ['GET', '/fidmanPilot/:contractId/:section', 'odczyt', 'Tylko pilot. Sekcje contract, psp, annexes, prices, quantities, materials. total oznacza liczbę rekordów, items zawiera do 30 pozycji.'],
     ['GET', '/agentRoutes', 'odczyt', 'Podaje agentowi tabelę tras PS z tym, co wolno właśnie jemu.'],
     ['GET', '/sessionTaskStatus/:taskId', 'odczyt', 'Podaje wynik długiej operacji (np. założenia oferty).'],
