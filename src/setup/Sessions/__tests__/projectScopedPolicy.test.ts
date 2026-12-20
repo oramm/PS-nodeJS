@@ -173,6 +173,7 @@ describe('projectScopedPolicy', () => {
             ['PUT', '/letter/12'],
             ['DELETE', '/letter/12'],
             ['POST', '/contractsLetters'],
+            ['POST', '/correspondenceFeed'],
             ['POST', '/meeting'],
             ['POST', '/entity'],
             ['POST', '/entities'],
@@ -260,6 +261,7 @@ describe('projectScopedPolicy', () => {
 
         it.each([
             ['POST', '/contractsLetters'],
+            ['POST', '/correspondenceFeed'],
             ['POST', '/persons'],
             ['POST', '/contractTypes'],
             ['POST', '/documentTemplates'],

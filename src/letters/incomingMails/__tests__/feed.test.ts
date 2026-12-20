@@ -1,0 +1,122 @@
+jest.mock('../../../tools/ToolsDb', () => ({ getQueryCallbackAsync: jest.fn() }));
+jest.mock('../../../mailboxes/MailboxController', () => ({ readableMailboxIds: jest.fn() }));
+import MailboxController from '../../../mailboxes/MailboxController';
+import ToolsDb from '../../../tools/ToolsDb';
+import { SystemRoleName, UserData } from '../../../types/sessionTypes';
+import { correspondenceFeed, feedRequest } from '../FeedController';
+import { Candidate, feedPage, FeedFilter } from '../feedPage';
+
+const date = '2026-07-01T12:00:00.000Z';
+const common = { inScope: 1, textMatch: 1 };
+const letter = (id = 1, mailId: number | null = 7): Candidate => ({
+    ...common, kind: 'letter', id, mailId,
+    data: { number: 'P-' + id, description: 'Opis', isOur: 1, status: null, registrationDate: '2026-07-01', creationDate: null },
+});
+const mail = (id = 7): Candidate => ({
+    ...common, kind: 'mail', id, date, thread: 't', attention: 1, active: 1,
+    data: { subject: 'Poufne', from: 'a', snippet: 'tekst', mailboxId: 5, direction: 'IN' },
+});
+const draft = (letterId: number | null = null, createdBy = 8, id = 4) => ({
+    ...common, kind: 'dispatch' as const, id, date, copyId: null,
+    data: { letterId, subject: 'Szkic', state: 'DRAFT' as const, copyState: 'NONE' as const, createdBy, author: 'A', mailboxId: 5 },
+});
+const page = (rows: Candidate[], filter: FeedFilter = 'ALL') => feedPage(rows, { filter }, 8, true);
+const keys = (rows: Candidate[], filter?: FeedFilter) => page(rows, filter).rows.map(r => r.key);
+
+test('jedna koperta na każdym z widocznych pism, bez osobnego maila', () => {
+    expect(keys([letter(), mail()])).toEqual(['letter:1']);
+    const rows = page([letter(), mail(), letter(2)]).rows;
+    expect(rows).toHaveLength(2);
+    for (const row of rows) expect(row).toMatchObject({ date, envelope: { id: 7, subject: 'Poufne' } });
+    expect(keys([letter(), mail()], 'MAIL')).toEqual([]);
+});
+test('pismo poza zakresem nie występuje w zbiorze widocznym, mail pozostaje bez numeru', () => {
+    const row = page([mail()]).rows[0];
+    expect(row).toEqual({ kind: 'mail', key: 'mail:7', id: 7, date, mail: mail().data, messagesInThread: 1 });
+});
+test('kopię potwierdzoną pokazuje mail, przed potwierdzeniem wysyłka', () => {
+    const d = draft();
+    const sent = { ...d, data: { ...d.data, state: 'SENT' as const, copyState: 'PENDING' as const } };
+    expect(keys([sent])).toEqual(['dispatch:4']);
+    expect(keys([{ ...sent, copyId: 7, data: { ...sent.data, copyState: 'OK' } }, mail()])).toEqual(['mail:7']);
+    expect(keys([sent], 'DRAFTS')).toEqual([]);
+});
+test('szkic formalny jest znacznikiem, Szkice pokazują wszystkie, licznik tylko moje', () => {
+    const rows = [letter(), draft(1), draft(null, 9, 5)];
+    expect(keys(rows)).toEqual(['letter:1','dispatch:5']);
+    expect(page(rows, 'LETTERS')).toMatchObject({ rows: [{ draft: { id: 4 } }], myDraftCount: 1 });
+    expect(keys(rows, 'DRAFTS')).toEqual(['dispatch:5','dispatch:4']);
+    expect(page([{ ...draft(), inScope: 0 }]).myDraftCount).toBe(1);
+});
+test('bez poczty nie ma znacznika, daty maila, koperty ani licznika', () => {
+    expect(feedPage([letter(),mail(),draft(1)], { filter: 'ALL' }, 8, false)).toEqual({
+        rows: [{ kind: 'letter', id: 1, key: 'letter:1', date: '2026-07-01T21:59:59.999Z', letter: letter().data }], nextCursor: null,
+    });
+});
+test('tylko aktywne maile bez widocznego pisma tworzą wątek', () => {
+    const rows = [mail(1),mail(2),mail(7),letter(),{ ...mail(8), active: 0 }];
+    expect(page(rows, 'ATTENTION').rows).toMatchObject([{ id: 2, messagesInThread: 2 }]);
+});
+test('kursor przy remisach jest stabilny także po dodaniu nowszego wiersza', () => {
+    const rows = Array.from({ length: 101 }, (_, i) => letter(i+1, null));
+    const a = page(rows);
+    rows.push(letter(102, null));
+    const b = feedPage(rows, { filter: 'ALL', cursor: a.nextCursor! }, 8, true);
+    const c = feedPage(rows, { filter: 'ALL', cursor: b.nextCursor! }, 8, true);
+    expect([...a.rows,...b.rows,...c.rows].map(r => r.id)).toEqual(Array.from({ length: 101 }, (_, i) => 101-i));
+    expect(c.nextCursor).toBeNull();
+});
+test.each([{ filter: 'X' }, { cursor: { id: 2, date: 'x', kind: 'mail' } }, { contractId: -1 }])('błędne kryteria %j', body => {
+    expect(() => feedRequest(body)).toThrow();
+});
+
+const query = ToolsDb.getQueryCallbackAsync as jest.Mock;
+const boxes = MailboxController.readableMailboxIds as jest.Mock;
+const actor = (systemRoleName: SystemRoleName) => ({ enviId: 8, systemRoleName } as UserData);
+test('współpracownik: zapytanie obejmuje tylko czytelne kopie i część wspólną pilotażu i skrzynek', async () => {
+    const previous = process.env.MAIL_DISPATCH_MAILBOX_IDS;
+    try {
+        process.env.MAIL_DISPATCH_MAILBOX_IDS = '5,999';
+        boxes.mockResolvedValue([5,6]);
+        query.mockResolvedValue([draft(),draft(null, 9, 5)]);
+        const result = await correspondenceFeed(actor(SystemRoleName.ENVI_COOPERATOR), { projectOurIds: ['PR'] }, { searchText: 'x?%' });
+        const sql = query.mock.calls[0][0];
+        expect(sql).toContain('mm.MailboxId IN (5, 6)');
+        expect(sql).toContain('b.Id IN (5)');
+        expect(sql).not.toContain('999');
+        expect(sql).toContain("c.ProjectOurId IN ('PR')");
+        expect(sql).toContain('JOIN accessibleLetters l');
+        expect(sql).toContain('d.IncomingMailId IS NULL');
+        expect(result.myDraftCount).toBe(1);
+    } finally {
+        if (previous === undefined) delete process.env.MAIL_DISPATCH_MAILBOX_IDS;
+        else process.env.MAIL_DISPATCH_MAILBOX_IDS = previous;
+    }
+});
+test.each([SystemRoleName.CLIENT,SystemRoleName.CONTRACT_WORKER,SystemRoleName.EXTERNAL_USER])('tylko pisma: %s', async role => {
+    query.mockResolvedValue([]);
+    const external = role === SystemRoleName.EXTERNAL_USER;
+    const result = await correspondenceFeed(actor(role), external ? undefined : { projectOurIds: [] }, {});
+    expect(boxes).not.toHaveBeenCalled();
+    const sql = query.mock.calls[0][0];
+    expect(sql).not.toMatch(/MailboxMessages|MailDispatches|IncomingMails/);
+    expect(sql).toContain(external ? 'pc.PersonId=8' : 'WHERE 0');
+    expect(result).not.toHaveProperty('myDraftCount');
+});
+
+test('brak zakresu roli projektowej przerywa odczyt', async () => {
+    await expect(correspondenceFeed(actor(SystemRoleName.ENVI_COOPERATOR), undefined, {})).rejects.toMatchObject({ status: 403 });
+    expect(query).not.toHaveBeenCalled();
+});
+test('filtr tekstowy i zawężenie nie tworzą osobnego wiersza koperty', () => {
+    expect(keys([{ ...letter(), textMatch: 0 }, mail()])).toEqual(['letter:1']);
+    expect(keys([{ ...letter(), inScope: 0 }, { ...mail(), inScope: 0 }])).toEqual([]);
+});
+test('data utworzenia zimą oraz nieudana kopia w filtrze reakcji', () => {
+    const l = letter(1, null);
+    if (l.kind !== 'letter') throw new Error();
+    expect(page([{ ...l, data: { ...l.data, creationDate: '2026-01-01', registrationDate: null } }]).rows[0].date)
+        .toBe('2026-01-01T22:59:59.999Z');
+    const d = draft();
+    expect(keys([{ ...d, data: { ...d.data, state: 'SENT', copyState: 'FAILED' } }], 'ATTENTION')).toEqual(['dispatch:4']);
+});

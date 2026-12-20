@@ -47,16 +47,22 @@ export default class CorrespondenceValidator {
         return groups.map((g) => this.criteria(g));
     }
 
-    private static criteria(raw: any): ListCriteria {
-        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new BadRequestError('Kryteria mają być obiektem.');
-        if (!['INBOX', 'SENT', 'ATTENTION'].includes(raw.folder)) throw new BadRequestError('folder ma być jednym z: INBOX, SENT, ATTENTION.');
-        const c: ListCriteria = { folder: raw.folder as CorrespondenceFolder, ...this.mailboxScope(raw) };
+    static searchCriteria(raw: any): MailboxScope & Pick<ListCriteria, 'caseId' | 'searchText'> {
+        const c: MailboxScope & Pick<ListCriteria, 'caseId' | 'searchText'> = this.mailboxScope(raw);
         const has = (v: unknown) => v !== undefined && v !== null && v !== '';
         if (has(raw.caseId)) c.caseId = this.positiveInt(raw.caseId, 'caseId');
         if (has(raw.searchText)) {
             if (typeof raw.searchText !== 'string' || raw.searchText.length > 200) throw new BadRequestError('searchText ma być tekstem do 200 znaków.');
             if (raw.searchText.trim()) c.searchText = raw.searchText.trim();
         }
+        return c;
+    }
+
+    private static criteria(raw: any): ListCriteria {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new BadRequestError('Kryteria mają być obiektem.');
+        if (!['INBOX', 'SENT', 'ATTENTION'].includes(raw.folder)) throw new BadRequestError('folder ma być jednym z: INBOX, SENT, ATTENTION.');
+        const c: ListCriteria = { folder: raw.folder as CorrespondenceFolder, ...this.searchCriteria(raw) };
+        const has = (v: unknown) => v !== undefined && v !== null && v !== '';
         for (const key of ['dateFrom', 'dateTo'] as const) if (has(raw[key])) c[key] = this.day(raw[key], key);
         if (raw.toReview !== undefined && raw.toReview !== null && typeof raw.toReview !== 'boolean') throw new BadRequestError('toReview ma być wartością logiczną.');
         if (raw.toReview) c.toReview = true;

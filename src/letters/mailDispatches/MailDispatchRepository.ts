@@ -18,6 +18,13 @@ function columns(d: Draft) {
 const contracts = `SELECT m.ContractId FROM Letters_Cases lc JOIN Cases c ON c.Id=lc.CaseId
     JOIN Milestones m ON m.Id=c.MilestoneId WHERE lc.LetterId=l.Id`;
 
+export const dispatchBoxesSql = `SELECT b.Id id,b.Code code,b.Address address,b.PasswordVersion passwordVersion,b.ContractId contractId,
+                p.Id projectId, COALESCE(NULLIF(p.Alias,''),p.OurId) project
+             FROM Mailboxes b LEFT JOIN Contracts k ON k.Id=b.ContractId
+             JOIN Projects p ON IF(b.ContractId IS NULL,p.Id=b.ProjectId,p.OurId=k.ProjectOurId)
+             WHERE b.Id IN (?) AND b.StatusCode='ACTIVE' AND b.PasswordVersion IS NOT NULL
+             AND (b.ProjectId IS NULL OR b.ProjectId=p.Id) ORDER BY b.ContractId DESC,b.Id`;
+
 export default class MailDispatchRepository extends BaseRepository<Dispatch> {
     constructor() { super('MailDispatches'); }
 
@@ -43,12 +50,7 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
     async boxes(ids: number[]) {
         if (!ids.length) return [];
         return (await ToolsDb.getQueryCallbackAsync(
-            `SELECT b.Id id,b.Code code,b.Address address,b.PasswordVersion passwordVersion,b.ContractId contractId,
-                p.Id projectId, COALESCE(NULLIF(p.Alias,''),p.OurId) project
-             FROM Mailboxes b LEFT JOIN Contracts k ON k.Id=b.ContractId
-             JOIN Projects p ON IF(b.ContractId IS NULL,p.Id=b.ProjectId,p.OurId=k.ProjectOurId)
-             WHERE b.Id IN (?) AND b.StatusCode='ACTIVE' AND b.PasswordVersion IS NOT NULL
-             AND (b.ProjectId IS NULL OR b.ProjectId=p.Id) ORDER BY b.ContractId DESC,b.Id`, undefined, [ids])) as Box[];
+            dispatchBoxesSql, undefined, [ids])) as Box[];
     }
 
     async letter(id: number, box: Box, conn?: Conn): Promise<Letter | undefined> {

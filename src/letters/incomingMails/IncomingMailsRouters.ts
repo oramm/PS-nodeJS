@@ -1,3 +1,4 @@
+import { correspondenceFeed } from './FeedController';
 import { Request, Response } from 'express';
 import { app } from '../../index';
 import IncomingMail from './IncomingMail';
@@ -95,6 +96,14 @@ const user = (req: Request) => {
     if (!req.session.userData) throw new Error('Użytkownik niezalogowany');
     return req.session.userData;
 };
+
+app.post('/correspondenceFeed', async (req: Request, res: Response, next) => {
+    try {
+        res.send(await correspondenceFeed(user(req), req.projectScope, req.parsedBody));
+    } catch (error) {
+        next(error);
+    }
+});
 
 /** Lista wątków wybranego folderu (Odebrane, Wysłane, Wymagające reakcji) z kryteriami w `orConditions`. */
 app.post('/correspondenceMessages', async (req: Request, res: Response, next) => {

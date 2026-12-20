@@ -89,6 +89,21 @@ const THREAD = 'COALESCE(im.ThreadKey, im.MessageId)';
 const MESSAGE_COLUMNS = `im.Id AS id, im.MessageId AS messageId, im.Subject AS subject, im.\`From\` AS \`from\`,
     im.Date AS date, im.InReplyTo AS inReplyTo, im.CaseId AS caseId, im.Attachments AS attachments`;
 
+/** Filtry skrzynki `mb` (z `p` = projekt skrzynki, `k` = kontrakt skrzynki): kontrakt = skrzynka kontraktu + skrzynka jego projektu. */
+export function mailboxFilters(c?: MailboxScope): string[] {
+    const where: string[] = [];
+    if (c?.mailboxId) where.push(mysql.format('mb.Id = ?', [c.mailboxId]));
+    if (c?.projectOurId) where.push(mysql.format('COALESCE(p.OurId, k.ProjectOurId) = ?', [c.projectOurId]));
+    if (c?.contractId)
+        where.push(
+            mysql.format(
+                `(mb.ContractId = ? OR mb.ProjectId = (SELECT pr.Id FROM Contracts ck JOIN Projects pr ON pr.OurId = ck.ProjectOurId WHERE ck.Id = ?))`,
+                [c.contractId, c.contractId],
+            ),
+        );
+    return where;
+}
+
 /** SQL odczytu korespondencji i przypisań. Bez logiki biznesowej: reguły widoczności składa Controller z `readableIds` i zakresu. */
 export default class CorrespondenceRepository extends LetterDispatchRepository {
     /** Pisma widoczne dla zakresu projektów (rola zakresowa) jako fragment SQL; bez zakresu - wszystkie. */
@@ -116,26 +131,11 @@ export default class CorrespondenceRepository extends LetterDispatchRepository {
     private locationExists(readableIds: number[], c?: Partial<ListCriteria>, hideDeleted = true): string {
         const where = ['mm.IncomingMailId = im.Id', mysql.format('mm.MailboxId IN (?)', [readableIds])];
         if (c?.folder) where.push(mysql.format('mm.Direction = ?', [FOLDER_DIRECTION[c.folder]]));
-        where.push(...this.mailboxFilters(c));
+        where.push(...mailboxFilters(c));
         // Wątek znika z listy, gdy wszystkie jego położenia usunięto z serwera i nie ma pisma.
         if (hideDeleted) where.push('(mm.DeletedAt IS NULL OR EXISTS (SELECT 1 FROM Letters hl WHERE hl.IncomingMailId = im.Id))');
         return `EXISTS (SELECT 1 FROM MailboxMessages mm JOIN Mailboxes mb ON mb.Id = mm.MailboxId LEFT JOIN Projects p ON p.Id = mb.ProjectId
             LEFT JOIN Contracts k ON k.Id = mb.ContractId WHERE ${where.join(' AND ')})`;
-    }
-
-    /** Filtry skrzynki `mb` (z `p` = projekt skrzynki, `k` = kontrakt skrzynki): kontrakt = skrzynka kontraktu + skrzynka jego projektu. */
-    private mailboxFilters(c?: MailboxScope): string[] {
-        const where: string[] = [];
-        if (c?.mailboxId) where.push(mysql.format('mb.Id = ?', [c.mailboxId]));
-        if (c?.projectOurId) where.push(mysql.format('COALESCE(p.OurId, k.ProjectOurId) = ?', [c.projectOurId]));
-        if (c?.contractId)
-            where.push(
-                mysql.format(
-                    `(mb.ContractId = ? OR mb.ProjectId = (SELECT pr.Id FROM Contracts ck JOIN Projects pr ON pr.OurId = ck.ProjectOurId WHERE ck.Id = ?))`,
-                    [c.contractId, c.contractId],
-                ),
-            );
-        return where;
     }
 
     /** Każda wartość formatowana tu dokładnie raz; wynik nie może już przejść przez drugie `mysql.format` (fraza może mieć `?`). */
@@ -240,7 +240,7 @@ export default class CorrespondenceRepository extends LetterDispatchRepository {
         const where = [
             mysql.format('mb.Id IN (?)', [readableIds]),
             "mb.StatusCode = 'ACTIVE' AND mb.PasswordVersion IS NOT NULL AND (mb.ProjectId IS NOT NULL OR mb.ContractId IS NOT NULL)",
-            ...this.mailboxFilters(scope),
+            ...mailboxFilters(scope),
         ];
         return (await ToolsDb.getQueryCallbackAsync(
             `SELECT mb.Id AS mailboxId, mb.Address AS address, COALESCE(p.OurId, k.ProjectOurId) AS projectOurId

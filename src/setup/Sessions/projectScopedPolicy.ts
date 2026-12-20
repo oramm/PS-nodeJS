@@ -93,6 +93,7 @@ const BASE_ROUTES: RoutePattern[] = [
 
     // --- Pisma przypisanych kontraktów.
     { method: 'POST', path: '/contractsLetters' },
+    { method: 'POST', path: '/correspondenceFeed' },
     { method: 'POST', path: '/letters/incoming-number-check' },
     { method: 'POST', path: '/letterReact' },
     { method: 'PUT', path: '/letter/:id' },
@@ -203,6 +204,7 @@ const EXTERNAL_USER_ROUTES: RoutePattern[] = [
     { method: 'POST', path: '/documentTemplates' },
     { method: 'POST', path: '/contractRanges' },
     { method: 'POST', path: '/contractsLetters' },
+    { method: 'POST', path: '/correspondenceFeed' },
     { method: 'GET', path: '/session' },
     { method: 'POST', path: '/logout' },
     { method: 'POST', path: '/client-error' },
@@ -222,7 +224,7 @@ const ROUTES_BY_ROLE: Partial<Record<SystemRoleName, RoutePattern[]>> = {
 /**
  * Role z mapy, którym zakres liczy się z przypisań do kontraktów (Persons_Contracts), a nie
  * do projektów. Pusty zakres projektów odciąłby im pisma przypisanych kontraktów, więc go
- * nie ustawiamy; ich jedyną trasę z danymi zawęża LetterRepository.
+ * nie ustawiamy; ich pisma zawężają LetterRepository i FeedRepository.
  */
 export const CONTRACT_ASSIGNMENT_ROLES: SystemRoleName[] = [SystemRoleName.EXTERNAL_USER];
 
