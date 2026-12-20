@@ -1,4 +1,7 @@
 # Agent Rules For This Repository
+## PS releases (WYDA / PS)
+
+Before starting work or publishing to `main`, read ENVISecondBrain `40_wiki/firma/systemy/ps-envi/environments.md` → **Wydanie PS**. Use `20_projects/Aplikacje/PS.APP.01/tooling/wyda_session.py` for isolation and `wyda_gate.py` for checks. Only `wyda_release.py` may publish an explicitly approved SHA. If blocked or instructions are unavailable, stop. Never set success manually, disable protection, deploy directly to Heroku or rerun Pages to bypass the gate.
 
 ## Docs
 

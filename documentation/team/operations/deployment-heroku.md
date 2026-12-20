@@ -16,7 +16,7 @@ Runbook for production deploys on Heroku.
 
 ## Release flow
 
-1. Deploy to Heroku app (pipeline or git-based flow used by team).
+1. Use WYDA / PS as specified in AGENTS.md. Confirm the live Heroku revision after publication.
 2. Heroku `release` runs `yarn node build/scripts/migrate.js verify` in verify-only mode.
 3. If release fails because of pending migrations, checksum drift, or DB-only migration records, stop rollout and resolve DB state first.
 4. Apply or baseline migrations outside app startup, using controlled operator commands.
