@@ -34,7 +34,7 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
             l.IncomingMailId,a.hit
         FROM Letters l JOIN letterHits a ON a.Id=l.Id
     )`];
-    const parts = [`SELECT 'letter' kind,l.Id id,l.hit inScope,(${match('l.Number','l.Description')}) textMatch,
+    const parts = [`SELECT 'letter' kind,l.Id id,l.hit inScope,(${match('l.Number','l.Description')}) textMatch,NULL numberMatch,
         ${ids.length ? 'l.IncomingMailId' : 'NULL'} mailId,NULL date,NULL thread,NULL attention,NULL active,NULL copyId,
         JSON_OBJECT('number',l.Number,'description',l.Description,'status',l.Status,'isOur',l.IsOur+0,
             'registrationDate',DATE_FORMAT(l.RegistrationDate,'%Y-%m-%d'),'creationDate',DATE_FORMAT(l.CreationDate,'%Y-%m-%d')) data
@@ -48,7 +48,7 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
             WHERE ${mysql.format('mm.MailboxId IN (?)', [ids])}
         )`);
         parts.push(`SELECT 'mail', im.Id,(cp.hit OR ac.hit),(${match('im.Subject','im.Body','im.\`From\`')}),
-            NULL,im.Date,COALESCE(im.ThreadKey,im.MessageId),
+            NULL,NULL,im.Date,COALESCE(im.ThreadKey,im.MessageId),
             (cp.Direction='IN' AND ac.Id IS NULL AND im.Date>=UTC_TIMESTAMP()-INTERVAL 30 DAY),cp.DeletedAt IS NULL,NULL,
             JSON_OBJECT('subject',im.Subject,'from',im.\`From\`,'snippet',LEFT(im.Body,180),'direction',cp.Direction,'mailboxId',cp.MailboxId)
             FROM IncomingMails im JOIN copies cp ON cp.IncomingMailId=im.Id AND cp.rn=1
@@ -60,7 +60,7 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
             ON ${alias}.Id=d.${field} AND ${alias}.ProjectId=b.projectId AND ${alias}.IsOur=${own}
             AND (b.contractId IS NULL OR EXISTS (SELECT 1 FROM Letters_Cases lc JOIN accessibleCases ac ON ac.Id=lc.CaseId
                 WHERE lc.LetterId=${alias}.Id AND ac.contractId=b.contractId))`;
-        parts.push(`SELECT 'dispatch',d.Id,(l.hit OR src.hit OR (${boxMatch})),(${match('d.Subject','d.BodyText','l.Number')}),
+        parts.push(`SELECT 'dispatch',d.Id,(l.hit OR src.hit OR (${boxMatch})),(${match('d.Subject','d.BodyText')}),(${match('l.Number')}),
             NULL,COALESCE(IF(d.State='SENDING',d.ClaimedAt,NULL),d.SentAt,d.UpdatedAt,d.CreatedAt,CAST('1970-01-01' AS DATETIME)),NULL,NULL,NULL,
             COALESCE(d.IncomingMailId, (
                 SELECT MIN(sent.Id) FROM IncomingMails sent

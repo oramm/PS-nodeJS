@@ -18,7 +18,7 @@ const mail = (id = 7): Candidate => ({
     data: { subject: 'Poufne', from: 'a', snippet: 'tekst', mailboxId: 5, direction: 'IN' },
 });
 const draft = (letterId: number | null = null, createdBy = 8, id = 4) => ({
-    ...common, kind: 'dispatch' as const, id, date, copyId: null,
+    ...common, kind: 'dispatch' as const, id, date, copyId: null, numberMatch: 0,
     data: { letterId, subject: 'Szkic', state: 'DRAFT' as const, copyState: 'NONE' as const, createdBy, author: 'A', mailboxId: 5 },
 });
 const page = (rows: Candidate[], filter: FeedFilter = 'ALL') => feedPage(rows, { filter }, 8, true);
@@ -87,6 +87,7 @@ test('współpracownik: zapytanie obejmuje tylko czytelne kopie i część wspó
         expect(sql).not.toContain('999');
         expect(sql).toContain("Contracts.ProjectOurId IN ('PR')");
         expect(sql).toContain('JOIN accessibleLetters l');
+        expect(sql).toMatch(/d\.Subject LIKE [^)]+ OR d\.BodyText LIKE [^)]+\),\(l\.Number LIKE /);
         expect(sql).toContain('COALESCE(d.IncomingMailId');
         expect(sql).toContain('BINARY sent.MessageId=BINARY d.MessageId');
         expect(sql).toContain("IncomingMailId=sent.Id AND MailboxId=d.MailboxId AND DeletedAt IS NULL AND Direction='OUT'");
@@ -130,6 +131,27 @@ test.each(['ALL', 'LETTERS'] as const)('własna sprawa i kontrakt pisma w %s mim
     const second = { ...letter(2), inScope: 0 };
     expect(keys([letter(), second, mail()], filter)).toEqual(['letter:1']);
     expect(keys([{ ...letter(), textMatch: 0 }, second, { ...mail(), textMatch: 0 }], filter)).toEqual([]);
+});
+
+test.each(['ALL', 'LETTERS'] as const)('potwierdzona kopia w %s współdzieli temat, tylko pismo 2 pasuje po P-2', filter => {
+    const d = draft(2);
+    const copy = { ...d, copyId: 7, textMatch: 0, numberMatch: 1,
+        data: { ...d.data, subject: 'Poufne', state: 'SENT' as const, copyState: 'OK' as const } };
+    const first = { ...letter(), textMatch: 0 };
+    const second = letter(2);
+    const envelope = { ...mail(), textMatch: 0 };
+    expect(keys([first, second, envelope, copy], filter)).toEqual(['letter:2']);
+    expect(keys([first, { ...second, inScope: 0 }, envelope, { ...copy, inScope: 0 }], filter)).toEqual([]);
+    const letters = [first, { ...second, textMatch: 0 }];
+    const shared = { ...copy, numberMatch: 0, textMatch: 1 };
+    expect(keys([...letters, mail(), shared], filter)).toEqual(['letter:2', 'letter:1']);
+    expect(keys([...letters, envelope, shared], filter)).toEqual(['letter:2', 'letter:1']);
+});
+
+test('samodzielna wysyłka pasuje po numerze powiązanego pisma', () => {
+    const d = draft(2);
+    expect(keys([{ ...d, textMatch: 0, numberMatch: 1,
+        data: { ...d.data, state: 'SENT', copyState: 'PENDING' } }])).toEqual(['dispatch:4']);
 });
 
 test('SENDING nadaje pismu datę przejęcia i stan', () => {

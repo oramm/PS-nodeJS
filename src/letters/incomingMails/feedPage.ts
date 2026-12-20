@@ -17,7 +17,7 @@ type Source = { id: number; inScope: number; textMatch: number };
 export type Candidate = Source & (
     | { kind: 'letter'; mailId: number | null; data: Letter }
     | { kind: 'mail'; date: string; thread: string; attention: number; active: number; data: Mail }
-    | { kind: 'dispatch'; date: string; copyId: number | null; data: Dispatch }
+    | { kind: 'dispatch'; date: string; copyId: number | null; numberMatch: number | null; data: Dispatch }
 );
 
 type Envelope = Mail & { id: number; date: string };
@@ -74,7 +74,7 @@ export function feedPage(input: Candidate[], request: FeedRequest, personId: num
         } else if (filter === 'ATTENTION') {
             if (!needsAction(delivery(r))) continue;
         } else if (filter !== 'ALL' && filter !== 'MAIL') continue;
-        if (r.inScope && r.textMatch)
+        if (r.inScope && (r.textMatch || r.numberMatch))
             rows.push({ kind: 'dispatch', id: r.id, key: 'dispatch:' + r.id, date: r.date, dispatch: d });
     }
 
@@ -97,7 +97,7 @@ export function feedPage(input: Candidate[], request: FeedRequest, personId: num
         const threads = new Map<string, Extract<Row, { kind: 'mail' }>>();
         for (const m of mail.values()) {
             const send = copies.get(m.id);
-            if (carried.has(m.id) || !m.active || !(m.inScope || send?.inScope) || !(m.textMatch || send?.textMatch)) continue;
+            if (carried.has(m.id) || !m.active || !(m.inScope || send?.inScope) || !(m.textMatch || send?.textMatch || send?.numberMatch)) continue;
             const status = send && delivery(send);
             const action = needsAction(status);
             if (filter === 'ATTENTION' && !m.attention && !action) continue;
