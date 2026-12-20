@@ -22,7 +22,9 @@ export type Candidate = Source & (
 
 type Envelope = Mail & { id: number; date: string };
 type Marker = Dispatch & { id: number; date: string };
-type Row = Cursor & { key: string } & (
+type Delivery = Pick<Marker, 'id' | 'state' | 'copyState'>;
+const needsAction = (d?: Delivery) => d?.state === 'TO_CLARIFY' || d?.copyState === 'FAILED';
+type Row = Cursor & { key: string; delivery?: Delivery } & (
     | { kind: 'letter'; letter: Letter; envelope?: Envelope; draft?: Marker }
     | { kind: 'mail'; mail: Mail; messagesInThread: number }
     | { kind: 'dispatch'; dispatch: Dispatch }
@@ -45,34 +47,47 @@ export function feedPage(input: Candidate[], request: FeedRequest, personId: num
     const rows: Row[] = [];
     const letters = input.filter((r): r is Extract<Candidate, { kind: 'letter' }> => r.kind === 'letter');
     const carried = new Set(letters.map(l => l.mailId));
+    type Send = Extract<Candidate, { kind: 'dispatch' }>;
     const mail = new Map<number, Extract<Candidate, { kind: 'mail' }>>();
-    const drafts = new Map<number, Extract<Candidate, { kind: 'dispatch' }>>();
+    const drafts = new Map<number, Send>();
+    const sending = new Map<number, Send>();
+    const copies = new Map<number, Send>();
+    const delivery = (r: Send) => ({ id: r.id, state: r.data.state, copyState: r.data.copyState });
     let myDraftCount = 0;
+    for (const r of input) if (hasMail && r.kind === 'mail') mail.set(r.id, r);
     for (const r of input) {
-        if (!hasMail || r.kind === 'letter') continue;
-        if (r.kind === 'mail') {
-            mail.set(r.id, r);
-            continue;
-        }
-        if (r.copyId != null) continue;
+        if (!hasMail || r.kind !== 'dispatch') continue;
         const d = r.data;
+        if (r.copyId != null) {
+            const copy = mail.get(r.copyId);
+            if (copy && (copy.active || carried.has(copy.id))) {
+                copies.set(copy.id, r);
+                continue;
+            }
+            if (!needsAction(delivery(r))) continue;
+        }
+        if (d.letterId && d.state === 'SENDING') sending.set(d.letterId, r);
         if (d.state === 'DRAFT') {
             if (d.createdBy === personId) myDraftCount++;
             if (d.letterId) drafts.set(d.letterId, r);
             if (filter !== 'DRAFTS' && !(filter === 'ALL' && !d.letterId)) continue;
         } else if (filter === 'ATTENTION') {
-            if (d.state !== 'TO_CLARIFY' && d.copyState !== 'FAILED') continue;
+            if (!needsAction(delivery(r))) continue;
         } else if (filter !== 'ALL' && filter !== 'MAIL') continue;
         if (r.inScope && r.textMatch)
             rows.push({ kind: 'dispatch', id: r.id, key: 'dispatch:' + r.id, date: r.date, dispatch: d });
     }
 
-    if (filter === 'ALL' || filter === 'LETTERS') for (const l of letters) {
+    if (filter === 'ALL' || filter === 'LETTERS' || filter === 'ATTENTION') for (const l of letters) {
         const m = l.mailId ? mail.get(l.mailId) : undefined;
         const d = drafts.get(l.id);
-        if (!(l.inScope || m?.inScope) || !(l.textMatch || m?.textMatch || d?.textMatch)) continue;
+        const active = sending.get(l.id);
+        const send = active ?? (m && copies.get(m.id));
+        if (filter === 'ATTENTION' && (!send || !needsAction(delivery(send)))) continue;
+        if (!l.inScope || !(l.textMatch || m?.textMatch || d?.textMatch || send?.textMatch)) continue;
         rows.push({ kind: 'letter', id: l.id, key: 'letter:' + l.id, letter: l.data,
-            date: m?.date ?? endOfDay(l.data.registrationDate || l.data.creationDate),
+            ...(send && { delivery: delivery(send) }),
+            date: active?.date ?? m?.date ?? endOfDay(l.data.registrationDate || l.data.creationDate),
             ...(m && { envelope: { id: m.id, date: m.date, ...m.data } }),
             ...(d && { draft: { id: d.id, date: d.date, ...d.data } }),
         });
@@ -81,10 +96,20 @@ export function feedPage(input: Candidate[], request: FeedRequest, personId: num
     if (filter === 'ALL' || filter === 'MAIL' || filter === 'ATTENTION') {
         const threads = new Map<string, Extract<Row, { kind: 'mail' }>>();
         for (const m of mail.values()) {
-            if (carried.has(m.id) || !m.active || !m.inScope || !m.textMatch || (filter === 'ATTENTION' && !m.attention)) continue;
+            const send = copies.get(m.id);
+            if (carried.has(m.id) || !m.active || !(m.inScope || send?.inScope) || !(m.textMatch || send?.textMatch)) continue;
+            const status = send && delivery(send);
+            const action = needsAction(status);
+            if (filter === 'ATTENTION' && !m.attention && !action) continue;
+            // Każda nierozstrzygnięta wysyłka musi mieć własną akcję, nawet w starszej wiadomości.
             const prev = threads.get(m.thread);
             const next = { kind: 'mail' as const, id: m.id, key: 'mail:' + m.id, date: m.date,
-                mail: m.data, messagesInThread: (prev?.messagesInThread ?? 0) + 1 };
+                mail: m.data, ...(status && { delivery: status }), messagesInThread: 1 };
+            if (filter === 'ATTENTION' && action) {
+                rows.push(next);
+                continue;
+            }
+            next.messagesInThread += prev?.messagesInThread ?? 0;
             if (!prev || compare(next, prev) < 0) threads.set(m.thread, next);
             else prev.messagesInThread++;
         }

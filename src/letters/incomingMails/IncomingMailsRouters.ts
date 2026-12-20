@@ -99,7 +99,7 @@ const user = (req: Request) => {
 
 app.post('/correspondenceFeed', async (req: Request, res: Response, next) => {
     try {
-        res.send(await correspondenceFeed(user(req), req.projectScope, req.parsedBody));
+        res.send(await correspondenceFeed(user(req), req.projectScope, req.is('application/json') ? req.body : req.parsedBody));
     } catch (error) {
         next(error);
     }

@@ -18,6 +18,9 @@ function columns(d: Draft) {
 const contracts = `SELECT m.ContractId FROM Letters_Cases lc JOIN Cases c ON c.Id=lc.CaseId
     JOIN Milestones m ON m.Id=c.MilestoneId WHERE lc.LetterId=l.Id`;
 
+export const activeLocationSql = (mail: string, box: string) =>
+    `IncomingMailId=${mail} AND MailboxId=${box} AND DeletedAt IS NULL`;
+
 export const dispatchBoxesSql = `SELECT b.Id id,b.Code code,b.Address address,b.PasswordVersion passwordVersion,b.ContractId contractId,
                 p.Id projectId, COALESCE(NULLIF(p.Alias,''),p.OurId) project
              FROM Mailboxes b LEFT JOIN Contracts k ON k.Id=b.ContractId
@@ -78,7 +81,7 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
     async locations(source: number, mailbox: number) {
         return (await ToolsDb.getQueryCallbackAsync(
             `SELECT IncomingMailId sourceMailId,MailboxId mailboxId,Folder folder,CAST(UidValidity AS CHAR) uidValidity,Uid uid
-             FROM MailboxMessages WHERE IncomingMailId=? AND MailboxId=? AND DeletedAt IS NULL ORDER BY Id`,
+             FROM MailboxMessages WHERE ${activeLocationSql('?', '?')} ORDER BY Id`,
             undefined, [source, mailbox])) as Location[];
     }
     async person(id: number) {

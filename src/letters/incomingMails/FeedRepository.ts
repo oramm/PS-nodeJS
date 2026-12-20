@@ -1,34 +1,38 @@
+import { milestoneVisibilitySql } from '../../contracts/milestones/sharing/milestoneVisibilitySql';
 import mysql from 'mysql2/promise';
 import ToolsDb from '../../tools/ToolsDb';
 import { makeProjectScopeCondition } from '../../tools/ProjectScope';
-import { ProjectScope, SystemRoleName, UserData } from '../../types/sessionTypes';
-import { dispatchBoxesSql } from '../mailDispatches/MailDispatchRepository';
+import { ProjectScope, UserData } from '../../types/sessionTypes';
+import { letterListAccess } from '../letterListAccess';
+import { activeLocationSql, dispatchBoxesSql } from '../mailDispatches/MailDispatchRepository';
 import { escapeLike, mailboxFilters } from './CorrespondenceRepository';
 import { Candidate, FeedRequest } from './feedPage';
 
 // Jeden odczyt: potwierdzenie kopii nie może wypaść między odczytem wysyłek i maili.
 // Filtry oznaczają dopasowanie, nigdy nie usuwają pism przed rozpoznaniem kopert.
 export async function feedCandidates(user: UserData, scope: ProjectScope | undefined, ids: number[], pilot: number[], q: FeedRequest) {
-    const external = user.systemRoleName === SystemRoleName.EXTERNAL_USER;
-    const cases = [
-        q.caseId && mysql.format('ca.Id = ?', [q.caseId]),
-        q.contractId && mysql.format('c.Id = ?', [q.contractId]),
-        q.projectOurId && mysql.format('c.ProjectOurId = ?', [q.projectOurId]),
+    const access = letterListAccess(user, scope, 'CONTRACT');
+    const cases = (letter: boolean) => [
+        q.caseId && mysql.format('Cases.Id = ?', [q.caseId]),
+        q.contractId && (letter ? milestoneVisibilitySql({ contractId: q.contractId }) : mysql.format('Contracts.Id = ?', [q.contractId])),
+        q.projectOurId && mysql.format(letter ? 'Projects.OurId = ?' : 'Contracts.ProjectOurId = ?', [q.projectOurId]),
     ].filter(Boolean).join(' AND ') || '1';
     const match = (...fields: string[]) => q.searchText
         ? fields.map(f => f + ' LIKE ' + mysql.escape('%' + escapeLike(q.searchText!) + '%')).join(' OR ') : '1';
     const boxMatch = q.caseId ? '0' : mailboxFilters(q).join(' AND ') || '1';
     const ctes = [`accessibleCases AS (
-        SELECT ca.Id, c.Id contractId, (${cases}) hit
-        FROM Cases ca JOIN Milestones ms ON ms.Id=ca.MilestoneId JOIN Contracts c ON c.Id=ms.ContractId
-        WHERE ${makeProjectScopeCondition('c.ProjectOurId', scope)}
-        ${external ? mysql.format('AND EXISTS (SELECT 1 FROM Persons_Contracts pc WHERE pc.ContractId=c.Id AND pc.PersonId=?)', [user.enviId]) : ''}
+        SELECT Cases.Id, Contracts.Id contractId, (${cases(false)}) hit
+        FROM Cases JOIN Milestones ON Milestones.Id=Cases.MilestoneId JOIN Contracts ON Contracts.Id=Milestones.ContractId
+        WHERE ${makeProjectScopeCondition('Contracts.ProjectOurId', scope)}
+    )`, `letterHits AS (
+        SELECT Letters.Id, MAX(${cases(true)}) hit
+        ${access.from}
+        WHERE ${access.where}
+        GROUP BY Letters.Id
     )`, `accessibleLetters AS (
         SELECT l.Id,l.ProjectId,l.IsOur,l.Number,l.Description,l.Status,l.RegistrationDate,l.CreationDate,
-            l.IncomingMailId, COALESCE(a.hit,${cases === '1' ? 1 : 0}) hit
-        FROM Letters l ${scope || external ? 'JOIN' : 'LEFT JOIN'} (
-            SELECT lc.LetterId,MAX(ac.hit) hit FROM Letters_Cases lc JOIN accessibleCases ac ON ac.Id=lc.CaseId GROUP BY lc.LetterId
-        ) a ON a.LetterId=l.Id
+            l.IncomingMailId,a.hit
+        FROM Letters l JOIN letterHits a ON a.Id=l.Id
     )`];
     const parts = [`SELECT 'letter' kind,l.Id id,l.hit inScope,(${match('l.Number','l.Description')}) textMatch,
         ${ids.length ? 'l.IncomingMailId' : 'NULL'} mailId,NULL date,NULL thread,NULL attention,NULL active,NULL copyId,
@@ -38,15 +42,14 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
     if (ids.length) {
         ctes.push(`copies AS (
             SELECT mm.IncomingMailId,mm.MailboxId,mm.Direction,mm.DeletedAt,(${boxMatch}) hit,
-                ROW_NUMBER() OVER (PARTITION BY mm.IncomingMailId ORDER BY mm.DeletedAt IS NULL DESC, (${boxMatch}) DESC, mm.Id) rn,
-                MAX(mm.DeletedAt IS NULL AND mm.Direction='IN') OVER (PARTITION BY mm.IncomingMailId) inbound
+                ROW_NUMBER() OVER (PARTITION BY mm.IncomingMailId ORDER BY mm.DeletedAt IS NULL DESC, (${boxMatch}) DESC, mm.Direction='IN' DESC, mm.Id) rn
             FROM MailboxMessages mm JOIN Mailboxes mb ON mb.Id=mm.MailboxId
             LEFT JOIN Projects p ON p.Id=mb.ProjectId LEFT JOIN Contracts k ON k.Id=mb.ContractId
             WHERE ${mysql.format('mm.MailboxId IN (?)', [ids])}
         )`);
         parts.push(`SELECT 'mail', im.Id,(cp.hit OR ac.hit),(${match('im.Subject','im.Body','im.\`From\`')}),
             NULL,im.Date,COALESCE(im.ThreadKey,im.MessageId),
-            (cp.inbound AND ac.Id IS NULL AND im.Date>=UTC_TIMESTAMP()-INTERVAL 30 DAY),cp.DeletedAt IS NULL,NULL,
+            (cp.Direction='IN' AND ac.Id IS NULL AND im.Date>=UTC_TIMESTAMP()-INTERVAL 30 DAY),cp.DeletedAt IS NULL,NULL,
             JSON_OBJECT('subject',im.Subject,'from',im.\`From\`,'snippet',LEFT(im.Body,180),'direction',cp.Direction,'mailboxId',cp.MailboxId)
             FROM IncomingMails im JOIN copies cp ON cp.IncomingMailId=im.Id AND cp.rn=1
             LEFT JOIN accessibleCases ac ON ac.Id=im.CaseId`);
@@ -58,7 +61,15 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
             AND (b.contractId IS NULL OR EXISTS (SELECT 1 FROM Letters_Cases lc JOIN accessibleCases ac ON ac.Id=lc.CaseId
                 WHERE lc.LetterId=${alias}.Id AND ac.contractId=b.contractId))`;
         parts.push(`SELECT 'dispatch',d.Id,(l.hit OR src.hit OR (${boxMatch})),(${match('d.Subject','d.BodyText','l.Number')}),
-            NULL,COALESCE(d.SentAt,IF(d.State='SENDING',d.ClaimedAt,NULL),d.UpdatedAt,d.CreatedAt,CAST('1970-01-01' AS DATETIME)),NULL,NULL,NULL,d.IncomingMailId,
+            NULL,COALESCE(IF(d.State='SENDING',d.ClaimedAt,NULL),d.SentAt,d.UpdatedAt,d.CreatedAt,CAST('1970-01-01' AS DATETIME)),NULL,NULL,NULL,
+            COALESCE(d.IncomingMailId, (
+                SELECT MIN(sent.Id) FROM IncomingMails sent
+                WHERE d.CopyState IN ('PENDING','FAILED') AND sent.MessageId=d.MessageId
+                  AND BINARY sent.MessageId=BINARY d.MessageId
+                  AND EXISTS (SELECT 1 FROM MailboxMessages
+                    WHERE ${activeLocationSql('sent.Id', 'd.MailboxId')} AND Direction='OUT')
+                HAVING COUNT(*)=1
+            )),
             JSON_OBJECT('subject',d.Subject,'mailboxId',d.MailboxId,'state',d.State,'copyState',d.CopyState,
                 'createdBy',d.CreatedBy,'author',CONCAT_WS(' ',u.Name,u.Surname),'letterId',d.LetterId)
             FROM MailDispatches d JOIN boxes b ON b.id=d.MailboxId AND BINARY b.address=BINARY d.FromAddress
@@ -68,9 +79,8 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
             LEFT JOIN IncomingMails im ON im.Id=d.SourceMailId LEFT JOIN accessibleCases src ON src.Id=im.CaseId
             WHERE (d.LetterId IS NULL OR l.Id IS NOT NULL)
             AND (d.State<>'DRAFT' OR d.RepliesToLetterId IS NULL OR reply.Id IS NOT NULL)
-            AND (d.SourceMailId IS NULL OR EXISTS (SELECT 1 FROM MailboxMessages sm
-                WHERE sm.IncomingMailId=d.SourceMailId AND sm.MailboxId=d.MailboxId AND sm.DeletedAt IS NULL))
-            AND d.IncomingMailId IS NULL`);
+            AND (d.SourceMailId IS NULL OR EXISTS (SELECT 1 FROM MailboxMessages
+                WHERE ${activeLocationSql('d.SourceMailId', 'd.MailboxId')}))`);
     }
     const sql = 'WITH ' + ctes.join(',\n') + '\n' + parts.join('\nUNION ALL\n');
     const rows = await ToolsDb.getQueryCallbackAsync(sql) as mysql.RowDataPacket[];

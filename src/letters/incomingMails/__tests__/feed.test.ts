@@ -1,5 +1,6 @@
-jest.mock('../../../tools/ToolsDb', () => ({ getQueryCallbackAsync: jest.fn() }));
+jest.mock('../../../tools/ToolsDb', () => ({ getQueryCallbackAsync: jest.fn(), makeOrGroupsConditions: () => '1' }));
 jest.mock('../../../mailboxes/MailboxController', () => ({ readableMailboxIds: jest.fn() }));
+import LetterRepository from '../../LetterRepository';
 import MailboxController from '../../../mailboxes/MailboxController';
 import ToolsDb from '../../../tools/ToolsDb';
 import { SystemRoleName, UserData } from '../../../types/sessionTypes';
@@ -84,9 +85,13 @@ test('współpracownik: zapytanie obejmuje tylko czytelne kopie i część wspó
         expect(sql).toContain('mm.MailboxId IN (5, 6)');
         expect(sql).toContain('b.Id IN (5)');
         expect(sql).not.toContain('999');
-        expect(sql).toContain("c.ProjectOurId IN ('PR')");
+        expect(sql).toContain("Contracts.ProjectOurId IN ('PR')");
         expect(sql).toContain('JOIN accessibleLetters l');
-        expect(sql).toContain('d.IncomingMailId IS NULL');
+        expect(sql).toContain('COALESCE(d.IncomingMailId');
+        expect(sql).toContain('BINARY sent.MessageId=BINARY d.MessageId');
+        expect(sql).toContain("IncomingMailId=sent.Id AND MailboxId=d.MailboxId AND DeletedAt IS NULL AND Direction='OUT'");
+        expect(sql).toContain("DESC, mm.Direction='IN' DESC, mm.Id");
+        expect(sql).toContain("cp.Direction='IN' AND ac.Id IS NULL");
         expect(result.myDraftCount).toBe(1);
     } finally {
         if (previous === undefined) delete process.env.MAIL_DISPATCH_MAILBOX_IDS;
@@ -100,7 +105,7 @@ test.each([SystemRoleName.CLIENT,SystemRoleName.CONTRACT_WORKER,SystemRoleName.E
     expect(boxes).not.toHaveBeenCalled();
     const sql = query.mock.calls[0][0];
     expect(sql).not.toMatch(/MailboxMessages|MailDispatches|IncomingMails/);
-    expect(sql).toContain(external ? 'pc.PersonId=8' : 'WHERE 0');
+    expect(sql).toContain(external ? 'Persons_Contracts.PersonId = 8' : 'WHERE 0');
     expect(result).not.toHaveProperty('myDraftCount');
 });
 
@@ -119,4 +124,43 @@ test('data utworzenia zimą oraz nieudana kopia w filtrze reakcji', () => {
         .toBe('2026-01-01T22:59:59.999Z');
     const d = draft();
     expect(keys([{ ...d, data: { ...d.data, state: 'SENT', copyState: 'FAILED' } }], 'ATTENTION')).toEqual(['dispatch:4']);
+});
+
+test.each(['ALL', 'LETTERS'] as const)('własna sprawa i kontrakt pisma w %s mimo wspólnej koperty', filter => {
+    const second = { ...letter(2), inScope: 0 };
+    expect(keys([letter(), second, mail()], filter)).toEqual(['letter:1']);
+    expect(keys([{ ...letter(), textMatch: 0 }, second, { ...mail(), textMatch: 0 }], filter)).toEqual([]);
+});
+
+test('SENDING nadaje pismu datę przejęcia i stan', () => {
+    const d = draft(1);
+    expect(page([letter(1, null), { ...d, data: { ...d.data, state: 'SENDING' } }], 'LETTERS').rows)
+        .toMatchObject([{ date, delivery: { id: 4, state: 'SENDING' } }]);
+});
+
+test.each([['SENT','PENDING'], ['SENT','FAILED'], ['TO_CLARIFY','OK']] as const)(
+    'kopia po synchronizacji %s/%s zastępuje wysyłkę i zachowuje reakcję', (state, copyState) => {
+        const d = draft();
+        const copy = { ...d, copyId: 7, data: { ...d.data, state, copyState } };
+        const rows = [copy, { ...mail(), attention: 0 }];
+        const delivery = { id: 4, state, copyState };
+        expect(page(rows).rows).toMatchObject([{ key: 'mail:7', delivery }]);
+        const reaction = copyState !== 'PENDING';
+        expect(keys(rows, 'ATTENTION')).toEqual(reaction ? ['mail:7'] : []);
+        expect(keys([...rows, mail(8)], 'ATTENTION')).toEqual(reaction ? ['mail:8','mail:7'] : ['mail:8']);
+        expect(page([...rows, letter()], 'ATTENTION').rows).toMatchObject(reaction
+            ? [{ key: 'letter:1', delivery, envelope: { id: 7 } }] : []);
+    });
+
+test('rejestr i lista wymagają projektu pisma A nawet dla sprawy A (B i NULL odpadają)', async () => {
+    query.mockResolvedValue([]);
+    const userData = actor(SystemRoleName.CLIENT);
+    const scope = { projectOurIds: ['A'] };
+    await new LetterRepository().find({ userData, scope, milestoneParentType: 'CONTRACT', orConditions: [] });
+    await correspondenceFeed(userData, scope, {});
+    expect(query).toHaveBeenCalledTimes(2);
+    for (const [sql] of query.mock.calls) {
+        expect(sql).toContain('LEFT JOIN Projects ON Letters.ProjectId = Projects.Id');
+        expect(sql).toMatch(/Milestones.ContractId IS NOT NULL\s+AND Contracts.ProjectOurId IN \('A'\)\s+AND Projects.OurId IN \('A'\)/);
+    }
 });
