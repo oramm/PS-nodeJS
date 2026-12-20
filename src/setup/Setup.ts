@@ -84,7 +84,6 @@ export default class Setup {
         meetingProtocoTemlateId: '1B5D2ZUkPgNft0-0JZCtkxSk8eAZa91DnwQY8Bbln9Bo',
         offersRootFolderId: '0B2pP2WpBR244WDgzT0RHcmFCMW8',
         ourOfferTemplateGdId: '173TvhbPAgRD_08Ey5cq4PP8RxOmCh4vO-UjjzB5dGro',
-        financialAidProgrammesRootFolderId: '1_RCqZ_uSYM0z-akgJwrQlBeaJW2OKn0T',
     };
 
     static ScrumSheet = {
@@ -420,29 +419,6 @@ export default class Setup {
         EMAIL: 'Email',
         PLATFORM: 'Platforma',
         PAPER: 'Papier',
-    };
-
-    static ClientNeedStatus = {
-        URGENT: 'Pilne',
-        IMPORTANT: 'Ważne',
-        NICE_TO_HAVE: 'Miło by było',
-        FOR_LATER: 'Na później',
-        NOT_ACTUAL: 'Nie aktualne',
-    };
-
-    static ApplicationCallStatus = {
-        UNKOWN: 'Nieznany',
-        SCHEDULED: 'Zaplanowany',
-        OPEN: 'Otwarty',
-        CLOSED: 'Zamknięty',
-    };
-
-    static ElementsNeededForApplication = {
-        EIA_DECISION: 'DUŚ',
-        PFU: 'PFU',
-        BUILDING_PERMIT: 'Pozwolenie na budowę',
-        DECISION: 'Decyzja lokalizacyjna',
-        MPZPT: 'MPZPT',
     };
 
     static LetterEventType = {

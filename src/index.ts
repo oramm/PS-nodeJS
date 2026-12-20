@@ -719,11 +719,6 @@ require('./contracts/milestones/cases/tasks/TasksRouters');
 require('./contracts/milestones/cases/tasks/taskTemplates/TaskTemplatesRouters');
 require('./contracts/securities/SecuritiesRouters');
 
-require('./financialAidProgrammes/FinancialAidProgrammesRouters');
-require('./financialAidProgrammes/FocusAreas/FocusAreasRouters');
-require('./financialAidProgrammes/FocusAreas/ApplicationCalls/ApplicationCallsRouters');
-require('./financialAidProgrammes/Needs/NeedsRouters');
-
 require('./documentTemplates/DocumentTemplatesRouters');
 
 require('./letters/LettersRouters');

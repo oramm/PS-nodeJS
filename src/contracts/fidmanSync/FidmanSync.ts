@@ -751,13 +751,12 @@ export async function enqueueFidmanEntityPush(
     return enqueueRow(buildEntityUpsert(entity), entity.id, conn);
 }
 
-/** Wspólny zakres FIN dla edycji podmiotu i backfillu (wariant B). */
+/** Zakres FIN dla edycji podmiotu i backfillu: zamawiający w umowach. Potrzeby, programy i nabory prowadzi FIN (decyzja 2026-12-20). */
 export async function findFinClientIds(conn: mysql.PoolConnection, entityId?: number): Promise<number[]> {
     const [rows] = await conn.query<mysql.RowDataPacket[]>(
         `SELECT e.Id FROM Entities e
-         WHERE (EXISTS (SELECT 1 FROM Needs n WHERE n.ClientId = e.Id)
-             OR EXISTS (SELECT 1 FROM Contracts_Entities ce
-                        WHERE ce.EntityId = e.Id AND ce.ContractRole = 'EMPLOYER'))
+         WHERE EXISTS (SELECT 1 FROM Contracts_Entities ce
+                       WHERE ce.EntityId = e.Id AND ce.ContractRole = 'EMPLOYER')
          ${entityId === undefined ? '' : 'AND e.Id = ?'}
          ORDER BY e.Id`,
         entityId === undefined ? [] : [entityId]
@@ -765,43 +764,20 @@ export async function findFinClientIds(conn: mysql.PoolConnection, entityId?: nu
     return rows.map((row) => row.Id);
 }
 
-/** Bez bramki zakresu: usunięcie ostatniej potrzeby też musi wyczyścić listę w FIN. */
+/** Bez bramki zakresu: odświeża klienta także po usunięciu jego ostatniej roli zamawiającego. */
 export async function enqueueFinEntityRefresh(conn: mysql.PoolConnection, entityId: number): Promise<number> {
     return enqueueRow({ kind: 'entity.upsert', payload: { _recipient: 'fin', entity: { id: entityId } } }, entityId, conn);
 }
 
+/** Bez pola `needs`: FIN nie dostaje już potrzeb z PS i ich nie zmienia. */
 async function currentFinEntity(entityId: number, conn?: mysql.PoolConnection) {
-    // Jeden odczyt daje pełny, spójny zestaw; złączenie nie może powielać potrzeb w payloadzie.
-    const sql = `SELECT e.Id, e.Name, e.TaxNumber, e.Address,
-                       n.Id AS NeedId, n.Name AS NeedName, n.Description, n.Status,
-                       fa.Name AS FocusAreaName, fa.Alias AS FocusAreaAlias
-                FROM Entities e
-                LEFT JOIN Needs n ON n.ClientId = e.Id
-                LEFT JOIN Needs_FocusAreas nf ON nf.NeedId = n.Id
-                LEFT JOIN FocusAreas fa ON fa.Id = nf.FocusAreaId
-                WHERE e.Id = ? ORDER BY n.Id, fa.Id`;
+    const sql = `SELECT Id, Name, TaxNumber, Address FROM Entities WHERE Id = ?`;
     const rows = (await ToolsDb.getQueryCallbackAsync(sql, conn, [entityId])) as mysql.RowDataPacket[];
     if (!rows.length) return null;
     const entity = rows[0];
-    const needs = new Map<number, { id: number; name: string; description: string | null; status: string | null; focusAreas: string[] }>();
-    for (const row of rows) {
-        if (row.NeedId == null) continue;
-        if (!needs.has(row.NeedId)) needs.set(row.NeedId, {
-            id: row.NeedId, name: row.NeedName, description: row.Description ?? null,
-            status: row.Status ?? null, focusAreas: [],
-        });
-        if (row.FocusAreaName != null) {
-            const name = row.FocusAreaName.trim();
-            const code = row.FocusAreaAlias?.trim();
-            const label = code && !name.toLowerCase().includes(code.toLowerCase()) ? `${code} ${name}` : name;
-            const areas = needs.get(row.NeedId)!.focusAreas;
-            if (!areas.includes(label)) areas.push(label);
-        }
-    }
     return {
         _recipient: 'fin',
         entity: { id: entity.Id, name: entity.Name, taxNumber: entity.TaxNumber ?? null, address: entity.Address ?? null },
-        needs: [...needs.values()],
     };
 }
 

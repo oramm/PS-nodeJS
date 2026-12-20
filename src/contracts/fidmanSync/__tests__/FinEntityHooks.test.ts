@@ -1,7 +1,5 @@
 import ToolsDb from '../../../tools/ToolsDb';
 import * as Sync from '../FidmanSync';
-import NeedsController from '../../../financialAidProgrammes/Needs/NeedsController';
-import NeedsFocusAreasController from '../../../financialAidProgrammes/NeedsFocusAreas/NeedsFocusAreasController';
 import ContractEntityController from '../../ContractEntityController';
 import EntitiesController from '../../../entities/EntitiesController';
 import { main as backfill } from '../../../scripts/finClientBackfill';
@@ -13,8 +11,6 @@ jest.mock('../../../setup/loadEnv', () => ({ loadEnv: jest.fn() }));
 const conn = { query: jest.fn() } as any;
 let inTransaction: boolean;
 let committed: boolean;
-const need = (clientId = 7) => ({ id: 10, clientId, _client: { id: clientId, name: 'Client' }, name: 'Need', description: '', status: 'NEW' });
-const link = () => ({ needId: 10, focusAreaId: 20, _need: need(), _focusArea: { id: 20, name: 'Action', alias: 'A1' }, comment: 'Comment' }) as any;
 const enqueued = () => (Sync.enqueueFinEntityRefresh as jest.Mock).mock.calls.map(([connection, id]) => {
     expect(connection).toBe(conn);
     return id;
@@ -37,60 +33,6 @@ beforeEach(() => {
     });
     (ToolsDb.getQueryCallbackAsync as jest.Mock).mockResolvedValue([]);
     (Sync.findFinClientIds as jest.Mock).mockResolvedValue([7]);
-});
-
-it('need creation queues its client in the write transaction', async () => {
-    await NeedsController.addNewNeed(need());
-    expect(ToolsDb.addInDb).toHaveBeenCalledWith('Needs', expect.objectContaining({ clientId: 7 }), conn, true);
-    expect(enqueued()).toEqual([7]);
-    expect(committed).toBe(true);
-    expect(Sync.tryDeliverAfterCommit).not.toHaveBeenCalled();
-});
-
-it('moving a need queues both persisted old and new clients', async () => {
-    conn.query.mockResolvedValueOnce([[{ ClientId: 7 }]]).mockResolvedValueOnce([[{ ClientId: 8 }]]);
-    await NeedsController.updateNeed(need(8), ['clientId']);
-    expect(enqueued()).toEqual([7, 8]);
-    expect(ToolsDb.editInDb).toHaveBeenCalledWith('Needs', expect.anything(), conn, true, ['clientId']);
-    expect(conn.query).toHaveBeenCalledWith(expect.stringContaining('FOR UPDATE'), [10]);
-});
-
-it('editing other fields queues the persisted client once, even if the DTO names a different client', async () => {
-    await NeedsController.updateNeed(need(8), ['name']);
-    expect(enqueued()).toEqual([7]);
-});
-
-it('deleting the last need reads its client before deletion and queues it without a scope guard', async () => {
-    (ToolsDb.deleteFromDb as jest.Mock).mockImplementation(async () => {
-        expect(conn.query).toHaveBeenCalledWith(expect.stringContaining('ClientId'), [10]);
-        expect(Sync.enqueueFinEntityRefresh).not.toHaveBeenCalled();
-    });
-    await NeedsController.deleteNeed(need(8));
-    expect(enqueued()).toEqual([7]);
-    expect(ToolsDb.deleteFromDb).toHaveBeenCalledWith('Needs', expect.anything(), conn, true);
-    expect(Sync.findFinClientIds).not.toHaveBeenCalled();
-});
-
-it.each(['add', 'edit', 'delete'])('focus area %s queues the client read from the need, using the composite key', async (operation) => {
-    if (operation === 'add') {
-        const saved = await NeedsFocusAreasController.addNewNeedFocusArea(link());
-        expect(ToolsDb.addInDb).toHaveBeenCalledWith('Needs_FocusAreas', expect.anything(), conn, true);
-        expect(saved.id).toBe('1020');
-    } else if (operation === 'edit') {
-        await NeedsFocusAreasController.updateNeedFocusArea(link(), ['comment']);
-        expect(ToolsDb.executePreparedStmt).toHaveBeenCalledWith(
-            'UPDATE Needs_FocusAreas SET Comment = ? WHERE NeedId = ? AND FocusAreaId = ?',
-            ['Comment', 10, 20], expect.anything(), conn, true
-        );
-    } else {
-        await NeedsFocusAreasController.deleteNeedFocusArea(link());
-        expect(ToolsDb.executePreparedStmt).toHaveBeenCalledWith(
-            'DELETE FROM Needs_FocusAreas WHERE NeedId = ? AND FocusAreaId = ?',
-            [10, 20], expect.anything(), conn, true
-        );
-    }
-    expect(enqueued()).toEqual([7]);
-    expect(conn.query).toHaveBeenCalledWith(expect.stringContaining('FOR UPDATE'), [10]);
 });
 
 it.each([false, true])('adding/replacing contract parties (edit=%s) queues employers only', async (edit) => {
@@ -119,16 +61,12 @@ it.each([true, false])('GUS name/address acceptance queues only an in-scope enti
     expect(ToolsDb.executeSQL).toHaveBeenCalledWith(expect.stringContaining('UPDATE Entities SET'), [], conn);
 });
 
-it('a failed need write never enqueues or commits', async () => {
-    (ToolsDb.addInDb as jest.Mock).mockRejectedValue(new Error('write failed'));
-    await expect(NeedsController.addNewNeed(need())).rejects.toThrow('write failed');
-    expect(enqueued()).toEqual([]);
-    expect(committed).toBe(false);
-});
-
 it('an outbox write failure prevents a partial commit', async () => {
     (Sync.enqueueFinEntityRefresh as jest.Mock).mockRejectedValue(new Error('outbox failed'));
-    await expect(NeedsController.addNewNeed(need())).rejects.toThrow('outbox failed');
+    const contract = { id: 30, _employers: [{ id: 7 }], _contractors: [], _engineers: [] } as any;
+    await expect(ToolsDb.transaction(async (connection) => {
+        await ContractEntityController.addAssociations(contract, connection);
+    })).rejects.toThrow('outbox failed');
     expect(committed).toBe(false);
 });
 

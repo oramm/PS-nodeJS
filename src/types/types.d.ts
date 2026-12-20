@@ -969,57 +969,6 @@ export interface OfferEventData extends RepositoryDataItem {
     gdFilesJSON?: string | null;
 }
 
-export interface FinancialAidProgrammeData extends RepositoryDataItem {
-    name: string;
-    alias: string;
-    description: string;
-    url: string;
-    gdFolderId: string;
-    _gdFolderUrl?: string;
-}
-
-export interface FocusAreaData extends RepositoryDataItem {
-    financialAidProgrammeId?: number;
-    _financialAidProgramme: FinancialAidProgrammeData;
-    name: string;
-    alias: string;
-    description: string;
-    gdFolderId: string;
-    _gdFolderUrl?: string;
-}
-
-export interface ApplicationCallData extends RepositoryDataItem {
-    focusAreaId?: number;
-    _focusArea: FocusAreaData;
-    description: string;
-    url: string;
-    startDate: string | null;
-    endDate: string | null;
-    status: string;
-    gdFolderId: string;
-    _gdFolderUrl?: string;
-}
-
-export interface NeedData extends RepositoryDataItem {
-    clientId?: number;
-    _client: EntityData;
-    name: string;
-    description: string;
-    status: string;
-    applicationCallId?: number | null;
-    _applicationCall?: ApplicationCallData | null;
-    _focusAreas?: FocusAreaData[];
-    _focusAreasNames?: string[] | undefined;
-}
-
-export interface NeedsFocusAreasData {
-    needId?: number;
-    focusAreaId?: number;
-    _need: NeedData;
-    _focusArea: FocusAreaData;
-    comment?: string;
-}
-
 export interface ContractRoleData extends RepositoryDataItem {
     id: number;
     personId: number | null;
