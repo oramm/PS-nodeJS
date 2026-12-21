@@ -188,7 +188,11 @@ export default class DeliveryController extends MailDispatchController {
         const fields = evidence(outcome);
         const copy = effects(outcome.result).copy;
         // Zachowaj dowód niezależnie od transakcji pisma. Późny wynik nie zmienia decyzji człowieka.
-        await this.repository.attempt(d, { ...fields, Outcome: outcome.result, FinishedAt: sentAt }).catch(() => report(d, 'HISTORY_ERROR'));
+        const history = { ...fields, Outcome: outcome.result, FinishedAt: sentAt };
+        const saved = await this.repository.attempt(d, history).then(() => true, () => {
+            report(d, 'HISTORY_ERROR');
+            return false;
+        });
         if (signal.aborted) return;
         const proof = { ...fields, CopyState: 'PENDING', LastError: acceptedButUnsaved };
         if (copy) await this.repository.evidence(d, proof).catch(() => report(d, 'EVIDENCE_ERROR'));
@@ -196,7 +200,7 @@ export default class DeliveryController extends MailDispatchController {
             if (delay) await wait(delay);
             if (signal.aborted) return;
             try {
-                await this.finish(d, atClaim, outcome.result, { ...fields, LastError: null }, sentAt);
+                await this.finish(d, atClaim, outcome.result, { ...fields, LastError: null }, sentAt, undefined, false, saved ? undefined : history);
                 break;
             } catch {
                 if (delay === 20000) {
@@ -212,7 +216,7 @@ export default class DeliveryController extends MailDispatchController {
     }
 
     private async finish(d: Dispatch, { box, incoming }: Context, event: Event, fields: object, at = new Date(),
-        manual?: { person: number; note: string | null; confirmed?: boolean }, recovery = false) {
+        manual?: { person: number; note: string | null; confirmed?: boolean }, recovery = false, missingHistory?: object) {
         await ToolsDb.transaction(async c => {
             const letter = d.letterId ? await this.repository.letter(d.letterId, box, null, c) : undefined;
             const current = await this.locked(c, d);
@@ -273,6 +277,7 @@ export default class DeliveryController extends MailDispatchController {
                 ...(manual || stale ? { ResolutionNote: note } : {}),
             };
             if (await this.repository.change(c, current, next, patch) !== 1) throw conflict();
+            if (missingHistory) await this.repository.attempt(d, missingHistory, c);
             if (manual || stale) await this.repository.attempt(d, {
                 ResolutionNote: note,
                 ...(manual ? { ResolvedBy: editor, Resolution: event, ResolvedAt: new Date() } : {}),

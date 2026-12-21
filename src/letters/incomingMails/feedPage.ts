@@ -11,7 +11,7 @@ export type FeedRequest = {
 type Letter = { number: string | null; description: string | null; status: string | null; isOur: number;
     registrationDate: string | null; creationDate: string | null };
 type Mail = { subject: string; from: string; snippet: string; direction: 'IN' | 'OUT'; mailboxId: number };
-type Dispatch = { subject: string; mailboxId: number; state: State; copyState: Snapshot['copyState'];
+type Dispatch = { attempt?: number; subject: string; mailboxId: number; state: State; copyState: Snapshot['copyState'];
     createdBy: number | null; author: string | null; letterId: number | null };
 type Source = { id: number; inScope: number; textMatch: number };
 export type Candidate = Source & (
@@ -22,7 +22,7 @@ export type Candidate = Source & (
 
 type Envelope = Mail & { id: number; date: string };
 type Marker = Dispatch & { id: number; date: string };
-type Delivery = Pick<Marker, 'id' | 'state' | 'copyState'> & { sentAt: string | null };
+type Delivery = Pick<Marker, 'mailboxId' | 'attempt' | 'id' | 'state' | 'copyState'> & { sentAt: string | null };
 const needsAction = (d?: Delivery) => d?.state === 'TO_CLARIFY' || d?.copyState === 'FAILED';
 type Row = Cursor & { key: string; delivery?: Delivery } & (
     | { kind: 'letter'; letter: Letter; envelope?: Envelope; draft?: Marker }
@@ -52,7 +52,7 @@ export function feedPage(input: Candidate[], request: FeedRequest, personId: num
     const drafts = new Map<number, Send>();
     const sending = new Map<number, Send>();
     const copies = new Map<number, Send>();
-    const delivery = (r: Send) => ({ id: r.id, state: r.data.state, copyState: r.data.copyState, sentAt: r.sentAt ?? null });
+    const delivery = (r: Send) => ({ id: r.id, attempt: r.data.attempt, mailboxId: r.data.mailboxId, state: r.data.state, copyState: r.data.copyState, sentAt: r.sentAt ?? null });
     let myDraftCount = 0;
     for (const r of input) if (hasMail && r.kind === 'mail') {
         if (r.hiddenAt) {

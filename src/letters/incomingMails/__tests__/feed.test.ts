@@ -292,3 +292,11 @@ test('poza pilotażem oba odczyty pomijają wysyłki', async () => {
     expect(query).toHaveBeenCalledTimes(1);
     expect(query.mock.calls[0][0]).not.toContain('FROM MailDispatches d JOIN boxes');
 });
+
+test('kopia IN w B zachowuje numer próby i skrzynkę wysyłki A', () => {
+    const d = draft();
+    const send = { ...d, copyId: 7, data: { ...d.data, mailboxId: 6, attempt: 3, state: 'SENT' as const, copyState: 'OK' as const } };
+    expect(page([mail(), send]).rows[0]).toMatchObject({
+        mail: { mailboxId: 5, direction: 'IN' }, delivery: { id: 4, attempt: 3, mailboxId: 6 },
+    });
+});

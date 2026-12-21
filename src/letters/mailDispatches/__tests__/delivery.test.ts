@@ -571,3 +571,24 @@ test('bez letterId pozostaje dokładny zestaw pól podsumowania', async () => {
         copyState: 'NONE', clarifyReason: d.clarifyReason, sourceMailId: d.sourceMailId,
     }]);
 });
+
+test('po awarii historii PARTIAL zapisuje ten sam wynik w transakcji kończącej', async () => {
+    smtp.mockResolvedValue({ ...accepted, result: 'PARTIAL', rejected: ['b@test.pl'] });
+    repo.attempt.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('DB'));
+    await service.deliver({ ...d }, actor, ctx);
+    expect(d.clarifyReason).toBe('PARTIAL');
+    const [, history] = repo.attempt.mock.calls[1];
+    expect(history).toMatchObject({ Outcome: 'PARTIAL', FinishedAt: expect.any(Date),
+        AcceptedRecipients: '["a@test.pl"]', RejectedRecipients: '["b@test.pl"]' });
+    expect(repo.attempt.mock.calls[2]).toEqual([expect.objectContaining({ id: 9, attempt: 1 }), history, repo.change.mock.calls[0][0]]);
+});
+
+test('samo DW nie wystarcza do wysłania szkicu odpowiedzi', async () => {
+    d.state = 'DRAFT';
+    d.cc = d.to;
+    d.to = [];
+    jest.spyOn(service as any, 'load').mockResolvedValue({ d, ctx });
+    await expect(service.send(actor, 9, { version: 1 })).rejects.toMatchObject({ status: 400 });
+    expect(repo.beginAttempt).not.toHaveBeenCalled();
+    expect(smtp).not.toHaveBeenCalled();
+});

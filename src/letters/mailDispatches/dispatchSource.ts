@@ -53,9 +53,12 @@ export async function fromSource(box: Box, loc: Location, kind: Draft['kind'], w
     const to = forward ? [] : addresses((targets ?? [])
         .filter(a => !outgoing || !own.has(a.address?.trim().toLowerCase() ?? ''))
         .map(a => ({ name: a.name ?? '', address: a.address ?? '' })));
-    if (!forward && !to.length) throw sourceError(box, loc, false);
     const copied = envelopeAddresses(outgoing ? [] : env.to, env.cc).filter(a => !own.has(a.toLowerCase()));
     const cc = kind === 'REPLY_ALL' ? suggestCc(copied.map(address => ({ name: '', address })), to, warnings) : [];
+    if (!forward && !to.length) {
+        if (!outgoing) throw sourceError(box, loc, false);
+        warnings.push('W polu Do nie było obcych adresów. Uzupełnij je przed wysyłką.');
+    }
     const subject = ((forward ? 'Fwd: ' : 'Re: ') + (env.subject ?? '')).replace(/[\r\n]/g, ' ').slice(0, 500);
     const block = ['----- Przekazana wiadomość -----', 'Od: ' + formatAddresses(env.from), 'Data: ' + (env.date?.toISOString() ?? ''),
         'Temat: ' + (env.subject ?? ''), 'Do: ' + formatAddresses(env.to), 'DW: ' + formatAddresses(env.cc)].join('\n');

@@ -11,7 +11,7 @@ import projectScopedPolicy from '../../../setup/Sessions/projectScopedPolicy';
 import ToolsDb from '../../../tools/ToolsDb';
 import { SystemRoleName, UserData } from '../../../types/sessionTypes';
 import DeliveryController from '../../mailDispatches/DeliveryController';
-import { feedLetter } from '../FeedController';
+import { correspondenceFeed, feedLetter } from '../FeedController';
 
 async function throughPolicy(systemRoleName: SystemRoleName, method: string, path: string, projects = ['A']) {
     const user = { enviId: 8, systemRoleName } as UserData;
@@ -86,6 +86,24 @@ describe('widoczność zlecenia po kontroli roli', () => {
     afterEach(() => {
         if (previous === undefined) delete process.env.MAIL_DISPATCH_MAILBOX_IDS;
         else process.env.MAIL_DISPATCH_MAILBOX_IDS = previous;
+    });
+
+    test('lista po kontroli roli odróżnia kopię IN od skrzynki wysyłki i zachowuje próbę', async () => {
+        const { user, scope } = await actor('POST', '/correspondenceFeed');
+        (MailboxController.readableMailboxIds as jest.Mock).mockResolvedValue([5, 6]);
+        const common = { date: new Date(), inScope: 1, textMatch: 1 };
+        read.mockImplementationOnce(async (sql: string) => {
+            expect(sql).toContain("'attempt',d.Attempt");
+            expect(sql).toContain("'mailboxId',d.MailboxId");
+            return [
+                { ...common, kind: 'mail', id: 7, active: 1, thread: 't', data: { mailboxId: 6, direction: 'IN' } },
+                { ...common, kind: 'dispatch', id: 2, copyId: 7,
+                    data: JSON.stringify({ state: 'SENT', copyState: 'OK', mailboxId: 5, attempt: 3 }) },
+            ];
+        });
+        expect((await correspondenceFeed(user, scope, {})).rows).toMatchObject([
+            { id: 7, mail: { mailboxId: 6 }, delivery: { id: 2, mailboxId: 5, attempt: 3 } },
+        ]);
     });
 
     test.each(['projekt B', 'brak podmiotu L'])('%s blokuje treść, historię i zapis', async reason => {

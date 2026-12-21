@@ -93,7 +93,7 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
                     WHERE ${activeLocationSql('sent.Id', 'd.MailboxId')} AND Direction='OUT')
                 HAVING COUNT(*)=1
             )),
-            JSON_OBJECT('subject',d.Subject,'mailboxId',d.MailboxId,'state',d.State,'copyState',d.CopyState,
+            JSON_OBJECT('attempt',d.Attempt,'subject',d.Subject,'mailboxId',d.MailboxId,'state',d.State,'copyState',d.CopyState,
                 'createdBy',d.CreatedBy,'author',CONCAT_WS(' ',u.Name,u.Surname),'letterId',d.LetterId)
             FROM MailDispatches d JOIN boxes b ON b.id=d.MailboxId AND BINARY b.address=BINARY d.FromAddress
             JOIN Mailboxes mb ON mb.Id=b.id LEFT JOIN Projects p ON p.Id=mb.ProjectId LEFT JOIN Contracts k ON k.Id=mb.ContractId

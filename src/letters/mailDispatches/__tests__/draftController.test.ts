@@ -57,9 +57,11 @@ test.each([
     ['OUT', 'REPLY', ['anna@test.pl'], []],
     ['OUT', 'REPLY_ALL', ['anna@test.pl'], ['dw@test.pl']],
     ['OUT', 'FORWARD', [], []],
+    ['OUT', 'REPLY_ALL', [], ['dw@test.pl'], true],
+    ['OUT', 'REPLY', [], [], true],
     ['IN', 'REPLY', ['kontakt@test.pl'], []],
     ['IN', 'REPLY_ALL', ['kontakt@test.pl'], ['anna@test.pl', 'dw@test.pl']],
-] as const)('szkic %s %s zachowuje właściwych adresatów', async (direction, kind, to, cc) => {
+] as const)('szkic %s %s zachowuje właściwych adresatów', async (direction, kind, to, cc, ownOnly = false) => {
     const other = { ...box, id: 6, address: 'inne@test.pl' };
     (MailboxController.readableMailboxIds as jest.Mock).mockResolvedValue([5, 6]);
     (connectMailbox as jest.Mock).mockResolvedValue({
@@ -67,7 +69,7 @@ test.each([
         fetchMeta: async () => [{ uid: 1, bodyStructure: { type: 'text/plain', size: 3 }, envelope: {
             messageId: '<m@test.pl>', from: [{ address: direction === 'OUT' ? box.address : 'a@test.pl' }],
             replyTo: [{ address: direction === 'OUT' ? box.address : 'kontakt@test.pl' }],
-            to: [{ address: box.address }, { address: 'anna@test.pl' }],
+            to: ownOnly ? [{ address: box.address }] : [{ address: box.address }, { address: 'anna@test.pl' }],
             cc: [...(direction === 'OUT' ? [{ address: other.address.toUpperCase() }] : []), { address: 'dw@test.pl' }]
         } }]
     });
@@ -84,6 +86,7 @@ test.each([
         }, find: async () => [saved],
     } as any);
     const draft = await controller.createDraft(actor, { kind, sourceMailId: 7, mailboxId: 5 });
+    if (ownOnly) expect(draft.warnings.join(" ")).toContain("Uzupełnij");
     expect(draft.to.map(a => a.address)).toEqual(to);
     expect(draft.cc.map(a => a.address)).toEqual(cc);
 });
