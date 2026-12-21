@@ -1,3 +1,4 @@
+import Lifecycle from '../contracts/milestones/sharing/MilestoneLifecycleController';
 import ToolsDb from '../tools/ToolsDb';
 import EnviErrors from '../tools/Errors';
 import ConsolidationGuard from '../contracts/milestones/consolidation/ConsolidationWriteGuardController';
@@ -1029,7 +1030,7 @@ export default class LettersController extends BaseController<
         fieldsToUpdate?: string[],
         auth?: OAuth2Client
     ): Promise<void> {
-        return withMutableLetter(letter.id, async (_conn, state) => {
+        return Lifecycle.queued(() => withMutableLetter(letter.id, async (_conn, state) => {
             if (state === 'SENT' || state === 'ATTEMPTED') {
                 // Kopia może zostać potwierdzona w trakcie edycji. Nie zapisuj starej koperty z DTO.
                 delete letter.incomingMailId;
@@ -1051,7 +1052,7 @@ export default class LettersController extends BaseController<
                 },
                 auth
             );
-        });
+        }));
     }
 
     /**
@@ -1321,11 +1322,11 @@ export default class LettersController extends BaseController<
      */
     static async delete(letter: Letter): Promise<void> {
         const instance = this.getInstance();
-        return withMutableLetter(letter.id, async () => {
+        return Lifecycle.queued(() => withMutableLetter(letter.id, async () => {
             await ConsolidationGuard.letterDestruction(letter.id, async stored => {
                 await instance.repository.deleteFromDb({ id: stored.Id } as Letter);
             });
-        }, true);
+        }, true));
     }
 
     /**
@@ -1393,7 +1394,7 @@ export default class LettersController extends BaseController<
         letter: OurLetter | IncomingLetter,
         auth?: OAuth2Client
     ): Promise<void> {
-        return withMutableLetter(letter.id, async () => {
+        return Lifecycle.queued(() => withMutableLetter(letter.id, async () => {
             return ConsolidationGuard.letterDestruction(letter.id, stored =>
                 this.withAuth<void>(async (instance, authClient) => {
                     await instance.deleteFromGdPrivate(authClient, {
@@ -1401,13 +1402,13 @@ export default class LettersController extends BaseController<
                         gdFolderId: stored.GdFolderId,
                     });
                 }, auth));
-        }, true);
+        }, true));
     }
 
     /** Delete the document and DB row under one guard; recovery of partial effects is separate. */
     static async deleteFromDto(dto: any, auth?: OAuth2Client): Promise<Letter> {
         const letter = this.createProperLetter(dto);
-        return withMutableLetter(letter.id, async () => {
+        return Lifecycle.queued(() => withMutableLetter(letter.id, async () => {
             return ConsolidationGuard.letterDestruction(letter.id, async stored => {
                 letter.gdDocumentId = stored.GdDocumentId;
                 letter.gdFolderId = stored.GdFolderId;
@@ -1417,7 +1418,7 @@ export default class LettersController extends BaseController<
                 await this.getInstance().repository.deleteFromDb(letter);
                 return letter;
             });
-        }, true);
+        }, true));
     }
 
     /**

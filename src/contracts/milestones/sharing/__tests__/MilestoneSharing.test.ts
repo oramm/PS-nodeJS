@@ -87,7 +87,7 @@ describe('attach to an occupied destination', () => {
     const body = { requestId: 'd6b25916-7420-4a46-b193-3dc1c2aab723', expectedRevision: Controller.revision(initial) };
     beforeEach(() => {
         jest.spyOn(Controller, 'runExclusive').mockImplementation(async action => action());
-        jest.spyOn(Lifecycle, 'run').mockImplementation(async action => action());
+        jest.spyOn(Lifecycle, 'run').mockImplementation(async action => action(await ToolsDb.pool.getConnection()));
         (ToolsDb.pool.getConnection as jest.Mock).mockResolvedValue({query: jest.fn(async () => [[]]),release: jest.fn()});
         (ToolsDb.transaction as jest.Mock).mockImplementation(async action => action({}));
         jest.spyOn(Repository.prototype, 'snapshot').mockResolvedValue(initial as any);

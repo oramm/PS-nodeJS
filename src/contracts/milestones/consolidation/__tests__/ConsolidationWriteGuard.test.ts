@@ -10,13 +10,14 @@ let events: string[], parents: any[], operations: any[];
 beforeEach(() => {
     jest.restoreAllMocks(); jest.clearAllMocks(); events=[]; parents=[{ Id:100, MilestoneId:1 }]; operations=[];
     (ToolsDb.pool.getConnection as jest.Mock).mockResolvedValue(conn);
-    (Sharing.run as jest.Mock).mockImplementation(async action => { events.push('lock'); try {return await action()} finally {events.push('unlock')} });
+    (Sharing.run as jest.Mock).mockImplementation(async action => { events.push('lock'); try {return await action(conn)} finally {events.push('unlock'); conn.release();} });
     conn.query.mockImplementation(async (sql: string) => { if (sql.includes('o.DestinationMilestoneId')) return [[]]; events.push(sql.includes('FROM Cases') ? 'parents' : 'operations'); return [sql.includes('FROM Cases') ? parents : operations]; });
-    conn.release.mockImplementation(() => events.push('release-read-connection'));
+    conn.release.mockImplementation(() => events.push('release'));
 });
 it('uses real repository reads and holds lifecycle serialization through the awaited write action', async () => {
     const result = await Guard.cases([2], [100], async () => { events.push('write'); await Promise.resolve(); events.push('commit-and-IO'); return 'ok'; });
-    expect(result).toBe('ok'); expect(events).toEqual(['lock','parents','operations','release-read-connection','write','commit-and-IO','unlock']);
+    expect(result).toBe('ok'); expect(events).toEqual(['lock','parents','operations','write','commit-and-IO','unlock','release']);
+    expect(ToolsDb.pool.getConnection).not.toHaveBeenCalled();
     expect(conn.query.mock.calls[1][1]).toEqual([[1,2]]);
 });
 it('denies a persisted source despite a forged destination in the payload, before action', async () => {
