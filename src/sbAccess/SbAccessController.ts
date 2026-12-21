@@ -681,7 +681,8 @@ export default class SbAccessController {
             : await this.repository.getPersonAccount(userData.enviId);
         if (!account?.isActive) return false;
         if (!SB_MANAGER_ROLES.includes(account.systemRoleName as any)) return false;
-        return StaffMemberRepository.hasSbAccessManagement(userData.enviId, conn);
+        return conn ? StaffMemberRepository.hasSbAccessManagement(userData.enviId, conn)
+            : StaffMemberRepository.hasSbAccessManagement(userData.enviId);
     }
 
     /** Dostęp do SB wynika z aktywnego konta i bieżącego wpisu w bazie, niezależnie od roli. */
