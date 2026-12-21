@@ -11,7 +11,7 @@ import projectScopedPolicy from '../../../setup/Sessions/projectScopedPolicy';
 import ToolsDb from '../../../tools/ToolsDb';
 import { SystemRoleName, UserData } from '../../../types/sessionTypes';
 import DeliveryController from '../../mailDispatches/DeliveryController';
-import { correspondenceFeed, feedLetter } from '../FeedController';
+import { correspondenceFeed, feedLetter, withDraftCounts } from '../FeedController';
 
 async function throughPolicy(systemRoleName: SystemRoleName, method: string, path: string, projects = ['A']) {
     const user = { enviId: 8, systemRoleName } as UserData;
@@ -45,6 +45,29 @@ describe('widoczność zlecenia po kontroli roli', () => {
         Attachments: '[]', ToAddresses: '[{"address":"a@example.org"}]', CcAddresses: '[]',
         Warnings: '[]', RejectedRecipients: '[]', BodyText: 'treść', Subject: 'temat', Version: 1,
         SentAt: new Date(5000), DeliveryTime: new Date(1000) };
+    test('P2.4 jeden odczyt dla rejestru wyłącznie w pilotażu i zakresie projektu', async () => {
+        const { user, scope } = await actor('POST', '/contractsLetters');
+        read.mockReset().mockResolvedValue([{ letterId: 7, total: 2 }]);
+        expect(await withDraftCounts([{ id: 7 }, { id: 8 }], user, scope))
+            .toEqual([{ id: 7, draftCount: 2 }, { id: 8, draftCount: 0 }]);
+        expect(read).toHaveBeenCalledTimes(1);
+        expect(read.mock.calls[0][0]).toContain("d.MailboxId IN (5)");
+        expect(read.mock.calls[0][0]).toContain("dk.ProjectOurId IN ('A'");
+        (MailboxController.readableMailboxIds as jest.Mock).mockResolvedValue([6]);
+        expect(await withDraftCounts([{ id: 7 }], user, scope)).toEqual([{ id: 7 }]);
+        expect(read).toHaveBeenCalledTimes(1);
+    });
+    test('P2.5 dane opisowe tylko z dostępnego kontekstu', async () => {
+        const { user, scope } = await actor('POST', '/correspondenceFeed');
+        read.mockReset().mockResolvedValue([]);
+        await correspondenceFeed(user, scope, { filter: 'TRASH' });
+        const sql = read.mock.calls[0][0];
+        for (const fragment of ["'fromAddress',b.address", "'caseName',assigned.caseName", "'contractName',ctx.Name",
+            "ctx.ProjectOurId IN ('A'", "'regardingLetterDescription',work.Description"]) expect(sql).toContain(fragment);
+        (MailboxController.readableMailboxIds as jest.Mock).mockResolvedValue([]);
+        await correspondenceFeed(user, scope, { filter: 'DRAFTS' });
+        expect(read.mock.calls[1][0]).not.toContain('MailDispatches');
+    });
     let project: string;
     let sourceProject: string;
     let missingEntity: number | undefined;

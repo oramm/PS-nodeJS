@@ -1,3 +1,4 @@
+import { withDraftCounts } from './incomingMails/FeedController';
 import express, { Request, Response } from 'express';
 import LettersController from './LettersController';
 import { app } from '../index';
@@ -32,7 +33,7 @@ app.post('/contractsLetters', async (req: Request, res: Response, next) => {
             req.session.userData,
             req.projectScope
         );
-        res.send(result);
+        res.send(await withDraftCounts(result, req.session.userData, req.projectScope));
     } catch (error) {
         next(error);
     }

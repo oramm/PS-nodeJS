@@ -214,3 +214,23 @@ test('P1.3 usunięty kontrakt nie blokuje przywrócenia oraz odpięcia', async (
     expect(await service.restore(actor, 1, 1)).toMatchObject({ contractId: null, warnings: [expect.stringContaining('kontrakt')] });
     expect(await service.save(actor, 1, { version: 2, selection: [] })).toMatchObject({ attachments: [], warnings: [] });
 });
+
+test.each(['CONTRACT', 'OTHER'])('P2.8 zmiana sprawy, folder %s', async folder => {
+    await service.createDraft(actor, { ...input, contractId: 13 });
+    saved.attachments = [{ ...file, kind: 'DRIVE', source: 'CONTRACT', gdFileId: 'pdf', size: 20 }];
+    repo.folders.mockResolvedValueOnce({ contractFolder: 'CONTRACT' })
+        .mockResolvedValue({ contractFolder: folder, contractId: 13, caseFolder: 'CASE' });
+    meta.mockResolvedValue({ ...file, parents: ['CONTRACT'] });
+    const result = await service.save(actor, 1, { version: 1, caseId: 4 });
+    expect(result.attachments).toHaveLength(folder === 'CONTRACT' ? 1 : 0);
+    expect(result.effectiveContractId).toBe(13);
+});
+
+test('P2.5 opisy dziedziczone ze sprawy znikają przy utracie dostępu', async () => {
+    const labels = { contractNumber: 'U-1', contractName: 'Budowa', caseName: 'Odbiór', caseNumber: 8 };
+    repo.folders.mockResolvedValue({ ...labels, contractId: 13, caseFolder: 'CASE', contractFolder: 'CONTRACT' });
+    expect(await service.createDraft(actor, { ...input, caseId: 4 })).toMatchObject({ ...labels, effectiveContractId: 13 });
+    expect(await service.list(actor, {})).toMatchObject([{ ...labels, fromAddress: box.address }]);
+    (MailboxController.readableMailboxIds as jest.Mock).mockResolvedValue([]);
+    expect(await service.list(actor, {})).toEqual([]);
+});

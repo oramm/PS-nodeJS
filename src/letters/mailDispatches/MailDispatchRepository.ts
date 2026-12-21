@@ -111,15 +111,18 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
     }
     async folders(box: Box, actor: Actor, caseId?: number | null, contractId?: number | null, conn?: Conn) {
         const [row] = await ToolsDb.getQueryCallbackAsync(
-            `SELECT k.Id contractId,k.GdFolderId contractFolder,c.GdFolderId caseFolder
+            `SELECT k.Id contractId,k.GdFolderId contractFolder,c.GdFolderId caseFolder,
+                COALESCE(oc.OurId,k.Number,k.Alias) contractNumber,k.Name contractName,c.Name caseName,c.Number caseNumber
              FROM Contracts k JOIN Projects p ON p.OurId=k.ProjectOurId
+             LEFT JOIN OurContractsData oc ON oc.Id=k.Id
              LEFT JOIN Milestones m ON m.ContractId=k.Id AND ? IS NOT NULL
              LEFT JOIN Cases c ON c.MilestoneId=m.Id AND c.Id=?
              WHERE p.Id=? AND (? IS NULL OR k.Id=?) AND (? IS NULL OR k.Id=?) AND (? IS NULL OR c.Id IS NOT NULL)
              AND ${makeProjectScopeCondition('k.ProjectOurId', actor.scope)} LIMIT 1 ${conn ? 'FOR UPDATE' : ''}`,
             conn, [caseId ?? null, caseId ?? null, box.projectId, box.contractId, box.contractId,
                 contractId ?? null, contractId ?? null, caseId ?? null]) as {
-                    contractId: number; contractFolder: string | null; caseFolder: string | null
+                    contractId: number; contractFolder: string | null; caseFolder: string | null;
+                    contractNumber: string | null; contractName: string | null; caseNumber: string | number | null; caseName: string | null
                 }[];
         return row;
     }

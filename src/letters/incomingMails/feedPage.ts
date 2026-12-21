@@ -11,7 +11,9 @@ export type FeedRequest = {
 type Letter = { number: string | null; description: string | null; status: string | null; isOur: number;
     registrationDate: string | null; creationDate: string | null };
 type Mail = { regardingLetterId?: number | null; regardingLetterNumber?: string | null; subject: string; from: string; snippet: string; direction: 'IN' | 'OUT'; mailboxId: number };
-type Dispatch = { kind?: string; to?: Address[]; cc?: Address[]; createdAt?: string; updatedAt?: string;
+type Dispatch = { fromAddress?: string; caseName?: string | null; caseNumber?: number | string | null;
+    contractNumber?: string | null; contractName?: string | null; letterDescription?: string | null; regardingLetterDescription?: string | null;
+    kind?: string; to?: Address[]; cc?: Address[]; createdAt?: string; updatedAt?: string;
     regardingLetterId?: number | null; regardingLetterNumber?: string | null; letterNumber?: string | null;
     caseId?: number | null; contractId?: number | null; version?: number; isByAgent?: number; updatedBy?: number;
     editor?: string; deletedBy?: number; deletedByName?: string; deletedAt?: string | null; attempt?: number; subject: string; mailboxId: number; state: State; copyState: Snapshot['copyState'];

@@ -15,7 +15,9 @@ import MailDispatchRepository, { Conn } from './MailDispatchRepository';
 import Validator from './MailDispatchValidator';
 
 export type Actor = { user: UserData; scope?: ProjectScope };
-export type Context = { detached?: string[]; box: Box; letter?: Letter; regarding?: Letter; caseFolder?: string | null; contractFolder?: string | null; incoming?: Letter; locations: Location[] };
+type LinkLabels = Pick<NonNullable<Awaited<ReturnType<MailDispatchRepository['folders']>>>,
+    'contractNumber' | 'contractName' | 'caseName' | 'caseNumber'>;
+export type Context = { labels?: LinkLabels; effectiveContractId?: number; detached?: string[]; box: Box; letter?: Letter; regarding?: Letter; caseFolder?: string | null; contractFolder?: string | null; incoming?: Letter; locations: Location[] };
 const folderOf = (ctx: Context, pin: DrivePin) => pin.source === 'CASE' ? ctx.caseFolder :
     pin.source === 'CONTRACT' ? ctx.contractFolder : (ctx.letter ?? ctx.regarding)?.folder;
 const letterSummary = (letter?: Letter) => letter ? { number: letter.number, description: letter.description } : null;
@@ -92,6 +94,11 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
                 if (d.caseId || d.contractId || box.contractId) folders = await read();
             }
             if (!folders && (d.caseId || d.contractId)) throw unavailable();
+            if (folders) {
+                const { contractNumber, contractName, caseNumber, caseName } = folders;
+                ctx.labels = { contractNumber, contractName, caseNumber, caseName };
+            }
+            ctx.effectiveContractId = folders?.contractId;
             ctx.caseFolder = folders?.caseFolder;
             ctx.contractFolder = folders?.contractFolder;
         }
@@ -140,6 +147,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         const { d, ctx } = await this.load(actor, id);
         return {
             ...view({ ...d, warnings: [...d.warnings, ...(ctx.detached ?? [])] }, d.state === 'DRAFT' ? await this.warning(d, ctx) : null),
+            ...ctx.labels, effectiveContractId: ctx.effectiveContractId,
             repliesToLetterId: ctx.incoming ? d.repliesToLetterId : null,
             regardingLetter: letterSummary(ctx.regarding), letter: letterSummary(ctx.letter), repliesToLetter: letterSummary(ctx.incoming),
         };
@@ -150,11 +158,13 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         const letterId = b?.letterId == null ? undefined : Validator.id(b.letterId);
         const result = [];
         for (const d of await this.repository.find({ ids: boxes.map(box => box.id), letterId, summaryFor: actor })) {
-            try { await this.access(actor, d, boxes, false); }
+            let ctx: Context;
+            try { ctx = await this.access(actor, d, boxes, false); }
             catch (e) { if (e instanceof DispatchError && e.status === 404) continue; throw e; }
             const { id, kind, mailboxId, letterId: linked, subject, state, version, copyState, clarifyReason, sourceMailId } = d;
             result.push({ id, kind, mailboxId, letterId: linked, subject, state, version, copyState, clarifyReason, sourceMailId,
-                ...(state === 'DRAFT' && { caseId: d.caseId, regardingLetterId: d.regardingLetterId,
+                ...(state === 'DRAFT' && { ...ctx.labels, fromAddress: ctx.box.address,
+                    letter: letterSummary(ctx.letter), regardingLetter: letterSummary(ctx.regarding), caseId: d.caseId, regardingLetterId: d.regardingLetterId,
                     createdBy: d.createdBy, updatedBy: d.updatedBy, isByAgent: d.isByAgent }),
                 ...(letterId && { sentAt: d.sentAt, to: d.to, cc: d.cc }) });
         }
@@ -284,14 +294,14 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
     async save(actor: Actor, id: unknown, b: any) {
         const { d, ctx: before } = await this.load(actor, id, 'edit');
         const next = { ...d, ...Validator.edit(d, b) };
+        const ctx = await this.access(actor, next, undefined, false, undefined, false);
         next.attachments = d.attachments.filter(p => {
             if (p.kind === 'MAIL') return true;
             if (p.source === 'CASE') return !!d.caseId && d.caseId === next.caseId;
-            if (p.source === 'CONTRACT') return !!before.contractFolder && d.contractId === next.contractId && d.caseId === next.caseId;
+            if (p.source === 'CONTRACT') return !!before.contractFolder && before.contractFolder === ctx.contractFolder;
             return d.letterId === next.letterId && (d.regardingLetterId ?? null) === next.regardingLetterId;
         });
         if (b.repliesToLetterId !== undefined) next.warnings = next.warnings.filter(w => w !== CHOOSE_REPLY);
-        const ctx = await this.access(actor, next, undefined, false, undefined, false);
         next.attachments = await this.selected(next, ctx, actor, b.selection);
         const warning = await this.warning(next, ctx);
         if (b.pdfOlderAck && b.pdfOlderAck !== warning) throw conflict();

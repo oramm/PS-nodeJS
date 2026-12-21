@@ -26,19 +26,31 @@ function contextAccess(scope?: ProjectScope) {
 // Oba liczniki mają ten sam zakres, niezależnie od strony i filtrów.
 export async function countDrafts(user: UserData, scope: ProjectScope | undefined, pilot: number[]) {
     if (!pilot.length) return { myDraftCount: 0, draftCount: 0 };
+    const sql = `SELECT COUNT(*) draftCount, COUNT(IF(d.CreatedBy=${mysql.escape(user.enviId)},1,NULL)) myDraftCount
+        ${draftsFrom(user, scope, pilot)}`;
+    const rows = await ToolsDb.getQueryCallbackAsync(sql) as mysql.RowDataPacket[];
+    return { myDraftCount: Number(rows[0].myDraftCount), draftCount: Number(rows[0].draftCount) };
+}
+
+function draftsFrom(user: UserData, scope: ProjectScope | undefined, pilot: number[]) {
     const access = letterListAccess(user, scope, 'CONTRACT');
     const linked = (field: string, own?: number) => `(d.${field} IS NULL OR EXISTS (
         SELECT 1 ${access.from}
         WHERE Letters.Id=d.${field} AND Letters.ProjectId=b.projectId ${own == null ? '' : 'AND Letters.IsOur=' + own}
         AND ${access.where} AND (b.contractId IS NULL OR Contracts.Id=b.contractId)))`;
-    const sql = `SELECT COUNT(*) draftCount, COUNT(IF(d.CreatedBy=${mysql.escape(user.enviId)},1,NULL)) myDraftCount
-        FROM MailDispatches d WHERE d.DeletedAt IS NULL AND d.State='DRAFT' AND d.IncomingMailId IS NULL
+    return `FROM MailDispatches d WHERE d.DeletedAt IS NULL AND d.State='DRAFT' AND d.IncomingMailId IS NULL
         AND ${mysql.format('d.MailboxId IN (?)', [pilot])} AND ${sourceAccess}
         AND EXISTS (SELECT 1 FROM (${mysql.format(dispatchBoxesSql, [pilot])}) b
             WHERE b.id=d.MailboxId AND BINARY b.address=BINARY d.FromAddress
             AND ${contextAccess(scope)} AND ${linked('RegardingLetterId')} AND ${linked('LetterId', 1)} AND ${linked('RepliesToLetterId', 0)})`;
+}
+
+export async function letterDraftCounts(user: UserData, scope: ProjectScope | undefined, pilot: number[], ids: number[]) {
+    const linked = 'COALESCE(d.LetterId,d.RegardingLetterId)';
+    const sql = `SELECT ${linked} letterId, COUNT(*) total ${draftsFrom(user, scope, pilot)}
+        AND ${mysql.format(linked + ' IN (?)', [ids])} GROUP BY ${linked}`;
     const rows = await ToolsDb.getQueryCallbackAsync(sql) as mysql.RowDataPacket[];
-    return { myDraftCount: Number(rows[0].myDraftCount), draftCount: Number(rows[0].draftCount) };
+    return new Map(rows.map(row => [Number(row.letterId), Number(row.total)]));
 }
 
 // Jeden odczyt: potwierdzenie kopii nie może wypaść między odczytem wysyłek i maili.
@@ -54,7 +66,7 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
         ? fields.map(f => f + ' LIKE ' + mysql.escape('%' + escapeLike(q.searchText!) + '%')).join(' OR ') : '1';
     const boxMatch = q.caseId ? '0' : mailboxFilters(q).join(' AND ') || '1';
     const ctes = [`accessibleCases AS (
-        SELECT Cases.Id, Contracts.Id contractId, (${cases(false)}) hit
+        SELECT Cases.Id, Cases.Name caseName, Cases.Number caseNumber, Contracts.Id contractId, (${cases(false)}) hit
         FROM Cases JOIN Milestones ON Milestones.Id=Cases.MilestoneId JOIN Contracts ON Contracts.Id=Milestones.ContractId
         WHERE ${makeProjectScopeCondition('Contracts.ProjectOurId', scope)}
     )`, `letterHits AS (
@@ -109,6 +121,9 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
                 HAVING COUNT(*)=1
             )),
             JSON_OBJECT('attempt',d.Attempt,'subject',d.Subject,'mailboxId',d.MailboxId,'state',d.State,'copyState',d.CopyState,
+                'fromAddress',b.address,'caseName',assigned.caseName,'caseNumber',assigned.caseNumber,
+                'contractNumber',COALESCE(ownData.OurId,ctx.Number,ctx.Alias),'contractName',ctx.Name,
+                'letterDescription',l.Description,'regardingLetterDescription',work.Description,
                 'createdBy',d.CreatedBy,'author',CONCAT_WS(' ',u.Name,u.Surname),'letterId',l.Id,'letterNumber',l.Number,
                 'regardingLetterId',work.Id,'regardingLetterNumber',work.Number,'caseId',${caseRef},'contractId',${contractRef},
                 'kind',d.Kind,'to',JSON_EXTRACT(IF(d.State='DRAFT',d.ToAddresses,'[]'),'$'),
@@ -122,6 +137,10 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
             JOIN Mailboxes mb ON mb.Id=b.id LEFT JOIN Projects p ON p.Id=mb.ProjectId LEFT JOIN Contracts k ON k.Id=mb.ContractId
             LEFT JOIN Persons u ON u.Id=d.CreatedBy LEFT JOIN Persons ed ON ed.Id=d.UpdatedBy
             LEFT JOIN Persons del ON del.Id=d.DeletedBy LEFT JOIN accessibleCases assigned ON assigned.Id=d.CaseId
+            LEFT JOIN Contracts ctx ON ctx.Id=COALESCE(${contractRef},assigned.contractId,b.contractId)
+                AND ${makeProjectScopeCondition('ctx.ProjectOurId', scope)}
+                AND EXISTS (SELECT 1 FROM Projects pr WHERE pr.Id=b.projectId AND pr.OurId=ctx.ProjectOurId)
+            LEFT JOIN OurContractsData ownData ON ownData.Id=ctx.Id
             ${linked('work','RegardingLetterId')}
             ${linked('l','LetterId',1)} ${linked('reply','RepliesToLetterId',0)}
             LEFT JOIN IncomingMails im ON im.Id=d.SourceMailId LEFT JOIN accessibleCases src ON src.Id=im.CaseId

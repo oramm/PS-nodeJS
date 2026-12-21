@@ -4,7 +4,7 @@ import { NO_PROJECT_MAIL_ROLES } from '../../mailboxes/mailboxAccessPolicy';
 import { ProjectScope, SystemRoleName, UserData } from '../../types/sessionTypes';
 import { dispatchMailboxIds } from '../mailDispatches/dispatchRules';
 import CorrespondenceValidator from './CorrespondenceValidator';
-import { countDrafts, feedCandidates } from './FeedRepository';
+import { countDrafts, feedCandidates, letterDraftCounts } from './FeedRepository';
 import { feedPage, FeedRequest } from './feedPage';
 
 export function feedRequest(body: unknown): FeedRequest {
@@ -57,4 +57,14 @@ async function readFeed(user: UserData, scope: ProjectScope | undefined, q: Feed
     const { ids, pilot } = await permissions(user, scope);
     const rows = await feedCandidates(user, scope, ids, pilot, q);
     return feedPage(rows, q, user.enviId, ids.length > 0);
+}
+
+export async function withDraftCounts<T extends { id?: number }>(rows: T[], user: UserData, scope?: ProjectScope) {
+    if (!rows.length) return rows;
+    const { pilot } = await permissions(user, scope);
+    if (!pilot.length) return rows;
+    const ids = rows.flatMap(row => row.id ? [row.id] : []);
+    if (!ids.length) return rows;
+    const counts = await letterDraftCounts(user, scope, pilot, ids);
+    return rows.map(row => Object.assign(row, { draftCount: counts.get(Number(row.id)) ?? 0 }));
 }
