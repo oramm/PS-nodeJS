@@ -554,6 +554,7 @@ test('ukrycie i przywrócenie sprawdzają skrzynkę oraz powiązania przy zapisi
         await expect(service.setHidden(reader, 3, hidden)).resolves.toEqual({ id: 3, hidden });
     const sql = query.mock.calls[0][0];
     expect(sql).toContain('mm.MailboxId IN (5)');
+    expect(sql).toContain('a.IncomingMailId=im.Id');
     expect(sql).toContain('HiddenBy=?, HiddenAt=UTC_TIMESTAMP');
     expect(query.mock.calls[0][2]).toEqual([1, 7, 3, 1]);
     expect(query.mock.calls[1][0]).toContain('RestoredBy=?, RestoredAt=UTC_TIMESTAMP');
@@ -565,5 +566,10 @@ test('ukrycie i przywrócenie sprawdzają skrzynkę oraz powiązania przy zapisi
     for (const hidden of [true, false]) {
         query.mockResolvedValueOnce({ affectedRows: 0 }).mockResolvedValueOnce([]);
         await expect(service.setHidden(reader, 3, hidden)).rejects.toMatchObject({ status: 404 });
+        for (const [statement] of query.mock.calls.slice(-2)) {
+            expect(statement).toContain('mm.MailboxId IN (5)');
+            expect(statement).toContain('mm.DeletedAt IS NULL');
+            expect(statement).not.toContain('OR EXISTS (SELECT 1 FROM Letters hl');
+        }
     }
 });

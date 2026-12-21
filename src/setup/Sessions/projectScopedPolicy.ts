@@ -94,7 +94,7 @@ const BASE_ROUTES: RoutePattern[] = [
     // --- Pisma przypisanych kontraktów.
     { method: 'POST', path: '/contractsLetters' },
     { method: 'GET', path: '/correspondenceFeed/access' },
-    { method: 'GET', path: '/correspondenceFeed/letters/:id' },
+    { method: 'GET', path: '/correspondenceFeed/letters/:letterId' },
     { method: 'POST', path: '/correspondenceFeed' },
     { method: 'POST', path: '/letters/incoming-number-check' },
     { method: 'POST', path: '/letterReact' },
@@ -209,7 +209,7 @@ const EXTERNAL_USER_ROUTES: RoutePattern[] = [
     { method: 'POST', path: '/contractRanges' },
     { method: 'POST', path: '/contractsLetters' },
     { method: 'GET', path: '/correspondenceFeed/access' },
-    { method: 'GET', path: '/correspondenceFeed/letters/:id' },
+    { method: 'GET', path: '/correspondenceFeed/letters/:letterId' },
     { method: 'POST', path: '/correspondenceFeed' },
     { method: 'GET', path: '/session' },
     { method: 'POST', path: '/logout' },

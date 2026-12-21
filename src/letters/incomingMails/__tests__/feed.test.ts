@@ -228,7 +228,17 @@ test('licznik współpracownika używa tylko własnych dostępnych szkiców i ni
         expect(sql).toContain('d.MailboxId IN (5)');
         expect(sql).toContain("Projects.OurId IN ('PR')");
         expect(sql).not.toMatch(/999|ORDER BY|UNION|BodyText/);
-        expect(await correspondenceFeed(user, scope, {})).toMatchObject(result);
+        expect(await correspondenceFeed(user, scope, { filter: 'DRAFTS' })).toMatchObject(result);
+        const listSql = query.mock.calls[1][0];
+        for (const statement of [sql, listSql]) {
+            expect(statement).toContain('JOIN Letters_Entities');
+            expect(statement).toContain('d.RepliesToLetterId');
+            expect(statement).toContain('d.LetterId');
+            expect(statement).toContain('IncomingMailId=d.SourceMailId AND MailboxId=d.MailboxId AND DeletedAt IS NULL');
+            expect(statement).toContain('BINARY b.address=BINARY d.FromAddress');
+            expect(statement).toContain("b.StatusCode='ACTIVE'");
+            expect(statement).toContain('b.Id IN (5)');
+        }
     } finally {
         if (previous === undefined) delete process.env.MAIL_DISPATCH_MAILBOX_IDS;
         else process.env.MAIL_DISPATCH_MAILBOX_IDS = previous;
@@ -246,4 +256,39 @@ test('pismo po ID ma ten sam zakres i kopertę co LETTERS', async () => {
     await expect(feedLetter(user, scope, 2)).rejects.toMatchObject({ status: 404 });
     await expect(feedLetter(user, scope, '0')).rejects.toMatchObject({ status: 400 });
     expect(await feedLetter(actor(SystemRoleName.CLIENT), scope, 1)).not.toHaveProperty('envelope');
+});
+
+test('HIDDEN wyklucza usunięte położenie, LETTERS zachowuje historyczną kopertę', async () => {
+    boxes.mockResolvedValue([5]);
+    const inactive = { ...mail(), active: 0 };
+    query.mockResolvedValueOnce([{ ...inactive, hiddenAt: date, hiddenBy: 8 }])
+        .mockResolvedValueOnce([letter(), inactive]);
+    const user = actor(SystemRoleName.ENVI_EMPLOYEE);
+    expect((await correspondenceFeed(user, undefined, { filter: 'HIDDEN' })).rows).toEqual([]);
+    expect(query.mock.calls[0][0]).toContain('cp.DeletedAt IS NULL');
+    expect(await feedLetter(user, undefined, 1)).toMatchObject({ envelope: { id: 7 } });
+});
+
+test('obca koperta i odwołanie ostatniej skrzynki w obu odczytach', async () => {
+    const user = actor(SystemRoleName.ENVI_COOPERATOR);
+    const scope = { projectOurIds: ['A'] };
+    boxes.mockResolvedValue([5]);
+    query.mockResolvedValue([letter()]);
+    const row = await feedLetter(user, scope, 1);
+    expect(row).not.toHaveProperty('envelope');
+    expect((await correspondenceFeed(user, scope, { filter: 'LETTERS' })).rows).toEqual([row]);
+    for (const [sql] of query.mock.calls) expect(sql).toContain('mm.MailboxId IN (5)');
+    boxes.mockResolvedValue([]);
+    expect(await feedAccess(user, scope)).toEqual({});
+    expect(await correspondenceFeed(user, scope, { filter: 'DRAFTS' })).not.toHaveProperty('myDraftCount');
+});
+
+test('poza pilotażem oba odczyty pomijają wysyłki', async () => {
+    boxes.mockResolvedValue([987654]);
+    query.mockResolvedValue([]);
+    const user = actor(SystemRoleName.ENVI_EMPLOYEE);
+    expect(await feedAccess(user, undefined)).toEqual({ myDraftCount: 0 });
+    expect(await correspondenceFeed(user, undefined, { filter: 'DRAFTS' })).toMatchObject({ rows: [], myDraftCount: 0 });
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(query.mock.calls[0][0]).not.toContain('FROM MailDispatches d JOIN boxes');
 });

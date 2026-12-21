@@ -519,3 +519,51 @@ test('podsumowanie pisma zawiera adresatów i datę oraz stare pola', async () =
         copyState: 'NONE', clarifyReason: d.clarifyReason, sourceMailId: d.sourceMailId, sentAt: d.sentAt, to: d.to, cc: d.cc,
     }]);
 });
+
+test('RESEND wymaga zgody logicznej i zapisuje rozstrzygnięcie bez wysyłki', async () => {
+    d.state = 'TO_CLARIFY'; d.clarifyReason = 'UNKNOWN'; d.smtpStartedAt = new Date();
+    const decide = (confirmPossibleDuplicate: unknown) =>
+        service.resolve(actor, 9, { action: 'RESEND', version: 1, confirmPossibleDuplicate });
+    await expect(decide('true')).rejects.toMatchObject({ status: 409 });
+    expect(repo.change).not.toHaveBeenCalled();
+    await decide(true);
+    expect(repo.attempt.mock.calls[0][1]).toMatchObject({ Resolution: 'RESEND', ResolvedBy: 3,
+        ResolutionNote: expect.stringContaining('ryzyko'), ResolvedAt: expect.any(Date) });
+    expect(d.state).toBe('DRAFT');
+    expect(smtp).not.toHaveBeenCalled();
+});
+
+test('brak historii przerywa transakcję rozstrzygnięcia po zmianie stanu', async () => {
+    const Repository = (await import('../MailDispatchRepository')).default;
+    d.state = 'TO_CLARIFY'; d.clarifyReason = 'PARTIAL'; d.copyState = 'OK';
+    repo.attempt = Repository.prototype.attempt;
+    const query = jest.fn().mockResolvedValue([{ affectedRows: 0 }]);
+    const before = d;
+    (ToolsDb.transaction as jest.Mock).mockImplementation(async fn => {
+        try { return await fn({ query }); }
+        catch (error) { d = before; throw error; }
+    });
+    await expect(service.resolve(actor, 9, { action: 'BACK_TO_DRAFT', version: 1, confirmPossibleDuplicate: true }))
+        .rejects.toThrow('historii');
+    expect(repo.change).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(d.state).toBe('TO_CLARIFY');
+});
+
+test('przejęcie do wysyłki pomiędzy odczytem i zapisem edycji blokuje zapis', async () => {
+    d.state = 'DRAFT'; d.attempt = 0;
+    repo.updateDraft = jest.fn(async (edited: Dispatch) => {
+        await (service as any).claim({ ...d }, actor, { box, letter: { folder: 'folder' } });
+        return d.version === edited.version && d.state === 'DRAFT' ? 1 : 0;
+    });
+    await expect(service.save(actor, 9, { version: 1, subject: 'Nowy' })).rejects.toMatchObject({ status: 409 });
+    expect(d).toMatchObject({ state: 'SENDING', subject: 'Test' });
+    expect(repo.beginAttempt).toHaveBeenCalledTimes(1);
+});
+
+test('bez letterId pozostaje dokładny zestaw pól podsumowania', async () => {
+    expect(await service.list(actor, {})).toStrictEqual([{
+        id: 9, kind: d.kind, mailboxId: 1, letterId: 7, subject: 'Test', state: 'SENDING', version: 1,
+        copyState: 'NONE', clarifyReason: d.clarifyReason, sourceMailId: d.sourceMailId,
+    }]);
+});

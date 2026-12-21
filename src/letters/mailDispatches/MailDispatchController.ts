@@ -104,7 +104,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         const boxes = await this.boxes(actor);
         const letterId = b?.letterId == null ? undefined : Validator.id(b.letterId);
         const result = [];
-        for (const d of await this.repository.find({ ids: boxes.map(box => box.id), letterId })) {
+        for (const d of await this.repository.find({ ids: boxes.map(box => box.id), letterId, summaryFor: actor })) {
             try { await this.access(actor, d, boxes); }
             catch (e) { if (e instanceof DispatchError && e.status === 404) continue; throw e; }
             const { id, kind, mailboxId, letterId: linked, subject, state, version, copyState, clarifyReason, sourceMailId } = d;

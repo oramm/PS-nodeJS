@@ -56,7 +56,7 @@ export function feedPage(input: Candidate[], request: FeedRequest, personId: num
     let myDraftCount = 0;
     for (const r of input) if (hasMail && r.kind === 'mail') {
         if (r.hiddenAt) {
-            if (filter === 'HIDDEN' && r.inScope && r.textMatch)
+            if (filter === 'HIDDEN' && r.active && r.inScope && r.textMatch)
                 rows.push({ kind: 'mail', id: r.id, key: 'mail:' + r.id, date: r.date, mail: r.data,
                     hiddenAt: r.hiddenAt, hiddenBy: r.hiddenBy, messagesInThread: 1 });
         } else mail.set(r.id, r);

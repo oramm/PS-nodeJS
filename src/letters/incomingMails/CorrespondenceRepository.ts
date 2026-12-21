@@ -7,6 +7,7 @@ import MailboxMessageRepository, { MailboxStatus } from './MailboxMessageReposit
 // Także pisma spoza zakresu czytelnika i kopie poprzednich prób po powrocie do szkicu.
 const unprotected = `NOT EXISTS (SELECT 1 FROM Letters l WHERE l.IncomingMailId=im.Id)
     AND NOT EXISTS (SELECT 1 FROM MailDispatches d WHERE d.IncomingMailId=im.Id)
+    AND NOT EXISTS (SELECT 1 FROM MailDispatchAttempts a WHERE a.IncomingMailId=im.Id)
     AND NOT EXISTS (SELECT 1 FROM MailDispatchAttempts a WHERE a.MessageId=im.MessageId
         AND BINARY a.MessageId=BINARY im.MessageId)
     AND NOT EXISTS (SELECT 1 FROM MailDispatches d WHERE d.MessageId=im.MessageId
@@ -138,12 +139,13 @@ export default class CorrespondenceRepository extends LetterDispatchRepository {
     }
 
     /** Warunek: wiadomość ma położenie w czytelnej skrzynce (i spełnia filtry skrzynki oraz folderu). */
-    private locationExists(readableIds: number[], c?: Partial<ListCriteria>, hideDeleted = true): string {
+    private locationExists(readableIds: number[], c?: Partial<ListCriteria>, mode: 'list' | 'active' | 'history' = 'list'): string {
         const where = ['mm.IncomingMailId = im.Id', mysql.format('mm.MailboxId IN (?)', [readableIds])];
         if (c?.folder) where.push(mysql.format('mm.Direction = ?', [FOLDER_DIRECTION[c.folder]]));
         where.push(...mailboxFilters(c));
         // Wątek znika z listy, gdy wszystkie jego położenia usunięto z serwera i nie ma pisma.
-        if (hideDeleted) where.push('(mm.DeletedAt IS NULL OR EXISTS (SELECT 1 FROM Letters hl WHERE hl.IncomingMailId = im.Id))');
+        if (mode === 'active') where.push('mm.DeletedAt IS NULL');
+        if (mode === 'list') where.push('(mm.DeletedAt IS NULL OR EXISTS (SELECT 1 FROM Letters hl WHERE hl.IncomingMailId = im.Id))');
         return `EXISTS (SELECT 1 FROM MailboxMessages mm JOIN Mailboxes mb ON mb.Id = mm.MailboxId LEFT JOIN Projects p ON p.Id = mb.ProjectId
             LEFT JOIN Contracts k ON k.Id = mb.ContractId WHERE ${where.join(' AND ')})`;
     }
@@ -190,7 +192,7 @@ export default class CorrespondenceRepository extends LetterDispatchRepository {
                 ROW_NUMBER() OVER (PARTITION BY ${THREAD} ORDER BY im.Date DESC, im.Id DESC) AS rn,
                 COUNT(*) OVER (PARTITION BY ${THREAD}) AS messagesInThread
             FROM IncomingMails im
-            WHERE NOT ${hiddenMailSql} AND (${or}) AND ${this.locationExists(readableIds, undefined, false)}
+            WHERE NOT ${hiddenMailSql} AND (${or}) AND ${this.locationExists(readableIds, undefined, 'history')}
         ) t WHERE t.rn = 1 ORDER BY t.date DESC, t.id DESC LIMIT ${limit}`;
         // Bez parametrów: fragmenty są już sformatowane, drugie formatowanie wstawiłoby wartości w `?` z frazy użytkownika.
         return this.mapMessages((await ToolsDb.getQueryCallbackAsync(sql)) as any[]);
@@ -202,7 +204,7 @@ export default class CorrespondenceRepository extends LetterDispatchRepository {
         const rows = (await ToolsDb.getQueryCallbackAsync(
             `SELECT ${MESSAGE_COLUMNS}, im.Body AS body, im.Html AS html FROM IncomingMails im
              WHERE (im.Id=${mysql.escape(id)} OR NOT ${hiddenMailSql}) AND ${THREAD} = (SELECT COALESCE(x.ThreadKey, x.MessageId) FROM IncomingMails x WHERE ${mysql.format('x.Id = ?', [id])})
-               AND ${this.locationExists(readableIds, undefined, false)}
+               AND ${this.locationExists(readableIds, undefined, 'history')}
              ORDER BY im.Date ASC, im.Id ASC`,
         )) as any[];
         return this.mapMessages(rows);
@@ -213,16 +215,16 @@ export default class CorrespondenceRepository extends LetterDispatchRepository {
         const action = hidden ? 'Hidden' : 'Restored';
         const result = await ToolsDb.getQueryCallbackAsync(
             `UPDATE IncomingMails im SET IsHidden=?, ${action}By=?, ${action}At=UTC_TIMESTAMP(3)
-             WHERE im.Id=? AND im.IsHidden<>? AND ${this.locationExists(readableIds, undefined, false)}
+             WHERE im.Id=? AND im.IsHidden<>? AND ${this.locationExists(readableIds, undefined, 'active')}
              ${hidden ? 'AND ' + unprotected : ''}`, undefined, [Number(hidden), person, id, Number(hidden)]);
         return (result as mysql.ResultSetHeader).affectedRows === 1;
     }
 
     /** Pojedyncza wiadomość, o ile ma położenie w czytelnej skrzynce. */
-    async visibleMessage(id: number, readableIds: number[]): Promise<MessageRow | undefined> {
+    async visibleMessage(id: number, readableIds: number[], mode: 'active' | 'history' = 'history'): Promise<MessageRow | undefined> {
         if (!readableIds.length) return undefined;
         const rows = (await ToolsDb.getQueryCallbackAsync(
-            `SELECT ${MESSAGE_COLUMNS} FROM IncomingMails im WHERE ${mysql.format('im.Id = ?', [id])} AND ${this.locationExists(readableIds, undefined, false)}`,
+            `SELECT ${MESSAGE_COLUMNS} FROM IncomingMails im WHERE ${mysql.format('im.Id = ?', [id])} AND ${this.locationExists(readableIds, undefined, mode)}`,
         )) as any[];
         return this.mapMessages(rows)[0];
     }

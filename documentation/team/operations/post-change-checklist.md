@@ -1,8 +1,10 @@
 ## KORESPONDENCJA-3
 
+- Pierwsze uruchomienie wymaga zakończonej 007, zatrzymanych zapisów i braku obiektów 008. Sprawdzić rejestr migracji oraz SHOW CREATE TABLE dla IncomingMails, MailDispatchAttempts i MailDispatches. Porównać kolumny i indeksy z plikiem 008.
+- Po przerwaniu DDL bez wpisu 008 zachować kopię stanu, ustalić wykonane instrukcje i przy nadal zatrzymanych zapisach odtworzyć pełną kopię sprzed 008 wraz z rejestrem. Zweryfikować ponownie stan po 007 i uruchomić cały plik przez runner. Nie ponawiać częściowego ALTER ani nie stosować pełnego down do niepełnego schematu. Przy nowych zapisach po awarii wstrzymać odtworzenie do uzgodnienia odzyskania danych.
 - Po kopii zapasowej zastosować src/letters/migrations/008_mail_visibility.sql przez yarn migrate:apply przed uruchomieniem serwera. Bez nowych zmiennych i zależności.
 - Lokalnie sprawdzić EXPLAIN licznika, dostęp współpracownika, ukrycie i przywrócenie oraz odmowę dla koperty i kopii. Front musi obsłużyć potwierdzenie ryzyka duplikatu.
-- Wycofać najpierw kod. Plik 008_mail_visibility_down.sql jest referencją, usuwa dane widoczności i indeks. Zachować dane przed cofnięciem.
+- Wycofać najpierw kod. Plik 008_mail_visibility_down.sql jest referencją, usuwa dane widoczności, powiązania prób z kopiami i oba indeksy. Zachować dane przed cofnięciem.
 
 ## 2026-12-19 – EAG-FID – uruchomienie Nysy
 

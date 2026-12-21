@@ -3,6 +3,8 @@ import mysql from 'mysql2/promise';
 import BaseRepository from '../../repositories/BaseRepository';
 import ToolsDb from '../../tools/ToolsDb';
 import { Box, Dispatch, Draft, Letter, Location } from './dispatchDraft';
+import { letterListAccess } from '../letterListAccess';
+import type { Actor } from './MailDispatchController';
 import { Sender } from './dispatchComposer';
 
 export type Conn = mysql.PoolConnection;
@@ -45,12 +47,22 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
         return d;
     }
 
-    async find(filter: { id?: number; letterId?: number; ids?: number[] }, conn?: Conn, lock = false) {
+    async find(filter: { id?: number; letterId?: number; ids?: number[]; summaryFor?: Actor }, conn?: Conn, lock = false) {
         const { id, letterId, ids } = filter;
         if (!id && !letterId && !ids?.length) return [];
+        // Wewnętrzne wyszukiwanie istniejącego szkicu musi nadal wykrywać konflikty unikalności.
+        let visibility = '';
+        if (letterId && filter.summaryFor) {
+            const { user, scope } = filter.summaryFor;
+            const access = letterListAccess(user, scope, 'CONTRACT');
+            const visible = (field: 'LetterId' | 'RepliesToLetterId') =>
+                `EXISTS (SELECT 1 ${access.from} WHERE Letters.Id=d.${field} AND ${access.where})`;
+            visibility = ` AND ${visible('LetterId')}
+                AND (d.State<>'DRAFT' OR d.RepliesToLetterId IS NULL OR ${visible('RepliesToLetterId')})`;
+        }
         const where = id ? 'Id=?' : letterId ? 'LetterId=?' : "MailboxId IN (?) AND (State <> 'SENT' OR CopyState <> 'OK')";
         const [rows] = await (conn ?? ToolsDb.pool).query<mysql.RowDataPacket[]>(
-            `SELECT d.*${letterId ? ', ' + deliveryTimeSql + ' AS DeliveryTime' : ''} FROM MailDispatches d WHERE ${where} ORDER BY Id DESC ${lock ? 'FOR UPDATE' : ''}`, [id ?? letterId ?? ids]);
+            `SELECT d.*${letterId ? ', ' + deliveryTimeSql + ' AS DeliveryTime' : ''} FROM MailDispatches d WHERE ${where}${visibility} ORDER BY Id DESC ${lock ? 'FOR UPDATE' : ''}`, [id ?? letterId ?? ids]);
         return rows.map(row => {
             if (letterId) {
                 row.SentAt = row.DeliveryTime;
@@ -206,6 +218,7 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
              WHERE Id=? AND Attempt=? AND MessageId=? AND CopyState='PENDING'`,
             [folder, validity, uid, mailId, d.id, d.attempt, d.messageId]);
         if (result.affectedRows !== 1) return false;
+        await this.attempt(d, { IncomingMailId: mailId }, conn);
         await conn.query(`UPDATE Letters l JOIN MailDispatches d ON d.LetterId=l.Id
             SET l.IncomingMailId=? WHERE d.Id=? AND d.State='SENT' AND l.IncomingMailId IS NULL`, [mailId, d.id]);
         await conn.query('DELETE FROM MailDispatchRaw WHERE MessageId=?', [d.messageId]);

@@ -153,7 +153,7 @@ export default class CorrespondenceController {
         const readable = await this.deps.readableMailboxIds(user);
         const repo = this.deps.repo;
         if (!await repo.setHidden(id, readable, user.enviId, hidden)) {
-            if (!await repo.visibleMessage(id, readable)) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
+            if (!await repo.visibleMessage(id, readable, 'active')) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
             throw new CorrespondenceError('Nie można zmienić widoczności. Sprawdź stan wiadomości i jej powiązania.', 409);
         }
         return { id, hidden };
