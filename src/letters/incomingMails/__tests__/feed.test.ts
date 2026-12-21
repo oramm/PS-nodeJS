@@ -4,7 +4,7 @@ import LetterRepository from '../../LetterRepository';
 import MailboxController from '../../../mailboxes/MailboxController';
 import ToolsDb from '../../../tools/ToolsDb';
 import { SystemRoleName, UserData } from '../../../types/sessionTypes';
-import { correspondenceFeed, feedRequest } from '../FeedController';
+import { correspondenceFeed, feedRequest, feedLetter, feedAccess } from '../FeedController';
 import { Candidate, feedPage, FeedFilter } from '../feedPage';
 
 const date = '2026-07-01T12:00:00.000Z';
@@ -185,4 +185,65 @@ test('rejestr i lista wymagają projektu pisma A nawet dla sprawy A (B i NULL od
         expect(sql).toContain('LEFT JOIN Projects ON Letters.ProjectId = Projects.Id');
         expect(sql).toMatch(/Milestones.ContractId IS NOT NULL\s+AND Contracts.ProjectOurId IN \('A'\)\s+AND Projects.OurId IN \('A'\)/);
     }
+});
+
+test('MAIL znajduje potwierdzoną kopię tylko po numerze, zachowuje datę przyjęcia', () => {
+    const d = draft(2);
+    const sentAt = '2026-07-01T11:00:00.000Z';
+    const copy = { ...d, sentAt, copyId: 7, textMatch: 0, numberMatch: 1,
+        data: { ...d.data, state: 'SENT' as const, copyState: 'OK' as const } };
+    expect(page([copy, { ...mail(), textMatch: 0 }], 'MAIL').rows).toMatchObject([{ key: 'mail:7', delivery: { sentAt } }]);
+    expect(page([copy, mail(), letter()]).rows).toMatchObject([{ key: 'letter:1', delivery: { sentAt } }]);
+    expect(page([{ ...copy, copyId: null }]).rows).toMatchObject([{ key: 'dispatch:4', delivery: { sentAt } }]);
+});
+
+test('ukryte nie zwiększają liczby maili w wątku, można przywrócić każdy z osobna', () => {
+    const hidden = { ...mail(), hiddenBy: 8, hiddenAt: date };
+    for (const filter of ['ALL', 'MAIL', 'ATTENTION'] as const) {
+        expect(keys([hidden], filter)).toEqual([]);
+        expect(page([hidden, mail(6)], filter).rows).toMatchObject([{ id: 6, messagesInThread: 1 }]);
+        expect(keys([mail()], filter)).toEqual(['mail:7']);
+    }
+    expect(page([hidden, { ...hidden, id: 6 }, mail(8)], 'HIDDEN').rows)
+        .toMatchObject([{ id: 7, hiddenBy: 8, hiddenAt: date }, { id: 6 }]);
+    expect(keys([mail()], 'HIDDEN')).toEqual([]);
+});
+
+test('licznik współpracownika używa tylko własnych dostępnych szkiców i nie sortuje', async () => {
+    const previous = process.env.MAIL_DISPATCH_MAILBOX_IDS;
+    try {
+        process.env.MAIL_DISPATCH_MAILBOX_IDS = '5,999';
+        const user = actor(SystemRoleName.ENVI_COOPERATOR);
+        const scope = { projectOurIds: ['PR'] };
+        boxes.mockResolvedValueOnce([]).mockResolvedValue([5,6]);
+        expect(await feedAccess(user, scope)).toEqual({});
+        expect(query).not.toHaveBeenCalled();
+        query.mockResolvedValueOnce([{ myDraftCount: '1' }]).mockResolvedValueOnce([draft(),draft(null, 9, 5)]);
+        const result = await feedAccess(user, scope);
+        expect(result).toEqual({ myDraftCount: 1 });
+        expect(query).toHaveBeenCalledTimes(1);
+        const sql = query.mock.calls[0][0];
+        expect(sql).toContain("COUNT(*)");
+        expect(sql).toContain("d.CreatedBy=8 AND d.State='DRAFT'");
+        expect(sql).toContain('d.MailboxId IN (5)');
+        expect(sql).toContain("Projects.OurId IN ('PR')");
+        expect(sql).not.toMatch(/999|ORDER BY|UNION|BodyText/);
+        expect(await correspondenceFeed(user, scope, {})).toMatchObject(result);
+    } finally {
+        if (previous === undefined) delete process.env.MAIL_DISPATCH_MAILBOX_IDS;
+        else process.env.MAIL_DISPATCH_MAILBOX_IDS = previous;
+    }
+});
+
+test('pismo po ID ma ten sam zakres i kopertę co LETTERS', async () => {
+    const user = actor(SystemRoleName.ENVI_COOPERATOR);
+    const scope = { projectOurIds: ['A'] };
+    boxes.mockResolvedValue([5]);
+    query.mockResolvedValueOnce([letter(), mail()]).mockResolvedValueOnce([]).mockResolvedValueOnce([letter()]);
+    await expect(feedLetter(user, scope, '1')).resolves.toEqual(page([letter(), mail()], 'LETTERS').rows[0]);
+    expect(query.mock.calls[0][0]).toContain('WHERE l.Id=1');
+    await expect(feedLetter(user, undefined, 2)).rejects.toMatchObject({ status: 404 });
+    await expect(feedLetter(user, scope, 2)).rejects.toMatchObject({ status: 404 });
+    await expect(feedLetter(user, scope, '0')).rejects.toMatchObject({ status: 400 });
+    expect(await feedLetter(actor(SystemRoleName.CLIENT), scope, 1)).not.toHaveProperty('envelope');
 });

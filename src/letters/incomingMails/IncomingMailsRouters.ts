@@ -1,4 +1,4 @@
-import { correspondenceFeed } from './FeedController';
+import { correspondenceFeed, feedAccess, feedLetter } from './FeedController';
 import { Request, Response } from 'express';
 import { app } from '../../index';
 import IncomingMail from './IncomingMail';
@@ -96,6 +96,28 @@ const user = (req: Request) => {
     if (!req.session.userData) throw new Error('Użytkownik niezalogowany');
     return req.session.userData;
 };
+
+app.get('/correspondenceFeed/access', async (req: Request, res: Response, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try { res.send(await feedAccess(user(req), req.projectScope)); }
+    catch (error) { next(error); }
+});
+
+app.get('/correspondenceFeed/letters/:id', async (req: Request, res: Response, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try { res.send(await feedLetter(user(req), req.projectScope, req.params.id)); }
+    catch (error) { next(error); }
+});
+
+app.post('/correspondenceMessages/:id/hide', async (req: Request, res: Response, next) => {
+    try { res.send(await CorrespondenceController.shared.setHidden(user(req), messageId(req), true)); }
+    catch (error) { next(error); }
+});
+
+app.post('/correspondenceMessages/:id/restore', async (req: Request, res: Response, next) => {
+    try { res.send(await CorrespondenceController.shared.setHidden(user(req), messageId(req), false)); }
+    catch (error) { next(error); }
+});
 
 app.post('/correspondenceFeed', async (req: Request, res: Response, next) => {
     try {

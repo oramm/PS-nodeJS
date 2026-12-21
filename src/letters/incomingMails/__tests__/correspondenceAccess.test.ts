@@ -543,3 +543,27 @@ describe('CorrespondenceRepository - SQL', () => {
         expect(sql).not.toMatch(/COALESCE\(mb\.ProjectId, pk\.Id\) = /);
     });
 });
+
+test('ukrycie i przywrócenie sprawdzają skrzynkę oraz powiązania przy zapisie', async () => {
+    const query = require('../../../tools/ToolsDb').default.getQueryCallbackAsync as jest.Mock;
+    const repo = new (require('../CorrespondenceRepository').default)();
+    const reader = user(7, SystemRoleName.ENVI_COOPERATOR);
+    const service = new CorrespondenceController({ repo, readableMailboxIds: async () => [5] } as CorrespondenceDeps);
+    query.mockReset().mockResolvedValueOnce({ affectedRows: 1 }).mockResolvedValueOnce({ affectedRows: 1 });
+    for (const hidden of [true, false])
+        await expect(service.setHidden(reader, 3, hidden)).resolves.toEqual({ id: 3, hidden });
+    const sql = query.mock.calls[0][0];
+    expect(sql).toContain('mm.MailboxId IN (5)');
+    expect(sql).toContain('HiddenBy=?, HiddenAt=UTC_TIMESTAMP');
+    expect(query.mock.calls[0][2]).toEqual([1, 7, 3, 1]);
+    expect(query.mock.calls[1][0]).toContain('RestoredBy=?, RestoredAt=UTC_TIMESTAMP');
+    for (const relation of ['Letters', 'MailDispatches', 'MailDispatchAttempts']) {
+        expect(sql).toContain('NOT EXISTS (SELECT 1 FROM ' + relation);
+        query.mockResolvedValueOnce({ affectedRows: 0 }).mockResolvedValueOnce([{ id: 3 }]);
+        await expect(service.setHidden(reader, 3, true)).rejects.toMatchObject({ status: 409 });
+    }
+    for (const hidden of [true, false]) {
+        query.mockResolvedValueOnce({ affectedRows: 0 }).mockResolvedValueOnce([]);
+        await expect(service.setHidden(reader, 3, hidden)).rejects.toMatchObject({ status: 404 });
+    }
+});

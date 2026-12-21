@@ -384,7 +384,7 @@ test('za duży raw odrzucony przed bramką', async () => {
 test('UNKNOWN: potwierdzenie wymaga daty i podstawy, RESEND zgody', async () => {
     d.state = 'TO_CLARIFY'; d.clarifyReason = 'UNKNOWN'; d.smtpStartedAt = new Date(); d.copyState = 'OK';
     for (const action of ['RESEND', 'CONFIRM_SENT'])
-        await expect(service.resolve(actor, 9, { action, version: 1 })).rejects.toMatchObject({ status: 400 });
+        await expect(service.resolve(actor, 9, { action, version: 1 })).rejects.toMatchObject({ status: action === 'RESEND' ? 409 : 400 });
     await service.resolve(actor, 9, { action: 'CONFIRM_SENT', basis: 'telefon', sentAt: '2026-01-03T23:10:00Z', version: 1 });
     expect(mark.mock.calls[0][3]).toBe('2026-01-04');
     expect(d.state).toBe('SENT');
@@ -421,11 +421,13 @@ describe.each(['PARTIAL', 'UNKNOWN'] as const)('częściowe przyjęcie, powód %
     });
     test.each(['OK', 'FAILED'] as const)('po wyniku kopii %s powrót nie wysyła ponownie i nie przenosi kopii', async copy => {
         d.copyState = copy;
-        await service.resolve(actor, 9, { action: 'BACK_TO_DRAFT', version: 1 });
+        await expect(service.resolve(actor, 9, { action: 'BACK_TO_DRAFT', version: 1 })).rejects.toMatchObject({ status: 409 });
+        expect(repo.attempt).not.toHaveBeenCalled();
+        await service.resolve(actor, 9, { action: 'BACK_TO_DRAFT', version: 1, confirmPossibleDuplicate: true });
         expect(d).toMatchObject({ state: 'DRAFT', attempt: 2 });
         expect(repo.change.mock.calls[0][3]).toMatchObject({ MessageId: null, RawSha256: null, CopyState: 'NONE', IncomingMailId: null });
         expect(repo.attempt.mock.calls[0][1]).toEqual({ ResolvedBy: 3, Resolution: 'BACK_TO_DRAFT',
-            ResolutionNote: 'Pismo źródłowe nr 42 (Id 8).', ResolvedAt: expect.any(Date) });
+            ResolutionNote: 'Pismo źródłowe nr 42 (Id 8).\nPotwierdzono ryzyko ponownej wysyłki.', ResolvedAt: expect.any(Date) });
         expect(mark).not.toHaveBeenCalled();
         expect(smtp).not.toHaveBeenCalled();
     });
@@ -471,7 +473,7 @@ test('BACK_TO_DRAFT po częściowej wysyłce zachowuje numer i Id źródła utra
     await (service as any).claim({ ...d }, actor, { box, letter: { folder: 'folder' } });
     d.state = 'TO_CLARIFY'; d.clarifyReason = 'PARTIAL'; d.copyState = 'FAILED';
     (service as any).access.mockResolvedValue({ box });
-    await service.resolve(actor, 9, { action: 'BACK_TO_DRAFT', version: d.version });
+    await service.resolve(actor, 9, { action: 'BACK_TO_DRAFT', confirmPossibleDuplicate: true, version: d.version });
     expect(d).toMatchObject({ state: 'DRAFT', repliesToLetterId: null });
     expect(repo.attempt.mock.calls[0][1]).toMatchObject({
         Resolution: 'BACK_TO_DRAFT', ResolutionNote: expect.stringContaining('Pismo źródłowe nr 42 (Id 8).'),
@@ -494,4 +496,26 @@ test('dwie osoby rozstrzygają UNKNOWN, jedna wygrywa', async () => {
     const results = await Promise.allSettled([resolve(), resolve()]);
     expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
     expect(mark).toHaveBeenCalledTimes(1);
+});
+
+test.each(['SENT','SENDING','TO_CLARIFY'] as const)('odmowa każdej edycji w stanie %s', async state => {
+    d.state = state;
+    for (const patch of [{ subject: 'x' }, { bodyText: 'x' }, { to: [] }, { cc: [] }, { selection: [] }, { letterId: null }])
+        await expect(service.save(actor, 9, { version: 1, ...patch })).rejects.toMatchObject({ status: 409, message: expect.stringContaining('szkicu') });
+});
+
+test('szkic można edytować', async () => {
+    d.state = 'DRAFT';
+    repo.updateDraft = jest.fn().mockResolvedValue(1);
+    await service.save(actor, 9, { version: 1, subject: 'Nowy' });
+    expect(repo.updateDraft.mock.calls[0][0].subject).toBe('Nowy');
+});
+
+test('podsumowanie pisma zawiera adresatów i datę oraz stare pola', async () => {
+    d.sentAt = new Date();
+    d.state = 'SENT';
+    expect(await service.list(actor, { letterId: 7 })).toEqual([{
+        id: 9, kind: d.kind, mailboxId: 1, letterId: 7, subject: 'Test', state: 'SENT', version: 1,
+        copyState: 'NONE', clarifyReason: d.clarifyReason, sourceMailId: d.sourceMailId, sentAt: d.sentAt, to: d.to, cc: d.cc,
+    }]);
 });

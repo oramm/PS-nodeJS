@@ -21,12 +21,16 @@ const contracts = `SELECT m.ContractId FROM Letters_Cases lc JOIN Cases c ON c.I
 export const activeLocationSql = (mail: string, box: string) =>
     `IncomingMailId=${mail} AND MailboxId=${box} AND DeletedAt IS NULL`;
 
+// Dla decyzji ręcznej zachowujemy datę podaną przez osobę, gdy nie ma dowodu SMTP.
+export const deliveryTimeSql = `COALESCE((SELECT a.FinishedAt FROM MailDispatchAttempts a
+    WHERE a.DispatchId=d.Id AND a.Attempt=d.Attempt AND a.Outcome IN ('ACCEPTED','PARTIAL')),d.SentAt)`;
+
 export const dispatchBoxesSql = `SELECT b.Id id,b.Code code,b.Address address,b.PasswordVersion passwordVersion,b.ContractId contractId,
                 p.Id projectId, COALESCE(NULLIF(p.Alias,''),p.OurId) project
              FROM Mailboxes b LEFT JOIN Contracts k ON k.Id=b.ContractId
              JOIN Projects p ON IF(b.ContractId IS NULL,p.Id=b.ProjectId,p.OurId=k.ProjectOurId)
              WHERE b.Id IN (?) AND b.StatusCode='ACTIVE' AND b.PasswordVersion IS NOT NULL
-             AND (b.ProjectId IS NULL OR b.ProjectId=p.Id) ORDER BY b.ContractId DESC,b.Id`;
+             AND (b.ProjectId IS NULL OR b.ProjectId=p.Id)`;
 
 export default class MailDispatchRepository extends BaseRepository<Dispatch> {
     constructor() { super('MailDispatches'); }
@@ -46,14 +50,20 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
         if (!id && !letterId && !ids?.length) return [];
         const where = id ? 'Id=?' : letterId ? 'LetterId=?' : "MailboxId IN (?) AND (State <> 'SENT' OR CopyState <> 'OK')";
         const [rows] = await (conn ?? ToolsDb.pool).query<mysql.RowDataPacket[]>(
-            `SELECT * FROM MailDispatches WHERE ${where} ORDER BY Id DESC ${lock ? 'FOR UPDATE' : ''}`, [id ?? letterId ?? ids]);
-        return rows.map(row => this.mapRowToModel(row));
+            `SELECT d.*${letterId ? ', ' + deliveryTimeSql + ' AS DeliveryTime' : ''} FROM MailDispatches d WHERE ${where} ORDER BY Id DESC ${lock ? 'FOR UPDATE' : ''}`, [id ?? letterId ?? ids]);
+        return rows.map(row => {
+            if (letterId) {
+                row.SentAt = row.DeliveryTime;
+                delete row.DeliveryTime;
+            }
+            return this.mapRowToModel(row);
+        });
     }
 
     async boxes(ids: number[]) {
         if (!ids.length) return [];
         return (await ToolsDb.getQueryCallbackAsync(
-            dispatchBoxesSql, undefined, [ids])) as Box[];
+            dispatchBoxesSql + ' ORDER BY b.ContractId DESC,b.Id', undefined, [ids])) as Box[];
     }
 
     async letter(id: number, box: Box, conn?: Conn): Promise<Letter | undefined> {
@@ -117,7 +127,9 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
             [d.id, d.attempt, reused ? null : d.messageId, reused ? d.messageId : null, d.claimedBy]);
     }
     async attempt(d: Dispatch, fields: object, conn?: Conn) {
-        await (conn ?? ToolsDb.pool).query('UPDATE MailDispatchAttempts SET ? WHERE DispatchId=? AND Attempt=?', [fields, d.id, d.attempt]);
+        const [result] = await (conn ?? ToolsDb.pool).query<mysql.ResultSetHeader>(
+            'UPDATE MailDispatchAttempts SET ? WHERE DispatchId=? AND Attempt=?', [fields, d.id, d.attempt]);
+        if (conn && result.affectedRows !== 1) throw new Error('Nie zapisano historii próby wysyłki.');
     }
     async history(id: number) {
         const [rows] = await ToolsDb.pool.query<mysql.RowDataPacket[]>(

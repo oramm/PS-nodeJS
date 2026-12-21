@@ -20,7 +20,7 @@ export function pendingCopyBlocksReturn(s: Snapshot, event: Event) {
 }
 
 /** Brak przejścia oznacza brak prawa do zmiany zlecenia (wynik nadal trafia do historii próby). */
-export function transition(s: Snapshot, event: Event, attempt: number) {
+export function transition(s: Snapshot, event: Event, attempt: number, confirmed = false) {
     if (s.attempt !== attempt || pendingCopyBlocksReturn(s, event)) return null;
     const next = (state: State, clarifyReason: Reason | null = null) =>
         ({ state, clarifyReason, attempt: attempt + Number(state === 'SENDING' || state === 'DRAFT') });
@@ -29,11 +29,11 @@ export function transition(s: Snapshot, event: Event, attempt: number) {
         if (s.clarifyReason === 'REJECTED' && event === 'BACK_TO_DRAFT') return next('DRAFT');
         if (s.clarifyReason === 'PARTIAL') {
             if (event === 'CONFIRM_SENT') return next('SENT');
-            return event === 'BACK_TO_DRAFT' ? next('DRAFT') : null;
+            return confirmed && event === 'BACK_TO_DRAFT' ? next('DRAFT') : null;
         }
         if (s.clarifyReason !== 'UNKNOWN') return null;
         if (event === 'CONFIRM_SENT') return next('SENT');
-        if (event === 'RESEND') return next('DRAFT');
+        if (confirmed && event === 'RESEND') return next('DRAFT');
     } else if (s.state !== 'SENDING') return null;
     if (!s.smtpStartedAt) return event === 'PRE_FAILURE' ? next('DRAFT') : null;
     if (event === 'ACCEPTED') return next('SENT');

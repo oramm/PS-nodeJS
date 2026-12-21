@@ -4,14 +4,14 @@ import { NO_PROJECT_MAIL_ROLES } from '../../mailboxes/mailboxAccessPolicy';
 import { ProjectScope, SystemRoleName, UserData } from '../../types/sessionTypes';
 import { dispatchMailboxIds } from '../mailDispatches/dispatchRules';
 import CorrespondenceValidator from './CorrespondenceValidator';
-import { feedCandidates } from './FeedRepository';
+import { countDrafts, feedCandidates } from './FeedRepository';
 import { feedPage, FeedRequest } from './feedPage';
 
 export function feedRequest(body: unknown): FeedRequest {
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw new BadRequestError('Podaj kryteria listy.');
     const raw = body as Record<string, any>;
     const filter = raw.filter ?? 'ALL';
-    if (!['ALL','LETTERS','MAIL','DRAFTS','ATTENTION'].includes(filter)) throw new BadRequestError('Nieprawidłowy filtr.');
+    if (!['ALL','LETTERS','MAIL','DRAFTS','ATTENTION','HIDDEN'].includes(filter)) throw new BadRequestError('Nieprawidłowy filtr.');
     const { contractId, projectOurId, caseId, searchText } = CorrespondenceValidator.searchCriteria(raw);
     const result: FeedRequest = { filter, contractId, projectOurId, caseId, searchText };
     if (raw.cursor != null) {
@@ -24,13 +24,37 @@ export function feedRequest(body: unknown): FeedRequest {
 }
 
 export async function correspondenceFeed(user: UserData, scope: ProjectScope | undefined, body: unknown) {
-    const q = feedRequest(body);
+    return readFeed(user, scope, feedRequest(body));
+}
+
+async function permissions(user: UserData, scope: ProjectScope | undefined) {
     const role = user.systemRoleName;
     if (!scope && (role === SystemRoleName.ENVI_COOPERATOR || NO_PROJECT_MAIL_ROLES.includes(role)))
         throw new ForbiddenError();
     const letterOnly = role === SystemRoleName.EXTERNAL_USER || NO_PROJECT_MAIL_ROLES.includes(role);
     const ids = letterOnly ? [] : await MailboxController.readableMailboxIds(user);
     const pilot = dispatchMailboxIds();
-    const rows = await feedCandidates(user, scope, ids, ids.filter(id => pilot.has(String(id))), q);
+    return { ids, pilot: ids.filter(id => pilot.has(String(id))) };
+}
+
+export async function feedAccess(user: UserData, scope: ProjectScope | undefined) {
+    const { ids, pilot } = await permissions(user, scope);
+    return ids.length ? { myDraftCount: await countDrafts(user, scope, pilot) } : {};
+}
+
+export async function feedLetter(user: UserData, scope: ProjectScope | undefined, id: unknown) {
+    const letterId = CorrespondenceValidator.positiveInt(id, 'id');
+    const page = await readFeed(user, scope, { filter: 'LETTERS', letterId }).catch(error => {
+        if (error instanceof ForbiddenError) return { rows: [] };
+        throw error;
+    });
+    const row = page.rows.find(r => r.kind === 'letter' && r.id === letterId);
+    if (!row) throw Object.assign(new Error('Nie znaleziono pisma.'), { status: 404 });
+    return row;
+}
+
+async function readFeed(user: UserData, scope: ProjectScope | undefined, q: FeedRequest) {
+    const { ids, pilot } = await permissions(user, scope);
+    const rows = await feedCandidates(user, scope, ids, pilot, q);
     return feedPage(rows, q, user.enviId, ids.length > 0);
 }

@@ -4,6 +4,16 @@ import ToolsDb from '../../tools/ToolsDb';
 import { ProjectScope } from '../../types/sessionTypes';
 import MailboxMessageRepository, { MailboxStatus } from './MailboxMessageRepository';
 
+// Także pisma spoza zakresu czytelnika i kopie poprzednich prób po powrocie do szkicu.
+const unprotected = `NOT EXISTS (SELECT 1 FROM Letters l WHERE l.IncomingMailId=im.Id)
+    AND NOT EXISTS (SELECT 1 FROM MailDispatches d WHERE d.IncomingMailId=im.Id)
+    AND NOT EXISTS (SELECT 1 FROM MailDispatchAttempts a WHERE a.MessageId=im.MessageId
+        AND BINARY a.MessageId=BINARY im.MessageId)
+    AND NOT EXISTS (SELECT 1 FROM MailDispatches d WHERE d.MessageId=im.MessageId
+        AND BINARY d.MessageId=BINARY im.MessageId)`;
+// Późniejsze powiązanie z pismem lub kopią zawsze ma pierwszeństwo.
+export const hiddenMailSql = `(im.IsHidden=1 AND ${unprotected})`;
+
 export type CorrespondenceFolder = 'INBOX' | 'SENT' | 'ATTENTION';
 
 export type ListCriteria = {
@@ -180,7 +190,7 @@ export default class CorrespondenceRepository extends LetterDispatchRepository {
                 ROW_NUMBER() OVER (PARTITION BY ${THREAD} ORDER BY im.Date DESC, im.Id DESC) AS rn,
                 COUNT(*) OVER (PARTITION BY ${THREAD}) AS messagesInThread
             FROM IncomingMails im
-            WHERE (${or}) AND ${this.locationExists(readableIds, undefined, false)}
+            WHERE NOT ${hiddenMailSql} AND (${or}) AND ${this.locationExists(readableIds, undefined, false)}
         ) t WHERE t.rn = 1 ORDER BY t.date DESC, t.id DESC LIMIT ${limit}`;
         // Bez parametrów: fragmenty są już sformatowane, drugie formatowanie wstawiłoby wartości w `?` z frazy użytkownika.
         return this.mapMessages((await ToolsDb.getQueryCallbackAsync(sql)) as any[]);
@@ -191,11 +201,21 @@ export default class CorrespondenceRepository extends LetterDispatchRepository {
         if (!readableIds.length) return [];
         const rows = (await ToolsDb.getQueryCallbackAsync(
             `SELECT ${MESSAGE_COLUMNS}, im.Body AS body, im.Html AS html FROM IncomingMails im
-             WHERE ${THREAD} = (SELECT COALESCE(x.ThreadKey, x.MessageId) FROM IncomingMails x WHERE ${mysql.format('x.Id = ?', [id])})
+             WHERE (im.Id=${mysql.escape(id)} OR NOT ${hiddenMailSql}) AND ${THREAD} = (SELECT COALESCE(x.ThreadKey, x.MessageId) FROM IncomingMails x WHERE ${mysql.format('x.Id = ?', [id])})
                AND ${this.locationExists(readableIds, undefined, false)}
              ORDER BY im.Date ASC, im.Id ASC`,
         )) as any[];
         return this.mapMessages(rows);
+    }
+
+    async setHidden(id: number, readableIds: number[], person: number, hidden: boolean) {
+        if (!readableIds.length) return false;
+        const action = hidden ? 'Hidden' : 'Restored';
+        const result = await ToolsDb.getQueryCallbackAsync(
+            `UPDATE IncomingMails im SET IsHidden=?, ${action}By=?, ${action}At=UTC_TIMESTAMP(3)
+             WHERE im.Id=? AND im.IsHidden<>? AND ${this.locationExists(readableIds, undefined, false)}
+             ${hidden ? 'AND ' + unprotected : ''}`, undefined, [Number(hidden), person, id, Number(hidden)]);
+        return (result as mysql.ResultSetHeader).affectedRows === 1;
     }
 
     /** Pojedyncza wiadomość, o ile ma położenie w czytelnej skrzynce. */

@@ -1,3 +1,9 @@
+## KORESPONDENCJA-3
+
+- Po kopii zapasowej zastosować src/letters/migrations/008_mail_visibility.sql przez yarn migrate:apply przed uruchomieniem serwera. Bez nowych zmiennych i zależności.
+- Lokalnie sprawdzić EXPLAIN licznika, dostęp współpracownika, ukrycie i przywrócenie oraz odmowę dla koperty i kopii. Front musi obsłużyć potwierdzenie ryzyka duplikatu.
+- Wycofać najpierw kod. Plik 008_mail_visibility_down.sql jest referencją, usuwa dane widoczności i indeks. Zachować dane przed cofnięciem.
+
 ## 2026-12-19 – EAG-FID – uruchomienie Nysy
 
 - Bez zmian schematu PS, zależności i klienta PS. Lokalnie uruchomić yarn typecheck oraz yarn test fidmanStart agentRouteTable agentAccessMap --runInBand.

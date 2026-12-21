@@ -93,6 +93,8 @@ const BASE_ROUTES: RoutePattern[] = [
 
     // --- Pisma przypisanych kontraktów.
     { method: 'POST', path: '/contractsLetters' },
+    { method: 'GET', path: '/correspondenceFeed/access' },
+    { method: 'GET', path: '/correspondenceFeed/letters/:id' },
     { method: 'POST', path: '/correspondenceFeed' },
     { method: 'POST', path: '/letters/incoming-number-check' },
     { method: 'POST', path: '/letterReact' },
@@ -180,6 +182,8 @@ const COOPERATOR_EXTRA_ROUTES: RoutePattern[] = [
     { method: 'POST', path: '/mailDispatches/:id/copy' },
     { method: 'POST', path: '/correspondence/sync' },
     { method: 'POST', path: '/correspondence/status' },
+    { method: 'POST', path: '/correspondenceMessages/:id/hide' },
+    { method: 'POST', path: '/correspondenceMessages/:id/restore' },
     { method: 'POST', path: '/correspondenceMessages' },
     { method: 'GET', path: '/correspondenceMessages/:id' },
     { method: 'GET', path: '/correspondenceMessages/:id/attachments/:part' },
@@ -204,6 +208,8 @@ const EXTERNAL_USER_ROUTES: RoutePattern[] = [
     { method: 'POST', path: '/documentTemplates' },
     { method: 'POST', path: '/contractRanges' },
     { method: 'POST', path: '/contractsLetters' },
+    { method: 'GET', path: '/correspondenceFeed/access' },
+    { method: 'GET', path: '/correspondenceFeed/letters/:id' },
     { method: 'POST', path: '/correspondenceFeed' },
     { method: 'GET', path: '/session' },
     { method: 'POST', path: '/logout' },

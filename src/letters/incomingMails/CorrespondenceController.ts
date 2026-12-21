@@ -149,6 +149,16 @@ export default class CorrespondenceController {
         return this.shared.list(user, scope, body);
     }
 
+    async setHidden(user: UserData, id: number, hidden: boolean) {
+        const readable = await this.deps.readableMailboxIds(user);
+        const repo = this.deps.repo;
+        if (!await repo.setHidden(id, readable, user.enviId, hidden)) {
+            if (!await repo.visibleMessage(id, readable)) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
+            throw new CorrespondenceError('Nie można zmienić widoczności. Sprawdź stan wiadomości i jej powiązania.', 409);
+        }
+        return { id, hidden };
+    }
+
     /** `viewedMailbox`: skrzynka wybrana na ekranie - z jej kopii w Wysłanych liczona jest propozycja pisma. */
     async thread(user: UserData | undefined, scope: ProjectScope | undefined, id: number, viewedMailbox?: unknown) {
         const mailboxId = CorrespondenceValidator.optionalMailboxId(viewedMailbox);

@@ -108,7 +108,8 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
             try { await this.access(actor, d, boxes); }
             catch (e) { if (e instanceof DispatchError && e.status === 404) continue; throw e; }
             const { id, kind, mailboxId, letterId: linked, subject, state, version, copyState, clarifyReason, sourceMailId } = d;
-            result.push({ id, kind, mailboxId, letterId: linked, subject, state, version, copyState, clarifyReason, sourceMailId });
+            result.push({ id, kind, mailboxId, letterId: linked, subject, state, version, copyState, clarifyReason, sourceMailId,
+                ...(letterId && { sentAt: d.sentAt, to: d.to, cc: d.cc }) });
         }
         return result;
     }

@@ -23,13 +23,15 @@ test('przejścia odrzucają stare wyniki, cofnięcie unieważnia próbę, SENT n
     expect(transition(s, 'ACCEPTED', 2)?.state).toBe('SENT');
     expect(transition({ ...s, state: 'SENT' }, 'REJECTED', 2)).toBeNull();
     const unknown: Snapshot = { ...s, state: 'TO_CLARIFY', clarifyReason: 'UNKNOWN' };
-    expect(transition(unknown, 'RESEND', 2)?.attempt).toBe(3);
+    expect(transition(unknown, 'RESEND', 2)).toBeNull();
+    expect(transition(unknown, 'RESEND', 2, true)?.attempt).toBe(3);
     expect(transition(unknown, 'BACK_TO_DRAFT', 2)).toBeNull();
     expect(transition(unknown, 'CONFIRM_SENT', 2)?.state).toBe('SENT');
     const partial: Snapshot = { ...unknown, clarifyReason: 'PARTIAL' };
     expect(transition(partial, 'CONFIRM_SENT', 2)?.state).toBe('SENT');
-    expect(transition(partial, 'BACK_TO_DRAFT', 2)).toMatchObject({ state: 'DRAFT', attempt: 3 });
-    expect(transition({ ...partial, copyState: 'PENDING' }, 'BACK_TO_DRAFT', 2)).toBeNull();
+    expect(transition(partial, 'BACK_TO_DRAFT', 2)).toBeNull();
+    expect(transition(partial, 'BACK_TO_DRAFT', 2, true)).toMatchObject({ state: 'DRAFT', attempt: 3 });
+    expect(transition({ ...partial, copyState: 'PENDING' }, 'BACK_TO_DRAFT', 2, true)).toBeNull();
     expect(transition({ ...partial, copyState: 'PENDING' }, 'CONFIRM_SENT', 2)?.state).toBe('SENT');
     expect(transition(partial, 'RESEND', 2)).toBeNull();
     expect(transition(partial, 'ACCEPTED', 2)).toBeNull();

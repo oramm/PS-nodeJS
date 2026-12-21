@@ -212,7 +212,7 @@ export default class DeliveryController extends MailDispatchController {
     }
 
     private async finish(d: Dispatch, { box, incoming }: Context, event: Event, fields: object, at = new Date(),
-        manual?: { person: number; note: string | null }, recovery = false) {
+        manual?: { person: number; note: string | null; confirmed?: boolean }, recovery = false) {
         await ToolsDb.transaction(async c => {
             const letter = d.letterId ? await this.repository.letter(d.letterId, box, c) : undefined;
             const current = await this.locked(c, d);
@@ -233,9 +233,13 @@ export default class DeliveryController extends MailDispatchController {
             }
             const proof = manual && current.clarifyReason === 'UNKNOWN' ? await this.repository.outcome(c, current) : undefined;
             const snapshot = proof?.Outcome === 'PARTIAL' ? { ...current, clarifyReason: 'PARTIAL' as const } : current;
-            const next = transition(snapshot, event, d.attempt);
+            const next = transition(snapshot, event, d.attempt, manual?.confirmed);
             if (manual && pendingCopyBlocksReturn(snapshot, event))
                 throw new DispatchError('Do szkicu możesz wrócić, gdy PS zapisze kopię w Wysłanych lub zgłosi błąd kończący próby zapisu.', 409);
+            const duplicateRisk = snapshot.state === 'TO_CLARIFY' && snapshot.clarifyReason !== 'REJECTED'
+                && (event === 'BACK_TO_DRAFT' || event === 'RESEND');
+            if (manual && duplicateRisk && !manual.confirmed)
+                throw new DispatchError('Wiadomość mogła już dotrzeć do adresatów. Potwierdź ryzyko ponownej wysyłki.', 409);
             if (manual && (!next || current.version !== d.version || (event === 'RESEND' && current.copyState !== 'NONE'))) throw conflict();
             if (!next) return;
             if (proof?.Outcome === 'ACCEPTED' && event === 'RESEND') throw conflict();
@@ -248,7 +252,7 @@ export default class DeliveryController extends MailDispatchController {
                 : !sameReplySource(incoming, source, current.claimedAt));
             const original = current.resolutionNote ?? (sourceId && (stale || event === 'BACK_TO_DRAFT')
                 ? sourceNote(sourceId, incoming?.number) : null);
-            const note = [original, manual?.note, stale && sourceWarning].filter(Boolean).join('\n') || null;
+            const note = [original, manual?.note, duplicateRisk && 'Potwierdzono ryzyko ponownej wysyłki.', stale && sourceWarning].filter(Boolean).join('\n') || null;
             const patch = {
                 ...fields,
                 // Zachowaj dostępne powiązanie w historii SENT. Nie zamykaj zmienionego źródła przy późniejszej decyzji.
@@ -287,7 +291,7 @@ export default class DeliveryController extends MailDispatchController {
         const r = Validator.resolve(body);
         Validator.version(d, r.version, false);
         if (d.state !== 'TO_CLARIFY') throw conflict();
-        await this.finish(d, ctx, r.event, { LastError: null }, r.sentAt ?? new Date(), { person: actor.user.enviId, note: r.note });
+        await this.finish(d, ctx, r.event, { LastError: null }, r.sentAt ?? new Date(), { person: actor.user.enviId, note: r.note, confirmed: r.confirmed });
         if (r.event === 'CONFIRM_SENT' && d.copyState === 'NONE')
             setImmediate(() => void this.copyRetries(d, actor).catch(() => report(d, 'COPY_ERROR')));
         return this.withHistory(actor, d.id);

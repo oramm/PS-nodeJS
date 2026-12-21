@@ -20,7 +20,8 @@ export default class MailDispatchValidator {
             d.subject.length > 500 || d.to.length + d.cc.length > 150) throw invalid();
     }
     static version(d: Dispatch, version: unknown, draft = true) {
-        if (this.id(version) !== d.version || (draft && d.state !== 'DRAFT')) throw conflict();
+        if (draft && d.state !== 'DRAFT') throw new DispatchError('Edycja jest dostępna tylko dla szkicu. Odśwież widok.', 409);
+        if (this.id(version) !== d.version) throw conflict();
     }
     static edit(d: Dispatch, b: any) {
         this.version(d, b?.version);
@@ -46,8 +47,9 @@ export default class MailDispatchValidator {
     }
     static resolve(b: any) {
         const version = this.id(b?.version);
-        if (b.action === 'BACK_TO_DRAFT' || (b.action === 'RESEND' && b.acceptDuplicateRisk === true))
-            return { version, event: b.action as 'BACK_TO_DRAFT' | 'RESEND', note: null, sentAt: null };
+        if (b.action === 'BACK_TO_DRAFT' || b.action === 'RESEND')
+            return { version, event: b.action as 'BACK_TO_DRAFT' | 'RESEND', note: null, sentAt: null,
+                confirmed: b.confirmPossibleDuplicate === true || (b.action === 'RESEND' && b.acceptDuplicateRisk === true) };
         if (b.action === 'CONFIRM_SENT' && typeof b.basis === 'string' && b.basis.trim() && b.basis.length <= 2000 &&
             typeof b.sentAt === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(b.sentAt)) {
             const sentAt = new Date(b.sentAt);

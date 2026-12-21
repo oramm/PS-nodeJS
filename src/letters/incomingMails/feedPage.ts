@@ -2,9 +2,9 @@ import type { State, Snapshot } from '../mailDispatches/dispatchRules';
 
 export type FeedKind = 'letter' | 'mail' | 'dispatch';
 export type Cursor = { date: string; kind: FeedKind; id: number };
-export type FeedFilter = 'ALL' | 'LETTERS' | 'MAIL' | 'DRAFTS' | 'ATTENTION';
+export type FeedFilter = 'ALL' | 'LETTERS' | 'MAIL' | 'DRAFTS' | 'ATTENTION' | 'HIDDEN';
 export type FeedRequest = {
-    filter: FeedFilter; contractId?: number; projectOurId?: string; caseId?: number;
+    filter: FeedFilter; letterId?: number; contractId?: number; projectOurId?: string; caseId?: number;
     searchText?: string; cursor?: Cursor;
 };
 
@@ -16,17 +16,17 @@ type Dispatch = { subject: string; mailboxId: number; state: State; copyState: S
 type Source = { id: number; inScope: number; textMatch: number };
 export type Candidate = Source & (
     | { kind: 'letter'; mailId: number | null; data: Letter }
-    | { kind: 'mail'; date: string; thread: string; attention: number; active: number; data: Mail }
-    | { kind: 'dispatch'; date: string; copyId: number | null; numberMatch: number | null; data: Dispatch }
+    | { kind: 'mail'; date: string; thread: string; hiddenBy?: number; hiddenAt?: string; attention: number; active: number; data: Mail }
+    | { kind: 'dispatch'; date: string; copyId: number | null; sentAt?: string | null; numberMatch: number | null; data: Dispatch }
 );
 
 type Envelope = Mail & { id: number; date: string };
 type Marker = Dispatch & { id: number; date: string };
-type Delivery = Pick<Marker, 'id' | 'state' | 'copyState'>;
+type Delivery = Pick<Marker, 'id' | 'state' | 'copyState'> & { sentAt: string | null };
 const needsAction = (d?: Delivery) => d?.state === 'TO_CLARIFY' || d?.copyState === 'FAILED';
 type Row = Cursor & { key: string; delivery?: Delivery } & (
     | { kind: 'letter'; letter: Letter; envelope?: Envelope; draft?: Marker }
-    | { kind: 'mail'; mail: Mail; messagesInThread: number }
+    | { kind: 'mail'; mail: Mail; hiddenBy?: number; hiddenAt?: string; messagesInThread: number }
     | { kind: 'dispatch'; dispatch: Dispatch }
 );
 
@@ -52,9 +52,15 @@ export function feedPage(input: Candidate[], request: FeedRequest, personId: num
     const drafts = new Map<number, Send>();
     const sending = new Map<number, Send>();
     const copies = new Map<number, Send>();
-    const delivery = (r: Send) => ({ id: r.id, state: r.data.state, copyState: r.data.copyState });
+    const delivery = (r: Send) => ({ id: r.id, state: r.data.state, copyState: r.data.copyState, sentAt: r.sentAt ?? null });
     let myDraftCount = 0;
-    for (const r of input) if (hasMail && r.kind === 'mail') mail.set(r.id, r);
+    for (const r of input) if (hasMail && r.kind === 'mail') {
+        if (r.hiddenAt) {
+            if (filter === 'HIDDEN' && r.inScope && r.textMatch)
+                rows.push({ kind: 'mail', id: r.id, key: 'mail:' + r.id, date: r.date, mail: r.data,
+                    hiddenAt: r.hiddenAt, hiddenBy: r.hiddenBy, messagesInThread: 1 });
+        } else mail.set(r.id, r);
+    }
     for (const r of input) {
         if (!hasMail || r.kind !== 'dispatch') continue;
         const d = r.data;
@@ -75,7 +81,8 @@ export function feedPage(input: Candidate[], request: FeedRequest, personId: num
             if (!needsAction(delivery(r))) continue;
         } else if (filter !== 'ALL' && filter !== 'MAIL') continue;
         if (r.inScope && (r.textMatch || r.numberMatch))
-            rows.push({ kind: 'dispatch', id: r.id, key: 'dispatch:' + r.id, date: r.date, dispatch: d });
+            rows.push({ kind: 'dispatch', id: r.id, key: 'dispatch:' + r.id, date: r.date, dispatch: d,
+                ...(d.state !== 'DRAFT' && { delivery: delivery(r) }) });
     }
 
     if (filter === 'ALL' || filter === 'LETTERS' || filter === 'ATTENTION') for (const l of letters) {
