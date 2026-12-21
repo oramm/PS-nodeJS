@@ -1,3 +1,4 @@
+import { lockConnection } from './lockConnection';
 import mysql, { ResultSetHeader } from 'mysql2/promise';
 import Setup from '../setup/Setup';
 import Tools from './Tools';
@@ -81,7 +82,7 @@ export default class ToolsDb {
 
     static async getQueryCallbackAsync(
         sql: string,
-        externalConn?: mysql.PoolConnection,
+        externalConn: mysql.PoolConnection | undefined = lockConnection(),
         params: any[] = []
     ) {
         const maxRetries = 3;
@@ -214,7 +215,7 @@ export default class ToolsDb {
     static async addInDb(
         tableName: string,
         object: any,
-        externalConn?: mysql.PoolConnection,
+        externalConn: mysql.PoolConnection | undefined = lockConnection(),
         // Od HNG-4 znacznik nie rozstrzyga już o zwolnieniu ani o zatwierdzeniu - o obu
         // decyduje własność połączenia. Został jako deklaracja intencji wywołującego
         // i jedyne zabezpieczenie przed "jestem w transakcji" bez cudzego połączenia.
@@ -274,7 +275,7 @@ export default class ToolsDb {
     static async editInDb(
         tableName: string,
         object: any,
-        externalConn?: mysql.PoolConnection,
+        externalConn: mysql.PoolConnection | undefined = lockConnection(),
         isPartOfTransaction?: boolean,
         _fieldsToUpdate?: string[]
     ): Promise<any> {
@@ -358,7 +359,7 @@ export default class ToolsDb {
     static async deleteFromDb(
         tableName: string,
         object: any,
-        externalConn?: mysql.PoolConnection,
+        externalConn: mysql.PoolConnection | undefined = lockConnection(),
         isPartOfTransaction?: boolean
     ) {
         if (!externalConn && isPartOfTransaction)
@@ -406,7 +407,7 @@ export default class ToolsDb {
         sql: string,
         params: any[],
         object: any,
-        externalConn?: mysql.PoolConnection,
+        externalConn: mysql.PoolConnection | undefined = lockConnection(),
         isPartOfTransaction?: boolean
     ) {
         if (!externalConn && isPartOfTransaction)
@@ -557,7 +558,8 @@ export default class ToolsDb {
         // Blokada nazwana posiada połączenie, ale nie rozpoczęła na nim transakcji.
         mode: 'join' | 'start' = 'join'
     ) {
-        const connection = externalConn || (await this.pool.getConnection());
+        const borrowed = externalConn ?? lockConnection();
+        const connection = borrowed ?? (await this.pool.getConnection());
         const manageTransaction = !externalConn || mode === 'start';
         let transactionStarted = false;
 
@@ -581,7 +583,7 @@ export default class ToolsDb {
             }
             throw err;
         } finally {
-            if (!externalConn) {
+            if (!borrowed) {
                 connection.release();
                 console.log(
                     'transaction:: connection released',
@@ -594,7 +596,7 @@ export default class ToolsDb {
     static async executeSQL(
         sql: string,
         params: any[] = [],
-        externalConn?: mysql.PoolConnection
+        externalConn: mysql.PoolConnection | undefined = lockConnection()
     ): Promise<ResultSetHeader> {
         const conn = externalConn || (await this.pool.getConnection());
         if (!externalConn)

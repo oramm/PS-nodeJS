@@ -12,7 +12,7 @@ import MailSyncController from '../incomingMails/MailSyncController';
 import { warsawDay } from '../incomingMails/matchSentLetter';
 import { compose, sha256 } from './dispatchComposer';
 import { Box, decisionNote, Dispatch, sameReplySource } from './dispatchDraft';
-import { checkSize, conflict, DispatchError, effects, Event, pendingCopyBlocksReturn, ready, stalled, STALLED_MINUTES, transition } from './dispatchRules';
+import { checkSize, conflict, DispatchError, effects, Event, pendingCopyBlocksReturn, ready, stalled, STALLED_MINUTES, transition, unavailable } from './dispatchRules';
 import ImapSentAppender, { CopyMismatch } from './ImapSentAppender';
 import MailDispatchController, { Actor, Context } from './MailDispatchController';
 import { Conn } from './MailDispatchRepository';
@@ -66,7 +66,7 @@ export default class DeliveryController extends MailDispatchController {
         return current;
     }
     private async claim(d: Dispatch, actor: Actor, ctx: Context) {
-        return withMutableLetter(d.letterId, () => ToolsDb.transaction<{ claimed: Dispatch; incoming: Context['incoming'] }>(async c => {
+        return withMutableLetter(d.letterId, lock => ToolsDb.transaction<{ claimed: Dispatch; incoming: Context['incoming'] }>(async c => {
             if (d.letterId) {
                 const letter = await this.repository.letter(d.letterId, ctx.box, actor, c);
                 if (letter?.incomingMailId) throw new DispatchError('Pismo ma już powiązaną wiadomość. Sprawdź kopertę przed wysyłką.', 409);
@@ -94,12 +94,13 @@ export default class DeliveryController extends MailDispatchController {
             if (affected !== 1) throw conflict();
             await this.repository.beginAttempt(c, claimed, !!d.messageId);
             return { claimed, incoming };
-        }));
+        }, lock, 'start'));
     }
 
     async send(actor: Actor, id: unknown, body: any) {
         const { d, ctx } = await this.load(actor, id);
         Validator.version(d, body?.version);
+        if (ctx.unavailable?.length) throw unavailable();
         finalEnvelope(d);
         ready(d, await this.warning(d, ctx));
         for (const p of d.attachments) if (p.kind === 'DRIVE') await this.current(p, ctx);

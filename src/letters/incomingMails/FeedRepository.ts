@@ -1,3 +1,4 @@
+import { caseLabel } from './caseLabel';
 import { milestoneVisibilitySql } from '../../contracts/milestones/sharing/milestoneVisibilitySql';
 import mysql from 'mysql2/promise';
 import ToolsDb from '../../tools/ToolsDb';
@@ -66,8 +67,10 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
         ? fields.map(f => f + ' LIKE ' + mysql.escape('%' + escapeLike(q.searchText!) + '%')).join(' OR ') : '1';
     const boxMatch = q.caseId ? '0' : mailboxFilters(q).join(' AND ') || '1';
     const ctes = [`accessibleCases AS (
-        SELECT Cases.Id, Cases.Name caseName, Cases.Number caseNumber, Contracts.Id contractId, (${cases(false)}) hit
+        SELECT Cases.Id, Cases.Name caseName, Cases.Number caseNumber, Cases.SubCaseNumber subCaseNumber, par.Number parentNumber,
+            ct.Name typeName, ct.FolderNumber folderNumber, ct.IsUniquePerMilestone isUnique, Contracts.Id contractId, (${cases(false)}) hit
         FROM Cases JOIN Milestones ON Milestones.Id=Cases.MilestoneId JOIN Contracts ON Contracts.Id=Milestones.ContractId
+        JOIN CaseTypes ct ON ct.Id=Cases.TypeId LEFT JOIN Cases par ON par.Id=Cases.ParentCaseId
         WHERE ${makeProjectScopeCondition('Contracts.ProjectOurId', scope)}
     )`, `letterHits AS (
         SELECT Letters.Id, MAX(${cases(true)}) hit
@@ -121,7 +124,9 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
                 HAVING COUNT(*)=1
             )),
             JSON_OBJECT('attempt',d.Attempt,'subject',d.Subject,'mailboxId',d.MailboxId,'state',d.State,'copyState',d.CopyState,
-                'fromAddress',b.address,'caseName',assigned.caseName,'caseNumber',assigned.caseNumber,
+                'fromAddress',b.address,'caseInfo',JSON_OBJECT('name',assigned.caseName,'number',assigned.caseNumber,
+                'parentNumber',assigned.parentNumber,'subCaseNumber',assigned.subCaseNumber,'typeName',assigned.typeName,
+                'folderNumber',assigned.folderNumber,'isUnique',assigned.isUnique),
                 'contractNumber',COALESCE(ownData.OurId,ctx.Number,ctx.Alias),'contractName',ctx.Name,
                 'letterDescription',l.Description,'regardingLetterDescription',work.Description,
                 'createdBy',d.CreatedBy,'author',CONCAT_WS(' ',u.Name,u.Surname),'letterId',l.Id,'letterNumber',l.Number,
@@ -155,8 +160,15 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
     }
     const sql = 'WITH ' + ctes.join(',\n') + '\n' + parts.join('\nUNION ALL\n');
     const rows = await ToolsDb.getQueryCallbackAsync(sql) as (mysql.RowDataPacket & Candidate)[];
-    return rows.map(r => ({ ...r, data: typeof r.data === 'string' || Buffer.isBuffer(r.data) ? JSON.parse(String(r.data)) : r.data,
+    return rows.map(r => {
+        const data = typeof r.data === 'string' || Buffer.isBuffer(r.data) ? JSON.parse(String(r.data)) : r.data;
+        if (data?.caseInfo) {
+            data.caseName = data.caseInfo.typeName ? caseLabel(data.caseInfo) : null;
+            delete data.caseInfo;
+        }
+        return { ...r, data,
         sentAt: r.sentAt ? new Date(r.sentAt).toISOString() : null,
         hiddenAt: q.filter === 'HIDDEN' && r.hiddenAt ? new Date(r.hiddenAt).toISOString() : null,
-        date: r.date ? new Date(r.date).toISOString() : undefined })) as Candidate[];
+        date: r.date ? new Date(r.date).toISOString() : undefined };
+    }) as Candidate[];
 }

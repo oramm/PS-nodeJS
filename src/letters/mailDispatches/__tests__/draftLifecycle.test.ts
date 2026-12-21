@@ -35,6 +35,8 @@ const repo = {
 const service = new Controller(repo as any);
 const meta = ToolsGd.getFileOrFolderMetaDataById as jest.Mock;
 beforeEach(() => {
+    jest.spyOn(require('../../../sbAccess/SbAccessRepository').default.prototype, 'getPersonAccount')
+        .mockResolvedValue({ isActive: true, systemRoleName: 'ENVI_EMPLOYEE' });
     (ToolsDb.transaction as jest.Mock).mockImplementation(fn => fn({}));
     jest.spyOn(NamedLockRepository.prototype, 'tryLock').mockResolvedValue({ conn: {} as any, release: jest.fn() });
     saved = undefined;
@@ -233,4 +235,89 @@ test('P2.5 opisy dziedziczone ze sprawy znikają przy utracie dostępu', async (
     expect(await service.list(actor, {})).toMatchObject([{ ...labels, fromAddress: box.address }]);
     (MailboxController.readableMailboxIds as jest.Mock).mockResolvedValue([]);
     expect(await service.list(actor, {})).toEqual([]);
+});
+
+test('N1 odpowiedź należy do zapisu A, nawet gdy B zapisuje tuż po commit', async () => {
+    await service.createDraft(actor, input);
+    (ToolsDb.transaction as jest.Mock).mockImplementationOnce(async fn => {
+        const result = await fn({});
+        saved = { ...saved, version: 3, subject: 'B' };
+        return result;
+    });
+    expect(await service.save(actor, 1, { version: 1, subject: 'A' })).toMatchObject({ version: 2, subject: 'A' });
+});
+test.each(['CASE','CONTRACT','moved'])('N2 N8 niedostępne przypięcie %s wymaga decyzji', async source => {
+    await service.createDraft(actor, { ...input, caseId: 4 });
+    saved.attachments = [{ ...file, source: source === 'moved' ? 'CASE' : source, kind: 'DRIVE', gdFileId: 'pdf', size: 20 }];
+    if (source !== 'moved') {
+        repo.folders.mockResolvedValue(undefined);
+        Object.assign(repo, { missingLinks: async () => ({ missingCase: 1 }) });
+    }
+    meta.mockResolvedValue({ ...file, parents: ['OTHER'] });
+    (ToolsGd.getFilesMetaData as jest.Mock).mockResolvedValue([]);
+    const expected = { attachments: [{ name: 'a.pdf', unavailable: true }] };
+    expect(await service.save(actor, 1, { version: 1, subject: 'A' })).toMatchObject(expected);
+    expect(await service.get(actor, 1)).toMatchObject(expected);
+    expect(await service.files(actor, 1)).toMatchObject({ files: [] });
+    await expect(service.send(actor, 1, { version: 2 })).rejects.toMatchObject({ status: 404 });
+    expect(ToolsGd.getFileBytes).not.toHaveBeenCalled();
+    await expect(service.preview(actor, 1, '0', 2)).rejects.toMatchObject({ status: 404 });
+    expect(await service.save(actor, 1, { version: 2, selection: [] })).toMatchObject({ attachments: [] });
+});
+test('N3 odebrane przypisanie mimo dostępu ręcznego', async () => {
+    const scoped = { ...actor, scope: { projectOurIds: ['P'] } };
+    await service.createDraft(scoped, input);
+    Object.assign(saved, { deletedAt: new Date(), caseId: 4 });
+    repo.folders.mockImplementation(async (_, a) => a.scope.projectOurIds.length ? { caseFolder: 'CASE' } : undefined);
+    Object.assign(repo, { missingLinks: async () => ({ missingCase: 0 }) });
+    const accounts = require('../../../sbAccess/SbAccessRepository').default;
+    jest.spyOn(accounts.prototype, 'getPersonAccount').mockResolvedValue({ isActive: true, systemRoleName: 'ENVI_COOPERATOR' });
+    (ToolsDb.getQueryCallbackAsync as jest.Mock).mockResolvedValue([]);
+    await expect(service.restore(scoped, 1, 1)).rejects.toMatchObject({ status: 404 });
+    expect(repo.restoreDraft).not.toHaveBeenCalled();
+});
+test('N4 N5 strażnik przekazuje połączenie i chroni kopertę SENT', async () => {
+    const { withMutableLetter } = require('../../LetterDispatchGuard');
+    const conn = { query: jest.fn().mockResolvedValue([[{ State: 'SENT' }]]) };
+    jest.spyOn(NamedLockRepository.prototype, 'tryLock').mockResolvedValue({ conn: conn as any, release: jest.fn() });
+    await expect(withMutableLetter(1, async () => true, false, true)).rejects.toMatchObject({ status: 409 });
+    expect(await withMutableLetter(1, async (db: unknown) => db)).toBe(conn);
+});
+test('N6 migracja rozpoznaje wyłącznie jednoznaczne klucze z położenia', () => {
+    const sql = require('fs').readFileSync('src/letters/migrations/011_mail_decisions.sql', 'utf8');
+    expect(sql).toMatch(/SHA1.*MailboxId.*Folder.*UidValidity.*Uid/);
+    expect(sql).toContain('COUNT(DISTINCT BINARY');
+    expect(sql).toContain('OriginalMessageId IS NULL');
+});
+test('P2.5 podpis sprawy unikalnej i podsprawy', () => {
+    const { caseLabel } = require('../../incomingMails/caseLabel');
+    const base = { folderNumber: '02', typeName: 'Odbiór' };
+    expect(caseLabel({ ...base, isUnique: 1 })).toBe('02 Odbiór');
+    expect(caseLabel({ ...base, parentNumber: 8, subCaseNumber: 2 })).toBe('02 Odbiór | S08.02');
+});
+
+test('N5 dwie blokady i dwie transakcje mieszczą się w dwóch połączeniach', async () => {
+    jest.restoreAllMocks();
+    const db = jest.requireActual('../../../tools/ToolsDb').default;
+    const { withMutableLetter } = require('../../LetterDispatchGuard');
+    const slots = [1, 2].map(threadId => ({
+        threadId, release: jest.fn(), beginTransaction: jest.fn(), commit: jest.fn(), rollback: jest.fn(),
+        query: jest.fn(async (sql: string) => sql.includes('GET_LOCK') ? [[{ got: 1 }]] : [[]]),
+    }));
+    const getConnection = jest.fn().mockResolvedValueOnce(slots[0]).mockResolvedValueOnce(slots[1])
+        .mockRejectedValue(new Error('trzecie połączenie'));
+    Object.defineProperty(ToolsDb, 'pool', { configurable: true, value: { getConnection } });
+    const results = await Promise.all([1, 2].map(id => withMutableLetter(id, async (lock: unknown) =>
+        db.transaction(async (conn: any) => {
+            expect(conn).toBe(lock);
+            await db.getQueryCallbackAsync('SELECT 1');
+            return conn.threadId;
+        }))));
+    expect(results).toEqual([1, 2]);
+    expect(getConnection).toHaveBeenCalledTimes(2);
+    for (const conn of slots) {
+        expect(conn.release).toHaveBeenCalledTimes(1);
+        expect(conn.commit).toHaveBeenCalledTimes(1);
+        expect(conn.query).toHaveBeenCalledWith('SELECT 1', []);
+    }
 });

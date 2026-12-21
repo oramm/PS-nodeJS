@@ -13,6 +13,8 @@ jest.mock('../../incomingMails/ImapMailboxGateway');
 const actor = { user: { enviId: 7 } } as any;
 const box = { id: 5, project: 'Projekt', address: 'projekt@test.pl' };
 beforeEach(() => {
+    jest.spyOn(require('../../../sbAccess/SbAccessRepository').default.prototype, 'getPersonAccount')
+        .mockResolvedValue({ isActive: true, systemRoleName: 'ENVI_EMPLOYEE' });
     (ToolsDb.transaction as jest.Mock).mockImplementation(fn => fn({}));
     jest.spyOn(NamedLockRepository.prototype, 'tryLock').mockResolvedValue({ conn: {} as any, release: jest.fn() });
     process.env.MAIL_DISPATCH_MAILBOX_IDS = '5';

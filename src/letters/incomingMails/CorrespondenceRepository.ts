@@ -295,11 +295,14 @@ export default class CorrespondenceRepository extends LetterDispatchRepository {
         return new MailboxMessageRepository().statuses(mailboxIds);
     }
 
-    async letters(ids: number[], scope: ProjectScope | undefined, user: UserData | undefined): Promise<{ id: number; number: string; incomingMailId: number }[]> {
+    async letters(ids: number[], scope: ProjectScope | undefined, user: UserData | undefined): Promise<{ id: number; number: string; incomingMailId: number; envelopeLocked?: number }[]> {
         if (!ids.length) return [];
         // Fragment zakresu doklejany po formatowaniu: sformatowany SQL nie przechodzi drugiego formatowania.
         return (await ToolsDb.getQueryCallbackAsync(
-            `${mysql.format('SELECT l.Id AS id, l.Number AS number, l.IncomingMailId AS incomingMailId FROM Letters l WHERE l.IncomingMailId IN (?)', [ids])}
+            `${mysql.format(`SELECT l.Id AS id, l.Number AS number, l.IncomingMailId AS incomingMailId,
+                EXISTS (SELECT 1 FROM MailDispatches d WHERE d.LetterId=l.Id
+                    AND (d.Attempt>0 OR d.State IN ('SENT','SENDING','TO_CLARIFY'))) AS envelopeLocked
+                FROM Letters l WHERE l.IncomingMailId IN (?)`, [ids])}
              AND ${this.letterScope(user, scope)} ORDER BY l.Id`,
         )) as any[];
     }
@@ -367,7 +370,7 @@ export default class CorrespondenceRepository extends LetterDispatchRepository {
     }
 
     async setCase(id: number, caseId: number | null): Promise<void> {
-        await ToolsDb.getQueryCallbackAsync('UPDATE IncomingMails SET CaseId = ? WHERE Id = ?', undefined, [caseId, id]);
+        await ToolsDb.getQueryCallbackAsync('UPDATE IncomingMails SET CaseId = ?, CaseManuallySet=1 WHERE Id = ?', undefined, [caseId, id]);
     }
 
     /** Powiązanie pisma z mailem: tylko pismo bez maila (albo już z tym mailem); 0 wierszy = pismo ma inny mail. */

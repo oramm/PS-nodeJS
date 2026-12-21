@@ -62,7 +62,7 @@ describe('widoczność zlecenia po kontroli roli', () => {
         read.mockReset().mockResolvedValue([]);
         await correspondenceFeed(user, scope, { filter: 'TRASH' });
         const sql = read.mock.calls[0][0];
-        for (const fragment of ["'fromAddress',b.address", "'caseName',assigned.caseName", "'contractName',ctx.Name",
+        for (const fragment of ["'fromAddress',b.address", "'name',assigned.caseName", "'contractName',ctx.Name",
             "ctx.ProjectOurId IN ('A'", "'regardingLetterDescription',work.Description"]) expect(sql).toContain(fragment);
         (MailboxController.readableMailboxIds as jest.Mock).mockResolvedValue([]);
         await correspondenceFeed(user, scope, { filter: 'DRAFTS' });
@@ -85,6 +85,8 @@ describe('widoczność zlecenia po kontroli roli', () => {
         read.mockReset().mockImplementation(async (sql: string, _: unknown, args: number[]) => {
             if (sql.includes('FROM Mailboxes b')) return [box];
             if (sql.includes('SELECT DISTINCT c.ProjectOurId')) return [{ ProjectOurId: 'A' }];
+            if (sql.includes('FROM PersonProjects')) return [{ ProjectOurId: 'A' }];
+            if (sql.includes('JOIN PersonAccounts')) return [{ isActive: 1, systemRoleName: 'ENVI_COOPERATOR' }];
             if (sql.includes('FROM Persons')) return [{ name: 'Jan' }];
             if (sql.includes('FROM Letters_Entities le')) return [];
             if (sql.includes('FROM Letters l WHERE')) {

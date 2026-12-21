@@ -1,3 +1,4 @@
+import { withLockConnection } from '../tools/lockConnection';
 import { DispatchError } from './mailDispatches/dispatchRules';
 import NamedLockRepository, { LockHandle } from '../repositories/NamedLockRepository';
 import LetterDispatchRepository from './LetterDispatchRepository';
@@ -8,11 +9,14 @@ export function assertMutable(state?: string, deleting = false) {
 }
 
 /** Łączy operacje DB i plikowe z przejęciem zlecenia. Nie utrzymuje transakcji podczas pracy z Dyskiem. */
-export async function withMutableLetter<T>(id: number | undefined | null, work: () => Promise<T>, deleting = false): Promise<T> {
+export async function withMutableLetter<T>(id: number | undefined | null, work: (conn?: LockHandle['conn'], state?: string) => Promise<T>, deleting = false, envelope = false): Promise<T> {
     if (id == null) return work();
+    if (!Number.isSafeInteger(Number(id)) || Number(id) <= 0) throw new DispatchError('Nieprawidłowy numer pisma.', 400);
     return withLetterDependencies([Number(id)], async conn => {
-        assertMutable(await LetterDispatchRepository.dispatchState(conn!, id, deleting), deleting);
-        return work();
+        const state = await LetterDispatchRepository.dispatchState(conn!, id, deleting);
+        assertMutable(state, deleting);
+        if (envelope && (state === 'SENT' || state === 'ATTEMPTED')) throw new DispatchError('Kopertą pisma zarządza wysyłka PS.', 409);
+        return withLockConnection(conn!, () => work(conn, state));
     });
 }
 

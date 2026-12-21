@@ -26,6 +26,9 @@ beforeEach(() => {
     });
     conn = {
         query: jest.fn(async (sql: string, params: any[]) => {
+            if (sql.includes('GET_LOCK(?, 0)')) return [[{ got: 1 }]];
+            if (sql.includes('FROM MailDispatches')) return [[]];
+            if (sql.includes('RELEASE_LOCK(?)')) return [[{ released: 1 }]];
             if (sql.includes('GET_LOCK')) { events.push('lock'); return [[{ ok: 1 }]]; }
             if (sql.includes('RELEASE_LOCK')) { events.push('unlock'); return [[]]; }
             if (sql.includes('FROM Letters WHERE')) { expect(params).toEqual([50]); events.push('identity'); return [stored]; }

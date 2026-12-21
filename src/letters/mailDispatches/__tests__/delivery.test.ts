@@ -28,6 +28,8 @@ let mark: jest.SpyInstance;
 let reply: jest.SpyInstance;
 let approval: string;
 const setup = () => {
+    jest.spyOn(require('../../../sbAccess/SbAccessRepository').default.prototype, 'getPersonAccount')
+        .mockResolvedValue({ isActive: true, systemRoleName: 'ENVI_EMPLOYEE' });
     process.env.MAIL_DISPATCH_RECIPIENT_ALLOWLIST = 'a@test.pl';
     process.env.MAIL_DISPATCH_MAILBOX_IDS = '1';
     d = {
@@ -61,7 +63,8 @@ const setup = () => {
         outcome: jest.fn(), history: jest.fn().mockResolvedValue([]), evidence: jest.fn().mockResolvedValue(undefined),
     };
     service = new DeliveryController(repo);
-    jest.spyOn(service as any, 'access').mockResolvedValue(ctx);
+    jest.spyOn(service as any, 'access').mockImplementation(async () => ({ ...ctx }));
+    jest.spyOn(service as any, 'inFolder').mockResolvedValue(true);
     jest.spyOn(service as any, 'current').mockResolvedValue(undefined);
     jest.spyOn(service, 'copyRetries').mockResolvedValue();
     smtp.mockResolvedValue(accepted);
@@ -510,7 +513,7 @@ test.each(['SENT','SENDING','TO_CLARIFY'] as const)('odmowa każdej edycji w sta
 
 test('szkic można edytować', async () => {
     d.state = 'DRAFT';
-    repo.updateDraft = jest.fn().mockResolvedValue(1);
+    repo.updateDraft = jest.fn(async edited => { d = { ...edited, version: 2 }; return 1; });
     await service.save(actor, 9, { version: 1, subject: 'Nowy' });
     expect(repo.updateDraft.mock.calls[0][0].subject).toBe('Nowy');
 });

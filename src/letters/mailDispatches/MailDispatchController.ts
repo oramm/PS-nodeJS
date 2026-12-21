@@ -1,3 +1,5 @@
+import SbAccessRepository from '../../sbAccess/SbAccessRepository';
+import { PROJECT_SCOPED_ROLES, roleReachesRoute } from '../../setup/Sessions/projectScopedPolicy';
 import { AGENT_SYSTEM_EMAIL } from '../../setup/Sessions/agentSystemIdentity';
 import ToolsDb from '../../tools/ToolsDb';
 import { withLetterDependencies } from '../LetterDispatchGuard';
@@ -5,7 +7,7 @@ import BaseController from '../../controllers/BaseController';
 import MailboxController from '../../mailboxes/MailboxController';
 import ProjectScopeGuard from '../../persons/projectAssignments/ProjectScopeGuard';
 import ToolsGd from '../../tools/ToolsGd';
-import { ProjectScope, UserData } from '../../types/sessionTypes';
+import { ProjectScope, SystemRoleName, UserData } from '../../types/sessionTypes';
 import { canDisplayInline } from '../incomingMails/canDisplayInline';
 import { FileContent, fromName, makeProjectFooter } from './dispatchComposer';
 import { Box, checkDrive, Dispatch, Draft, drivePin, DrivePin, isLetterPdf, key, Letter, Location, pdfWarning, Pin, selectPins, suggestCc, view } from './dispatchDraft';
@@ -17,7 +19,7 @@ import Validator from './MailDispatchValidator';
 export type Actor = { user: UserData; scope?: ProjectScope };
 type LinkLabels = Pick<NonNullable<Awaited<ReturnType<MailDispatchRepository['folders']>>>,
     'contractNumber' | 'contractName' | 'caseName' | 'caseNumber'>;
-export type Context = { labels?: LinkLabels; effectiveContractId?: number; detached?: string[]; box: Box; letter?: Letter; regarding?: Letter; caseFolder?: string | null; contractFolder?: string | null; incoming?: Letter; locations: Location[] };
+export type Context = { unavailable?: string[]; labels?: LinkLabels; effectiveContractId?: number; detached?: string[]; box: Box; letter?: Letter; regarding?: Letter; caseFolder?: string | null; contractFolder?: string | null; incoming?: Letter; locations: Location[] };
 const folderOf = (ctx: Context, pin: DrivePin) => pin.source === 'CASE' ? ctx.caseFolder :
     pin.source === 'CONTRACT' ? ctx.contractFolder : (ctx.letter ?? ctx.regarding)?.folder;
 const letterSummary = (letter?: Letter) => letter ? { number: letter.number, description: letter.description } : null;
@@ -106,14 +108,25 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
             if (pin.kind === 'MAIL') {
                 if (!locations.some(l => sameLocation(l, pin))) throw unavailable();
             } else if (checkFiles && !('smtpStartedAt' in d && d.smtpStartedAt)) {
-                const folder = folderOf(ctx, pin);
-                if (!folder && ((pin.source === 'CASE' && !d.caseId) || (pin.source === 'CONTRACT' && !d.contractId))) continue;
-                if (!folder) throw unavailable();
-                const file = await MailDispatchController.withAuth((_, auth) => ToolsGd.getFileOrFolderMetaDataById(auth, pin.gdFileId));
-                if (file.trashed || !file.parents?.includes(folder)) throw unavailable();
+                if (!await this.inFolder(pin, ctx)) {
+                    if (!('state' in d) || d.state !== 'DRAFT') throw unavailable();
+                    (ctx.unavailable ??= []).push(key(pin));
+                }
             }
         }
         return ctx;
+    }
+
+    private async inFolder(pin: DrivePin, ctx: Context) {
+        const folder = folderOf(ctx, pin);
+        if (!folder) return false;
+        try {
+            const file = await MailDispatchController.withAuth((_, auth) => ToolsGd.getFileOrFolderMetaDataById(auth, pin.gdFileId));
+            return !file.trashed && !!file.parents?.includes(folder);
+        } catch (error: any) {
+            if ([403, 404].includes(Number(error.response?.status ?? error.code ?? error.status))) return false;
+            throw error;
+        }
     }
 
     protected async load(actor: Actor, id: unknown, mode: 'normal' | 'restore' | 'remove' | 'edit' = 'normal') {
@@ -145,8 +158,13 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
 
     async get(actor: Actor, id: unknown) {
         const { d, ctx } = await this.load(actor, id);
+        return this.dto(d, ctx, d.state === 'DRAFT' ? await this.warning(d, ctx) : null);
+    }
+
+    private dto(d: Dispatch, ctx: Context, warning: string | null) {
+        const attachments = d.attachments.map(pin => ctx.unavailable?.includes(key(pin)) ? { ...pin, unavailable: true } : pin);
         return {
-            ...view({ ...d, warnings: [...d.warnings, ...(ctx.detached ?? [])] }, d.state === 'DRAFT' ? await this.warning(d, ctx) : null),
+            ...view({ ...d, attachments, warnings: [...d.warnings, ...(ctx.detached ?? [])] }, warning),
             ...ctx.labels, effectiveContractId: ctx.effectiveContractId,
             repliesToLetterId: ctx.incoming ? d.repliesToLetterId : null,
             regardingLetter: letterSummary(ctx.regarding), letter: letterSummary(ctx.letter), repliesToLetter: letterSummary(ctx.incoming),
@@ -200,10 +218,25 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         };
     }
 
+    private async writeActor(actor: Actor, conn: Conn): Promise<Actor> {
+        const account = await new SbAccessRepository().getPersonAccount(actor.user.enviId, conn);
+        const role = account?.systemRoleName as SystemRoleName;
+        if (!account?.isActive || !roleReachesRoute(role, 'POST', '/mailDispatch')) throw unavailable();
+        let scope = actor.scope;
+        if (PROJECT_SCOPED_ROLES.includes(role)) {
+            const rows = await ToolsDb.getQueryCallbackAsync(
+                'SELECT ProjectOurId FROM PersonProjects WHERE PersonId=? LOCK IN SHARE MODE', conn, [actor.user.enviId]) as { ProjectOurId: string }[];
+            const ids = rows.map(row => row.ProjectOurId);
+            scope = { projectOurIds: scope ? scope.projectOurIds.filter(id => ids.includes(id)) : ids };
+        }
+        return { user: { ...actor.user, systemRoleName: role }, scope };
+    }
+
     // Dopiero po operacjach na Dysku. Kontrole SQL i zapis używają tego samego połączenia.
-    private writeDraft<T>(actor: Actor, d: Draft, ctx: Context, write: (conn: Conn) => Promise<T>, previous?: Dispatch) {
+    private writeDraft<T>(actor: Actor, d: Draft, ctx: Context, write: (conn: Conn, current: Actor) => Promise<T>, previous?: Dispatch) {
         return withLetterDependencies([d.letterId, d.regardingLetterId, d.repliesToLetterId], async lockConn => {
             return ToolsDb.transaction<T>(async conn => {
+                actor = await this.writeActor(actor, conn);
                 const ids = await MailboxController.readableMailboxIds(actor.user, { conn, id: d.mailboxId });
                 if (!ids.includes(d.mailboxId) || !dispatchMailboxIds().has(String(d.mailboxId))) throw unavailable();
                 const boxes = await this.repository.boxes([d.mailboxId], conn);
@@ -213,7 +246,8 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
                     now.letter?.folder !== ctx.letter?.folder || now.regarding?.folder !== ctx.regarding?.folder ||
                     now.caseFolder !== ctx.caseFolder ||
                     (d.attachments.some(p => p.kind === 'DRIVE' && p.source === 'CONTRACT') && now.contractFolder !== ctx.contractFolder)) throw conflict();
-                return write(conn);
+                Object.assign(ctx, now);
+                return write(conn, actor);
             }, lockConn, 'start');
         });
     }
@@ -275,7 +309,10 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         }
         Validator.storage(d);
         let id: number;
-        try { id = await this.writeDraft(actor, d, ctx, conn => this.repository.insertDraft(d, actor.user.enviId, conn)); }
+        try { id = await this.writeDraft(actor, d, ctx, (conn, current) => {
+            actor = current;
+            return this.repository.insertDraft(d, actor.user.enviId, conn);
+        }); }
         catch (e: any) {
             if (!letterId || e.code !== 'ER_DUP_ENTRY') throw e;
             const [existing] = await this.repository.find({ letterId });
@@ -286,7 +323,8 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
     }
 
     private async selected(d: Draft, ctx: Context, actor: Actor, selection?: Parameters<typeof selectPins>[2]) {
-        const pins = selectPins(d.attachments, selection?.length ? await this.available(ctx, actor) : [], selection);
+        const needsCatalog = selection?.some(item => item.refresh || !d.attachments.some(pin => key(pin) === item.key));
+        const pins = selectPins(d.attachments, needsCatalog ? await this.available(ctx, actor) : [], selection);
         for (const pin of pins) if (pin.kind === 'DRIVE') await this.current(pin, ctx);
         return pins;
     }
@@ -297,12 +335,17 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         const ctx = await this.access(actor, next, undefined, false, undefined, false);
         next.attachments = d.attachments.filter(p => {
             if (p.kind === 'MAIL') return true;
-            if (p.source === 'CASE') return !!d.caseId && d.caseId === next.caseId;
-            if (p.source === 'CONTRACT') return !!before.contractFolder && before.contractFolder === ctx.contractFolder;
+            if (p.source === 'CASE') return !d.caseId || d.caseId === next.caseId;
+            if (p.source === 'CONTRACT') return !before.contractFolder || before.contractFolder === ctx.contractFolder;
             return d.letterId === next.letterId && (d.regardingLetterId ?? null) === next.regardingLetterId;
         });
         if (b.repliesToLetterId !== undefined) next.warnings = next.warnings.filter(w => w !== CHOOSE_REPLY);
-        next.attachments = await this.selected(next, ctx, actor, b.selection);
+        if (b.selection) next.attachments = await this.selected(next, ctx, actor, b.selection);
+        else {
+            for (const pin of next.attachments) {
+                if (pin.kind === 'DRIVE' && !await this.inFolder(pin, ctx)) (ctx.unavailable ??= []).push(key(pin));
+            }
+        }
         const warning = await this.warning(next, ctx);
         if (b.pdfOlderAck && b.pdfOlderAck !== warning) throw conflict();
         next.pdfOlderAck = (b.pdfOlderAck === undefined ? d.pdfOlderAck : b.pdfOlderAck) === warning ? warning : null;
@@ -310,12 +353,18 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         const content = (v: Draft) => JSON.stringify([v.subject, v.bodyText, v.to, v.cc, v.attachments]);
         try {
             const changed = !d.messageId || content(d) !== content(next);
-            if (await this.writeDraft(actor, next, ctx, conn => this.repository.updateDraft(next, actor.user.enviId, changed, conn), d) !== 1) {
+            const saved = await this.writeDraft(actor, next, ctx, async conn => {
+                if (await this.repository.updateDraft(next, actor.user.enviId, changed, conn) !== 1) return null;
+                const [row] = await this.repository.find({ id: d.id }, conn);
+                if (row?.state !== 'DRAFT' || row.version !== d.version + 1) throw conflict();
+                return row;
+            }, d);
+            if (!saved) {
                 await this.load(actor, d.id, 'remove');
                 throw conflict();
             }
+            return this.dto(saved, ctx, warning);
         } catch (e: any) { if (e.code === 'ER_DUP_ENTRY') throw conflict(); throw e; }
-        return this.get(actor, d.id);
     }
     async remove(actor: Actor, id: unknown, version: unknown) {
         const { d } = await this.load(actor, id, 'remove');
@@ -331,7 +380,10 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         const { d, ctx } = await this.load(actor, id, 'restore');
         if (d.version !== Validator.id(version) || d.state !== 'DRAFT') throw conflict();
         try {
-            if (await this.writeDraft(actor, d, ctx, conn => this.repository.restoreDraft(d, conn)) !== 1) throw conflict();
+            if (await this.writeDraft(actor, d, ctx, (conn, current) => {
+                actor = current;
+                return this.repository.restoreDraft(d, conn);
+            }) !== 1) throw conflict();
         } catch (e: any) {
             if (e.code === 'ER_DUP_ENTRY' || e.code === 'ER_NO_REFERENCED_ROW_2') throw conflict();
             throw e;
@@ -358,6 +410,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         Validator.version(d, version, false);
         const pin = d.attachments[Validator.index(index)];
         if (!pin) throw unavailable();
+        if (ctx.unavailable?.includes(key(pin))) throw unavailable();
         const file = await this.content(pin, ctx);
         return { ...file, inline: canDisplayInline(file.contentType, file.content) };
     }

@@ -143,7 +143,8 @@ export default class MailboxMessageRepository extends NamedLockRepository {
     async partialUids(conn: Conn, mailboxId: number, folder: string, uidValidity: string, limit: number): Promise<number[]> {
         const rows = (await ToolsDb.getQueryCallbackAsync(
             `SELECT mm.Uid FROM MailboxMessages mm JOIN IncomingMails im ON im.Id = mm.IncomingMailId
-             WHERE mm.MailboxId = ? AND mm.Folder = ? AND mm.UidValidity = ? AND mm.DeletedAt IS NULL AND im.SyncStatus = 'PARTIAL'
+             WHERE mm.MailboxId = ? AND mm.Folder = ? AND mm.UidValidity = ? AND mm.DeletedAt IS NULL AND (im.SyncStatus = 'PARTIAL'
+                OR (im.SyncStatus='COMPLETE' AND im.OriginalMessageId IS NULL AND im.MessageId LIKE '%@ps.collision>'))
              ORDER BY mm.RetriedAt IS NOT NULL, mm.RetriedAt, mm.Uid LIMIT ?`,
             conn,
             [mailboxId, folder, uidValidity, limit],

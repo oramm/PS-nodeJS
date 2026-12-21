@@ -1941,3 +1941,10 @@ Copy the block below for each new change:
 - Weryfikacja offline (`YARN_IGNORE_ENGINES=true`): `yarn --no-default-rc jest src/pomoc --runInBand` — 40/40 testów, 2 zestawy (14 nowych przypadków); `yarn --no-default-rc tsc --noEmit` — 0 błędów; `yarn --no-default-rc jest --silent` — 3017 zaliczonych, 5 pominiętych, 216 zestawów zaliczonych i 2 pominięte. Ręczny przegląd końcowego diffu bez ustaleń blokujących; `git diff --check` PASS.
 
 - 2026-12-18, produkcja envi-konsulting.kylos.pl/envikons_myEnvi. Zastosowano wyłącznie src/sbAccess/migrations/008_sb_conflicts.sql. Odczyt po migracji potwierdził 9 kolumn, klucz główny i 2 klucze obce. 116 migracji, 0 oczekujących, 0 rozbieżności. Kopia definicji tabel i rejestru migracji w C:/systems-dev/ps-envi/backups/pre-sb008-20261218-2156-schema.json. Bez eksportu danych osób. Przy wycofaniu przywrócić kod PS, pozostawić tabelę i zgłoszenia. Bez nowych zmiennych środowiska.
+
+### KORESPONDENCJA-4 / 011 po 010
+
+- [ ] Zabezpiecz IncomingMails i MailboxMessages, zatrzymaj synchronizację. Porównaj wynik przed i po 011_mail_decisions.sql.
+  `SELECT SyncStatus, COUNT(*) FROM IncomingMails WHERE OriginalMessageId IS NULL AND MessageId LIKE '%@ps.collision>' GROUP BY SyncStatus`
+- [ ] Sprawdź liczbę wiadomości i położeń. Pozostałe kolizje są chronione, aktywne UID wracają w ograniczonej kolejce ponowień. Brak położenia wymaga weryfikacji źródła. Nie odtwarzaj historycznych decyzji o odpięciu z samego NULL.
+- [ ] Na klonie sprawdź ręczne B → brak i spóźnioną kopię A. Przed 011_down zabezpiecz CaseManuallySet, wycofaj kod zależny od kolumny. Oryginały pozostają w kolumnie 010.

@@ -1029,7 +1029,13 @@ export default class LettersController extends BaseController<
         fieldsToUpdate?: string[],
         auth?: OAuth2Client
     ): Promise<void> {
-        return withMutableLetter(letter.id, async () => {
+        return withMutableLetter(letter.id, async (_conn, state) => {
+            if (state === 'SENT' || state === 'ATTEMPTED') {
+                // Kopia może zostać potwierdzona w trakcie edycji. Nie zapisuj starej koperty z DTO.
+                delete letter.incomingMailId;
+                fieldsToUpdate = fieldsToUpdate?.filter(field => field.toLowerCase() !== 'incomingmailid');
+                if (fieldsToUpdate?.length === 0) return;
+            }
             return await this.withAuth<void>(
                 async (
                     instance: LettersController,

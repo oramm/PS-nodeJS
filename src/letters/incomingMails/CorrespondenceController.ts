@@ -1,3 +1,4 @@
+import { caseLabel } from './caseLabel';
 import { canDisplayInline } from './canDisplayInline';
 export { canDisplayInline } from './canDisplayInline';
 import { withMutableLetter } from '../LetterDispatchGuard';
@@ -31,7 +32,7 @@ export type CorrespondenceDeps = {
     repo: Pick<CorrespondenceRepository, keyof CorrespondenceRepository>;
     readableMailboxIds: (user?: UserData) => Promise<number[]>;
     connect: MailGatewayFactory;
-    transaction: <T>(work: (conn: mysql.PoolConnection) => Promise<T>) => Promise<T>;
+    transaction: <T>(work: (conn: mysql.PoolConnection) => Promise<T>, lock?: mysql.PoolConnection) => Promise<T>;
     scope: Pick<typeof ProjectScopeGuard, 'assertCaseInScope'>;
 };
 
@@ -57,14 +58,6 @@ const parseAttachments = (json: string | null): AttachmentMeta[] => {
 
 const isPdf = (a: AttachmentMeta) => a.contentType === 'application/pdf' || /\.pdf$/i.test(a.filename);
 
-function caseLabel(row: any): string {
-    const base = `${row.folderNumber} ${row.typeName}`;
-    if (row.isUnique) return base;
-    const num = (n: number | null) => (!n ? '00' : n < 10 ? `0${n}` : String(n));
-    const display = row.parentNumber !== null && row.parentNumber !== undefined ? `S${num(row.parentNumber)}.${num(row.subCaseNumber ?? row.number)}` : `S${num(row.number)}`;
-    return `${base} | ${display} ${row.name ?? ''}`.trim();
-}
-
 /** Czas ostatniej próby i ostatniej zakończonej synchronizacji; "Zsynchronizowano" ekran pokazuje tylko z drugiego. */
 const syncTimes = (state?: { lastAttemptAt: Date | null; lastSuccessAt: Date | null }) => ({
     lastAttemptAt: state?.lastAttemptAt ? new Date(state.lastAttemptAt).toISOString() : null,
@@ -78,7 +71,7 @@ const defaultDeps = (): CorrespondenceDeps => ({
     repo: new CorrespondenceRepository(),
     readableMailboxIds: (user) => MailboxController.readableMailboxIds(user),
     connect: connectMailbox,
-    transaction: (work) => ToolsDb.transaction(work),
+    transaction: (work, lock) => ToolsDb.transaction(work, lock, 'start'),
     scope: ProjectScopeGuard,
 });
 
@@ -250,7 +243,7 @@ export default class CorrespondenceController {
                     lastError: state?.error ?? null,
                 },
                 ...(row.regardingLetterId && { _regardingLetter: { id: row.regardingLetterId, number: row.regardingLetterNumber } }),
-                _letters: letters.filter((l) => l.incomingMailId === row.id).map((l) => ({ id: l.id, number: l.number })),
+                _letters: letters.filter((l) => l.incomingMailId === row.id).map((l) => ({ id: l.id, number: l.number, envelopeLocked: !!l.envelopeLocked })),
                 // fromLetter: sprawa wynika z pisma - odpiąć ją można tylko w piśmie, nie w mailu.
                 _case: caseRow ? { id: caseRow.id, name: caseRow.name, _typeFolderNumber_TypeName_Number_Name: caseLabel(caseRow), fromLetter: !row.caseId } : null,
                 // Adresaci i numer kopii OUT, na której stoi propozycja - potwierdzenie odsyła ten numer (r5 B3).
@@ -371,7 +364,7 @@ export default class CorrespondenceController {
         const readable = await this.deps.readableMailboxIds(user);
         if (!(await repo.visibleMessage(id, readable))) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
         await this.requireLetter(letterId, user, scope);
-        return withMutableLetter(letterId, () => this.deps.transaction(async conn => {
+        return withMutableLetter(letterId, lock => this.deps.transaction(async conn => {
             await this.requireLetter(letterId, user, scope, conn);
             if (unlink) {
                 // Odpiąć wolno tylko pismo powiązane z TĄ wiadomością.
@@ -382,7 +375,7 @@ export default class CorrespondenceController {
                 throw new CorrespondenceError('To pismo ma już powiązany inny mail.', 409);
             }
             return { id, letterId, linked: !unlink };
-        }));
+        }, lock), false, true);
     }
     static setLetter(user: UserData | undefined, scope: ProjectScope | undefined, id: number, body: unknown) {
         return this.shared.setLetter(user, scope, id, body);
@@ -396,7 +389,7 @@ export default class CorrespondenceController {
         const { letterId, mailboxId, locationId } = CorrespondenceValidator.confirmRequest(body);
         const readable = await this.deps.readableMailboxIds(user);
         await this.requireLetter(letterId, user, scope);
-        return withMutableLetter(letterId, async () => {
+        return withMutableLetter(letterId, async lock => {
             return this.deps.transaction(async (conn) => {
                 const { repo } = this.deps;
                 await this.requireLetter(letterId, user, scope, conn);
@@ -424,8 +417,8 @@ export default class CorrespondenceController {
                     throw new CorrespondenceError(`Dopasowanie pisma do maila nie jest już jednoznaczne (${match.reasons.join(' ')}). Odśwież widok.`, 409);
                 await repo.markSent(conn, letterId, id, day, user!.enviId);
                 return { id, letterId, status: 'Wysłany', registrationDate: day, alreadyConfirmed: false };
-            });
-        });
+            }, lock);
+        }, false, true);
     }
     static confirmSent(user: UserData | undefined, scope: ProjectScope | undefined, id: number, body: unknown) {
         return this.shared.confirmSent(user, scope, id, body);

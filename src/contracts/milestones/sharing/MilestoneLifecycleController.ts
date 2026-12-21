@@ -1,3 +1,4 @@
+import { lockConnection } from '../../../tools/lockConnection';
 import { AsyncLocalStorage } from 'async_hooks';
 import type { PoolConnection } from 'mysql2/promise';
 import ToolsDb from '../../../tools/ToolsDb';
@@ -45,7 +46,8 @@ export default class MilestoneLifecycleController {
         queue = new Promise<void>(resolve => { done = resolve; });
         await previous;
         let conn: PoolConnection;
-        try { conn = await ToolsDb.pool.getConnection(); }
+        const borrowed = lockConnection();
+        try { conn = borrowed ?? await ToolsDb.pool.getConnection(); }
         catch (error) { done(); throw error; }
         let locked = false, inTransaction = false, discarded = false, committed = false;
         const context = { active: true, transaction };
@@ -74,7 +76,7 @@ export default class MilestoneLifecycleController {
                 if (!discarded) {
                     try {
                         if (locked) await repository.release(conn);
-                        conn.release();
+                        if (!borrowed) conn.release();
                     } catch (error) {
                         discard();
                         // A confirmed commit already contains the receipt. Preserve its successful result.

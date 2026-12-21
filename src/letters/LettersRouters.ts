@@ -26,6 +26,16 @@ const uploadLetters = multer({ storage: multer.memoryStorage() });
 app.post('/contractsLetters', async (req: Request, res: Response, next) => {
     try {
         if (!req.session.userData) throw new Error('Użytkownik niezalogowany');
+        const ids = req.parsedBody.draftCountIds;
+        if (ids !== undefined) {
+            if (!Array.isArray(ids) || ids.length > 1000 || ids.some(id => !Number.isSafeInteger(id) || id <= 0)) {
+                res.status(400).send({ errorMessage: 'Nieprawidłowa lista pism.' });
+                return;
+            }
+            const rows = [...new Set<number>(ids)].map(id => ({ id }));
+            res.send(await withDraftCounts(rows, req.session.userData, req.projectScope));
+            return;
+        }
         const orConditions = req.parsedBody.orConditions;
         const result = await LettersController.find(
             orConditions,
