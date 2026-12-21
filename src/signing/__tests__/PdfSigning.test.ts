@@ -386,6 +386,37 @@ describe('PDF signing - prepare / finalize / validate (software key, no card)', 
         });
     });
 
+    describe('author metadata', () => {
+        it('sets Author ENVI in Info and XMP before signing, keeping the title', async () => {
+            const source = await PDFDocument.load(letter);
+            source.setAuthor('Jan Testowy');
+            source.setTitle('Pismo testowe');
+            const xmp = '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+                + '<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:pdf="http://ns.adobe.com/pdf/1.3/">'
+                + '<dc:creator><rdf:Seq><rdf:li>Jan Testowy</rdf:li></rdf:Seq></dc:creator><pdf:Author>Jan Testowy</pdf:Author>'
+                + '</rdf:Description></rdf:RDF></x:xmpmeta>';
+            source.catalog.set(PDFName.of('Metadata'), source.context.register(
+                source.context.flateStream(xmp, { Type: 'Metadata', Subtype: 'XML' })));
+            const { signed } = await signFully(Buffer.from(await source.save()));
+
+            expect(validate(signed).valid).toBe(true);
+            const doc = await PDFDocument.load(signed, { updateMetadata: false });
+            expect(doc.getAuthor()).toBe('ENVI');
+            expect(doc.getTitle()).toBe('Pismo testowe');
+            const stream = doc.context.lookup(doc.catalog.get(PDFName.of('Metadata'))) as PDFRawStream;
+            const text = Buffer.from(decodePDFRawStream(stream).decode()).toString('utf8');
+            expect(text).toContain('<rdf:li>ENVI</rdf:li>');
+            expect(text).toContain('<pdf:Author>ENVI</pdf:Author>');
+            expect(signed.includes('Jan Testowy')).toBe(false);
+        });
+
+        it('does not touch the author when adding a further signature', async () => {
+            const { signed } = await signFully(letter);
+            const again = await prepare(signed, identity.chainDer, 'none', { now: NOW });
+            expect(again.preparedPdf.subarray(signed.length).includes('/Author')).toBe(false);
+        });
+    });
+
     describe('inputs that must be refused', () => {
         it('prepares a further signature without changing the signed revision', async () => {
             const { signed } = await signFully(letter);
@@ -504,8 +535,8 @@ describe('further PDF signatures', () => {
 
     describe('append-only signing', () => {
         it.each([
-            ['none', '302f2d90ea5e2ced7c8858c7c7c098e831a1dcc4b3d0c3849a0181f5c2c66ee8'],
-            ['graphic', 'cd8c0fb337530be9b554fd3e2e5b63c122bf549a1acea63c91262c0a780564b5'],
+            ['none', '585399ae3472813476feef58793235cd41ebb8c3f4c48e094c57eb4fc5f37e4f'],
+            ['graphic', '81b7d6928b7e460389844fb5cd653a69206667901dda8acf8c8b6d60a6033eaf'],
         ])('keeps unsigned prepared bytes identical to HEAD with %s', async (mode, expected) => {
             const doc = await PDFDocument.create();
             doc.addPage([595, 842]);
@@ -515,7 +546,7 @@ describe('further PDF signatures', () => {
             expect(input.includes('/ByteRange')).toBe(false);
             const placement = mode === 'none' ? 'none' : { page: 1, rect: { x: 400, y: 50, width: 160, height: 50 } };
             const result = await prepare(input, first.chainDer, placement, { now: NOW });
-            // SHA-256 of prepare() at HEAD 658d0ab, checked against the same fixture and PKI in scratch.
+            // SHA-256 of prepare() at HEAD 658d0ab plus Author ENVI (2026-12-21); without it the old pins still match.
             expect(sha256(result.preparedPdf).toString('hex')).toBe(expected);
         });
 

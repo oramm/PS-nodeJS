@@ -9,8 +9,10 @@ import {
     PDFName,
     PDFNumber,
     PDFObject,
+    PDFRawStream,
     PDFRef,
     PDFString,
+    decodePDFRawStream,
 } from 'pdf-lib';
 import {
     assembleCms,
@@ -415,6 +417,28 @@ async function appendRevision(
     return { pdf: Buffer.concat(chunks), signatureStart, signatureEnd };
 }
 
+// Owner decision 2026-12-21: a PDF signed by ENVI carries Author = ENVI, because its metadata reaches clients.
+// Only for an unsigned PDF (full rewrite): editing an already signed one would invalidate its signature.
+const PDF_AUTHOR = 'ENVI';
+
+function setEnviAuthor(pdfDoc: PDFDocument): void {
+    pdfDoc.setAuthor(PDF_AUTHOR);
+    // Readers prefer XMP dc:creator over Info /Author, so a Word export would still show the old author.
+    const ref = pdfDoc.catalog.get(PDFName.of('Metadata'));
+    const stream = ref && pdfDoc.context.lookup(ref);
+    if (!(stream instanceof PDFRawStream)) return;
+    const xmp = Buffer.from(decodePDFRawStream(stream).decode()).toString('utf8');
+    const creator = `<dc:creator><rdf:Seq><rdf:li>${PDF_AUTHOR}</rdf:li></rdf:Seq></dc:creator>`;
+    const updated = xmp
+        .replace(/<dc:creator\b[^>]*\/>|<dc:creator\b[^>]*>[\s\S]*?<\/dc:creator>/g, creator)
+        .replace(/\bdc:creator="[^"]*"/g, `dc:creator="${PDF_AUTHOR}"`)
+        .replace(/<pdf:Author>[\s\S]*?<\/pdf:Author>/g, `<pdf:Author>${PDF_AUTHOR}</pdf:Author>`)
+        .replace(/\bpdf:Author="[^"]*"/g, `pdf:Author="${PDF_AUTHOR}"`);
+    if (updated === xmp) return;
+    const metadata = pdfDoc.context.stream(Buffer.from(updated, 'utf8'), { Type: 'Metadata', Subtype: 'XML' });
+    pdfDoc.catalog.set(PDFName.of('Metadata'), pdfDoc.context.register(metadata));
+}
+
 async function checkIncrement(pdf: Buffer, pages: number, fieldName: string, widgetRef: PDFRef): Promise<void> {
     const loading = loadPdfjs().getDocument({ data: new Uint8Array(pdf), isEvalSupported: false, verbosity: 0 });
     let doc: any;
@@ -590,6 +614,7 @@ export async function prepare(
         );
         pdfDoc.setModificationDate(now);
         pdfDoc.setProducer('PS ENVI');
+        setEnviAuthor(pdfDoc);
         const saved = Buffer.from(
             await pdfDoc.save({ useObjectStreams: false, updateFieldAppearances: false }),
         );
