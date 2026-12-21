@@ -1,3 +1,9 @@
+## 2026-12-21 – ODBIORY – odczyt kontraktów i przetargów
+
+- Bez migracji PS, zmiany zależności i klienta PS. Lokalnie yarn typecheck i yarn test fidmanWorkspace fidmanPilot agentRouteTable agentAccessMap --runInBand.
+- Najpierw wydanie zgodnego API FIDmana, potem PS przez WYDA. Na Heroku pozostawić FIDMAN_WORKSPACE_READ=0 do odrębnej zgody na aktywację. Zweryfikować adres FIDMAN_SYNC_BASE_URL i obecność FIDMAN_SYNC_TOKEN bez wyświetlania jego wartości.
+- Po zgodzie ustawić FIDMAN_WORKSPACE_READ=1, odświeżyć mapy SB, sprawdzić dozwolony kontrakt i przetarg oraz odmowę osobie bez aktywnego konta lub roli. Wyłączenie przez 0 i odświeżenie map. Pilot i Nysa mają oddzielne przełączniki.
+
 ## 2026-12-19 – EAG-FID – uruchomienie Nysy
 
 - Bez zmian schematu PS, zależności i klienta PS. Lokalnie uruchomić yarn typecheck oraz yarn test fidmanStart agentRouteTable agentAccessMap --runInBand.

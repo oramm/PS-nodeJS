@@ -58,6 +58,25 @@ const input = (extra: Partial<AgentAccessInput> = {}): AgentAccessInput => ({
 const system = (map: ReturnType<typeof agentAccessMap>, name: string) => map.systems.find((s) => s.system === name)!;
 
 describe('AGD-2: mapa dostępów agenta osoby', () => {
+    it('odczyt FIDmana wymaga roli ENVI, uprawnień PS i flagi konta', () => {
+        const previous = process.env.FIDMAN_WORKSPACE_READ;
+        try {
+            process.env.FIDMAN_WORKSPACE_READ = '1';
+            for (const role of ['ADMIN', 'ENVI_MANAGER', 'ENVI_EMPLOYEE', 'ENVI_COOPERATOR', undefined]) {
+                for (const enabled of [true, false]) {
+                    const value = input({ activeFidmanRole: role, fidmanEnabled: enabled });
+                    value.levels.psDb = 'ro';
+                    const map = agentAccessMap(value);
+                    const allowed = enabled && !!role && role !== 'ENVI_COOPERATOR';
+                    expect(map.psRoutes.routes.some(r => r.path.includes('fidmanWorkspace') && r.allowed)).toBe(allowed);
+                    expect(system(map, 'fidman').sentence.includes('fidmanWorkspace')).toBe(allowed);
+                }
+            }
+        } finally {
+            if (previous === undefined) delete process.env.FIDMAN_WORKSPACE_READ;
+            else process.env.FIDMAN_WORKSPACE_READ = previous;
+        }
+    });
     it('osoba bez poziomów: baza PS i zapis "nie ma" z imionami osób, które nadają poziomy; zero tras', () => {
         const map = agentAccessMap(input());
         for (const name of ['psRead', 'psWrite']) {

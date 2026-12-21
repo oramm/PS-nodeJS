@@ -177,6 +177,7 @@ export default class SbAccessController {
             hasCostInvoiceAccess,
             finEnabled: !!psAccount?.finEnabled,
             fidmanEnabled: !!psAccount?.fidmanEnabled,
+            activeFidmanRole: account?.isActive && psAccount?.isActive ? account.systemRoleName : null,
             mailboxes,
             // Ta sama reguła co canManage: rola kierownicza i znacznik (role liczone z bazy, nie z sesji).
             sbManagers: names(givers.filter((g) => g.canManageSb && sbManagerRoles.has(g.systemRoleName))),

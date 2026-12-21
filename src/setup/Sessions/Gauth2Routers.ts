@@ -1,3 +1,4 @@
+import { fidmanWorkspace, workspaceRoleEnabled } from '../../sbAccess/fidmanWorkspace';
 import { fidmanStart, nysaStartMode } from '../../sbAccess/fidmanStart';
 import { nysaContractLinked } from '../../sbAccess/FidmanStartRepository';
 import PersonRepository from '../../persons/PersonRepository';
@@ -46,6 +47,15 @@ async function hasFidmanAccount(id: number) {
     return !!(await new PersonRepository().getPersonAccountV2(id))?.fidmanEnabled;
 }
 
+async function activeFidmanAccount(id: number) {
+    const account = await new PersonRepository().getPersonAccountV2(id);
+    return !!(account?.isActive && account.fidmanEnabled);
+}
+
+app.get('/fidmanWorkspace/:kind/:id/:section/:offset', fidmanWorkspace({
+    enabled: activeFidmanAccount, target: () => Setup.FidmanSync, send: (...args) => fetch(...args),
+}));
+
 const startNysa = fidmanStart({
     enabled: hasFidmanAccount, linked: nysaContractLinked,
     target: () => Setup.FidmanSync, send: (...args) => fetch(...args),
@@ -77,7 +87,9 @@ app.get('/agentRoutes', async (req: Request, res: Response, next) => {
         const nysa = nysaStartMode(userData.enviId);
         const account = !!(contracts || nysa) && await hasFidmanAccount(userData.enviId);
         const owner = contracts && account;
-        res.send({ psDb, administrator: AGENT_ADMINISTRATOR, routes: agentRoutesFor(psDb, !!owner, documentPilotEnabled(contracts, userData.enviId), proposalsEnabled(userData.enviId), !!nysa && account) });
+        const workspace = workspaceRoleEnabled(userData.systemRoleName) &&
+            ['ro', 'rw'].includes(userData.personAgentPsDb ?? '') && await activeFidmanAccount(userData.enviId);
+        res.send({ psDb, administrator: AGENT_ADMINISTRATOR, routes: agentRoutesFor(psDb, !!owner, documentPilotEnabled(contracts, userData.enviId), proposalsEnabled(userData.enviId), !!nysa && account, workspace) });
     } catch (error) {
         next(error);
     }

@@ -1,0 +1,86 @@
+import type {Request,Response as ExpressResponse} from 'express';
+import { fidmanWorkspace, workspaceRoleEnabled } from '../fidmanWorkspace';
+import { agentRoutesFor, agentRefusalReason } from '../../setup/Sessions/agentRouteTable';
+
+const previous = process.env.FIDMAN_WORKSPACE_READ;
+beforeEach(() => { process.env.FIDMAN_WORKSPACE_READ = '1'; });
+afterEach(() => {
+    if (previous === undefined) delete process.env.FIDMAN_WORKSPACE_READ;
+    else process.env.FIDMAN_WORKSPACE_READ = previous;
+});
+
+const row = {reference:'P1', name:'Obiekt', state:null, projectNumber:1};
+const page = {kind:'tender', id:48, section:'tender', offset:30, total:31, items:[row]};
+const user = {isPersonAgent:true, enviId:22, systemRoleName:'ENVI_EMPLOYEE', personAgentPsDb:'ro'};
+const params = {kind:'tender', id:'48', section:'tender', offset:'30'};
+
+async function run(changes: {
+    query?:Partial<typeof params>; who?:Partial<typeof user>; enabled?:boolean; machine?:boolean;
+    method?:string; body?:unknown; status?:number; baseUrl?:string; key?:string;
+} = {}) {
+    const req = {
+        method:changes.method ?? 'GET', params:{...params,...changes.query},
+        headers:{'x-envi-sb-agent-key':changes.key ?? 'fixture','x-ps-person-id':'1','x-ps-system-role':'ADMIN'},
+        session:{userData:{...user,...changes.who}},
+    } as unknown as Request;
+    const res = { locals:{authenticatedMachine:changes.machine??true}, setHeader:jest.fn(),
+        status:jest.fn().mockReturnThis(), send:jest.fn() };
+    const send = jest.fn(async (_url: unknown, _options?:RequestInit) =>
+        new Response(JSON.stringify(changes.body??page),{status:changes.status??200}));
+    const target = () => ({baseUrl:changes.baseUrl??'https://nowy.fidman.eu',token:'test-only'});
+    await fidmanWorkspace({enabled:async id=>id===22&&(changes.enabled??true), send, target})(req,res as unknown as ExpressResponse);
+    return {res,send};
+}
+
+test('tylko aktywna flaga, pracownicy i autoryzowany odczyt', async()=>{
+    const route = '/fidmanWorkspace/tender/48/tender/30';
+    expect(agentRefusalReason('ro','GET',route)).toBeUndefined();
+    expect(agentRefusalReason('rw','POST',route)).toBeTruthy();
+    for(const level of ['ro','rw'] as const) {
+        expect(agentRoutesFor(level).some(r=>r.path.includes('fidmanWorkspace'))).toBe(false);
+        expect(agentRoutesFor(level,false,false,false,false,true).filter(r=>r.path.includes('fidmanWorkspace')&&r.allowed)).toHaveLength(1);
+    }
+    for(const value of ['0','true','']) {
+        process.env.FIDMAN_WORKSPACE_READ=value;
+        expect(workspaceRoleEnabled('ADMIN')).toBe(false);
+        expect((await run()).send).not.toHaveBeenCalled();
+    }
+});
+
+test('tożsamość z sesji i zgodność całej strony',async()=>{
+    for(const systemRoleName of ['ADMIN','ENVI_MANAGER','ENVI_EMPLOYEE']) {
+        const {send,res}=await run({who:{systemRoleName}});
+        expect(send).toHaveBeenCalledWith('https://nowy.fidman.eu/api/ps-sync/workspace/tender/48/tender/30',
+            expect.objectContaining({method:'GET',redirect:'error',headers:{
+                Authorization:'Bearer test-only','X-PS-Person-Id':'22','X-PS-System-Role':systemRoleName,
+            }}));
+        expect(res.send).toHaveBeenCalledWith(page);
+    }
+    const contract={...page,kind:'contract',section:'objects',items:[{id:'a',kind:'network',name:'P1',code:null}]};
+    expect((await run({query:{kind:'contract',section:'objects'},who:{personAgentPsDb:'rw'},body:contract})).res.send).toHaveBeenCalledWith(contract);
+});
+
+test('brak trasy, klucza, roli, aktywnego konta lub poprawnego identyfikatora blokuje wywołanie',async()=>{
+    for(const input of [{method:'POST'},{method:'HEAD'},{machine:false},{key:''},{enabled:false},
+        {who:{isPersonAgent:false}},{who:{personAgentPsDb:'none'}},{who:{systemRoleName:'ENVI_COOPERATOR'}},
+        {query:{id:'0'}},{query:{id:'01'}},{query:{offset:'-1'}},{query:{offset:'1.0'}},
+        {query:{section:'contract'}},{query:{kind:'contract'}},{query:{kind:'contract',section:'__proto__'}}]){
+        const {res,send}=await run(input);
+        expect(send).not.toHaveBeenCalled();
+        expect(res.status).toHaveBeenCalledWith(403);
+    }
+    expect((await run({baseUrl:'https://example.org'})).send).not.toHaveBeenCalled();
+    const denied=await run({status:403});
+    expect(denied.res.status).toHaveBeenCalledWith(403);
+    expect(denied.send).toHaveBeenCalledTimes(1);
+});
+
+test('błędny kontekst i nadmiarowe dane nie trafiają do odpowiedzi',async()=>{
+    for(const body of [{...page,id:2},{...page,kind:'contract'},{...page,section:'prices'},{...page,offset:0},
+        {...page,total:33},{...page,items:Array(31).fill(row),total:61},{...page,secret:'x'},
+        ...[{name:'x'},{...row,secret:'x'},{...row,name:['x']},{...row,name:'x'.repeat(251)}].map(item=>({...page,items:[item]}))]){
+        const {res}=await run({body});
+        expect(res.status).toHaveBeenCalledWith(503);
+        expect(res.send).toHaveBeenCalledWith({errorMessage:expect.any(String)});
+    }
+});
