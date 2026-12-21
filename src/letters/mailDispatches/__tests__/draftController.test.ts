@@ -1,3 +1,4 @@
+import { connectMailbox } from '../../incomingMails/ImapMailboxGateway';
 import Controller from '../MailDispatchController';
 import MailboxController from '../../../mailboxes/MailboxController';
 import { ready } from '../dispatchRules';
@@ -50,4 +51,39 @@ test('odpowiedź nie użyje innej czytelnej skrzynki niż położenie źródła'
     const controller = new Controller(repo as any);
     await expect(controller.createDraft(actor, { kind: 'REPLY', sourceMailId: 7, mailboxId: 5 })).rejects.toMatchObject({ status: 404 });
     expect(repo.locations).toHaveBeenCalledWith(7, 5);
+});
+
+test.each([
+    ['OUT', 'REPLY', ['anna@test.pl'], []],
+    ['OUT', 'REPLY_ALL', ['anna@test.pl'], ['dw@test.pl']],
+    ['OUT', 'FORWARD', [], []],
+    ['IN', 'REPLY', ['kontakt@test.pl'], []],
+    ['IN', 'REPLY_ALL', ['kontakt@test.pl'], ['anna@test.pl', 'dw@test.pl']],
+] as const)('szkic %s %s zachowuje właściwych adresatów', async (direction, kind, to, cc) => {
+    const other = { ...box, id: 6, address: 'inne@test.pl' };
+    (MailboxController.readableMailboxIds as jest.Mock).mockResolvedValue([5, 6]);
+    (connectMailbox as jest.Mock).mockResolvedValue({
+        openReadOnly: async () => ({ uidValidity: '1' }), logout: jest.fn(), downloadRaw: async () => Buffer.from('abc'),
+        fetchMeta: async () => [{ uid: 1, bodyStructure: { type: 'text/plain', size: 3 }, envelope: {
+            messageId: '<m@test.pl>', from: [{ address: direction === 'OUT' ? box.address : 'a@test.pl' }],
+            replyTo: [{ address: direction === 'OUT' ? box.address : 'kontakt@test.pl' }],
+            to: [{ address: box.address }, { address: 'anna@test.pl' }],
+            cc: [...(direction === 'OUT' ? [{ address: other.address.toUpperCase() }] : []), { address: 'dw@test.pl' }]
+        } }]
+    });
+    let saved: any;
+    const controller = new Controller({
+        boxes: async () => [box], mailboxAddresses: async (ids: number[]) => {
+            expect(ids).toEqual([5, 6]);
+            return [box.address, other.address];
+        }, person: async () => ({ name: 'Jan', phone: null }),
+        locations: async () => [{ direction, uid: 1, uidValidity: '1', mailboxId: 5, sourceMailId: 7 }],
+        insertDraft: async (draft: object) => {
+            saved = { ...draft, id: 1, state: 'DRAFT', version: 1, attempt: 0 };
+            return 1;
+        }, find: async () => [saved],
+    } as any);
+    const draft = await controller.createDraft(actor, { kind, sourceMailId: 7, mailboxId: 5 });
+    expect(draft.to.map(a => a.address)).toEqual(to);
+    expect(draft.cc.map(a => a.address)).toEqual(cc);
 });

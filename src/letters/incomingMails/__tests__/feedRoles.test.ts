@@ -74,7 +74,10 @@ describe('widoczność zlecenia po kontroli roli', () => {
             throw new Error(sql);
         });
         query.mockReset().mockImplementation(async (sql: string) => {
-            if (sql.includes('FROM MailDispatchAttempts WHERE DispatchId')) return [[{ attempt: 1, resolutionNote: dispatch.ResolutionNote }]];
+            if (sql.includes('FROM MailDispatchAttempts WHERE DispatchId')) {
+                expect(sql).toContain('p.Id=ResolvedBy');
+                return [[{ attempt: 1, resolvedByName: 'Jan Test', resolutionNote: dispatch.ResolutionNote }]];
+            }
             if (!sql.startsWith('SELECT d.*')) throw new Error(sql);
             // Nawet dla niewidocznego pisma zwróć zlecenie do sprawdzenia przez kontroler.
             return [[{ ...dispatch }]];
@@ -108,7 +111,7 @@ describe('widoczność zlecenia po kontroli roli', () => {
         missingEntity = undefined;
         const data = { id: 2, bodyText: 'treść', to: [{ address: box.address }], cc: [], sentAt: row.SentAt };
         const projects = reason === 'projekt B' ? ['A', 'B'] : ['A'];
-        await expect(details(projects)).resolves.toMatchObject({ ...data, attempts: [{ attempt: 1 }] });
+        await expect(details(projects)).resolves.toMatchObject({ ...data, attempts: [{ attempt: 1, resolvedByName: 'Jan Test' }] });
         await expect(create(projects)).resolves.toMatchObject(data);
     });
 
@@ -207,11 +210,12 @@ test('zmiana widoczności przez rolę i kontroler zmienia oba odczyty wątku', a
         const excluded = hidden && !linked;
         if (sql.startsWith('WITH ')) {
             expect(sql).toContain(hiddenMailSql);
+            expect(sql).toContain('h.Id=im.HiddenBy');
             const onlyHidden = sql.includes('WHERE ' + hiddenMailSql);
             const ids = onlyHidden ? (excluded ? [7] : []) : (excluded ? [6] : [7, 6]);
             const letters = linked && !onlyHidden ? [{ id: 9, kind: 'letter', mailId: 7, inScope: 1, textMatch: 1, data: {} }] : [];
             const mails = ids.map(id => ({ id, kind: 'mail', inScope: 1, textMatch: 1, active: 1, attention: 1,
-                date: id === 7 ? date : '2026-06-30T00:00:00.000Z', thread: 't', data: { subject: 's' }, hiddenBy: 8, hiddenAt: hidden ? date : null }));
+                date: id === 7 ? date : '2026-06-30T00:00:00.000Z', thread: 't', data: { subject: 's' }, hiddenBy: 8, hiddenByName: 'Jan Test', hiddenAt: hidden ? date : null }));
             return [...letters, ...mails];
         }
         if (sql.startsWith('SELECT t.*')) {
@@ -227,7 +231,7 @@ test('zmiana widoczności przez rolę i kontroler zmienia oba odczyty wątku', a
             expect((await correspondenceFeed(user, scope, { filter })).rows).toMatchObject(expected);
         expect(await controller.list(user, scope, { orConditions: [{ folder: 'INBOX' }] })).toMatchObject(expected);
         expect((await correspondenceFeed(user, scope, { filter: 'HIDDEN' })).rows)
-            .toMatchObject(count === 1 ? [{ id: 7, hiddenBy: 8, hiddenAt: date }] : []);
+            .toMatchObject(count === 1 ? [{ id: 7, hiddenBy: 8, hiddenByName: 'Jan Test', hiddenAt: date }] : []);
     };
     await check(2);
     for (const hide of [true, false]) {
@@ -277,7 +281,14 @@ test('czytelnik skrzynki B ze sprawą A widzi pismo i zmienia je dopiero z zakre
             if (sql.includes('sl.Number LIKE') && !visible(sql, 'sl')) return [];
             return [mail];
         }
-        if (sql.includes('FROM IncomingMails')) return [mail];
+        if (sql.includes('FROM IncomingMails')) {
+            if (sql.includes('im.Body AS body')) {
+                expect(sql).toContain('MailDispatchAttempts a WHERE a.IncomingMailId=im.Id');
+                expect(sql).toContain('Letters l WHERE l.IncomingMailId=im.Id');
+                return [{ ...mail, canHide: Number(!linked), hidden: 0 }];
+            }
+            return [mail];
+        }
         if (sql.includes('AS locationId')) return [copy];
         if (sql.startsWith('SELECT mb.Id AS mailboxId')) return [{ mailboxId: 5, projectDbId: 50 }];
         if (sql.startsWith('SELECT l.Id FROM Letters')) {
@@ -311,7 +322,7 @@ test('czytelnik skrzynki B ze sprawą A widzi pismo i zmienia je dopiero z zakre
         const body = { orConditions: [{ folder: 'SENT' }] };
         const rows = await controller.list(list.user, list.scope, body);
         const result = await controller.thread(thread.user, thread.scope, 3);
-        expect(result.messages[0]).toMatchObject({ id: 3, _letters: rows[0]._letters, _sentMatch: rows[0]._sentMatch });
+        expect(result.messages[0]).toMatchObject({ id: 3, canHide: !linked, hidden: false, _letters: rows[0]._letters, _sentMatch: rows[0]._sentMatch });
         return rows[0];
     };
     const change = async (projects: string[], unlink: boolean) => {

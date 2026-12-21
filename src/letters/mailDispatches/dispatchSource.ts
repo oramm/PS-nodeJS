@@ -42,15 +42,19 @@ async function source(box: Box, loc: Location, body: boolean) {
 }
 
 export const sourcePins = async (box: Box, loc: Location) => (await source(box, loc, false)).pins;
-export async function fromSource(box: Box, loc: Location, kind: Draft['kind'], warnings: string[]) {
+export async function fromSource(box: Box, loc: Location, kind: Draft['kind'], warnings: string[], ownAddresses: string[] = []) {
     const { pins, text, envelope: env, header } = await source(box, loc, true);
     const forward = kind === 'FORWARD';
     const id = normalizeMessageId(env.messageId);
     if (!forward && (!id || !/^<[^<>\s]+>$/.test(id))) throw sourceError(box, loc, false);
-    const to = forward ? [] : addresses((env.replyTo?.length ? env.replyTo : env.from ?? [])
+    const outgoing = loc.direction === 'OUT';
+    const own = new Set([box.address, ...ownAddresses].map(value => value.trim().toLowerCase()));
+    const targets = outgoing ? env.to : env.replyTo?.length ? env.replyTo : env.from;
+    const to = forward ? [] : addresses((targets ?? [])
+        .filter(a => !outgoing || !own.has(a.address?.trim().toLowerCase() ?? ''))
         .map(a => ({ name: a.name ?? '', address: a.address ?? '' })));
     if (!forward && !to.length) throw sourceError(box, loc, false);
-    const copied = envelopeAddresses(env.to, env.cc).filter(a => a !== box.address.toLowerCase());
+    const copied = envelopeAddresses(outgoing ? [] : env.to, env.cc).filter(a => !own.has(a.toLowerCase()));
     const cc = kind === 'REPLY_ALL' ? suggestCc(copied.map(address => ({ name: '', address })), to, warnings) : [];
     const subject = ((forward ? 'Fwd: ' : 'Re: ') + (env.subject ?? '')).replace(/[\r\n]/g, ' ').slice(0, 500);
     const block = ['----- Przekazana wiadomość -----', 'Od: ' + formatAddresses(env.from), 'Data: ' + (env.date?.toISOString() ?? ''),

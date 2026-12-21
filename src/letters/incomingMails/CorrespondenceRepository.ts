@@ -40,6 +40,8 @@ export type MessageRow = {
     caseId: number | null;
     attachments: string | null;
     messagesInThread?: number;
+    canHide?: number;
+    hidden?: number;
     body?: string;
     html?: string | null;
 };
@@ -205,7 +207,8 @@ export default class CorrespondenceRepository extends LetterDispatchRepository {
     async threadMessages(id: number, readableIds: number[]): Promise<MessageRow[]> {
         if (!readableIds.length) return [];
         const rows = (await ToolsDb.getQueryCallbackAsync(
-            `SELECT ${MESSAGE_COLUMNS}, im.Body AS body, im.Html AS html FROM IncomingMails im
+            `SELECT ${MESSAGE_COLUMNS}, im.Body AS body, im.Html AS html,
+                (im.IsHidden=0 AND ${unprotected}) canHide, ${hiddenMailSql} hidden FROM IncomingMails im
              WHERE (im.Id=${mysql.escape(id)} OR NOT ${hiddenMailSql}) AND ${THREAD} = (SELECT COALESCE(x.ThreadKey, x.MessageId) FROM IncomingMails x WHERE ${mysql.format('x.Id = ?', [id])})
                AND ${this.locationExists(readableIds, undefined, 'history')}
              ORDER BY im.Date ASC, im.Id ASC`,

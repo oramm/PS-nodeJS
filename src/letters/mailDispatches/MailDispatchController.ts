@@ -179,7 +179,13 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
             const matches = await this.candidates(actor, ctx);
             if (matches.length === 1) d.repliesToLetterId = matches[0].id;
             else if (letter.related) d.warnings.push(CHOOSE_REPLY);
-        } else Object.assign(d, await fromSource(box, ctx.locations[0], kind, d.warnings));
+        } else {
+            const location = ctx.locations[0];
+            // Skrzynka czytelna poza pilotażem też może być adresatem własnej kopii.
+            const own = location.direction === 'OUT' && kind !== 'FORWARD'
+                ? await this.repository.mailboxAddresses(await MailboxController.readableMailboxIds(actor.user)) : [];
+            Object.assign(d, await fromSource(box, location, kind, d.warnings, own));
+        }
         Validator.storage(d);
         let id: number;
         try { id = await this.repository.insertDraft(d, actor.user.enviId); }

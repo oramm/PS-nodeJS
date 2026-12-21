@@ -103,10 +103,16 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
              AND ${visibleLetter(actor, 'l.Id')}`,
             undefined, [box.projectId, related, source, box.contractId, box.contractId])) as Pick<Letter, 'id' | 'number' | 'description'>[];
     }
+    async mailboxAddresses(ids: number[]) {
+        if (!ids.length) return [];
+        const [rows] = await ToolsDb.pool.query<mysql.RowDataPacket[]>('SELECT Address FROM Mailboxes WHERE Id IN (?)', [ids]);
+        return rows.map(row => String(row.Address));
+    }
+
     async locations(source: number, mailbox: number) {
         return (await ToolsDb.getQueryCallbackAsync(
-            `SELECT IncomingMailId sourceMailId,MailboxId mailboxId,Folder folder,CAST(UidValidity AS CHAR) uidValidity,Uid uid
-             FROM MailboxMessages WHERE ${activeLocationSql('?', '?')} ORDER BY Id`,
+            `SELECT Direction direction,IncomingMailId sourceMailId,MailboxId mailboxId,Folder folder,CAST(UidValidity AS CHAR) uidValidity,Uid uid
+             FROM MailboxMessages WHERE ${activeLocationSql('?', '?')} ORDER BY (Direction='OUT') DESC,Id`,
             undefined, [source, mailbox])) as Location[];
     }
     async person(id: number) {
@@ -151,7 +157,9 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
             `SELECT Attempt attempt,COALESCE(MessageId,ReusedMessageId) messageId,RawSha256 rawSha256,Outcome outcome,
              SmtpResponse smtpResponse,AcceptedRecipients acceptedRecipients,RejectedRecipients rejectedRecipients,
              ClaimedBy claimedBy,ClaimedAt claimedAt,SmtpStartedAt smtpStartedAt,FinishedAt finishedAt,
-             ResolvedBy resolvedBy,Resolution resolution,ResolutionNote resolutionNote,ResolvedAt resolvedAt
+             ResolvedBy resolvedBy,
+             (SELECT NULLIF(TRIM(CONCAT_WS(' ',p.Name,p.Surname)),'') FROM Persons p WHERE p.Id=ResolvedBy) resolvedByName,
+             Resolution resolution,ResolutionNote resolutionNote,ResolvedAt resolvedAt
              FROM MailDispatchAttempts WHERE DispatchId=? ORDER BY Attempt`, [id]);
         return rows.map(r => ({ ...r, acceptedRecipients: JSON.parse(r.acceptedRecipients ?? '[]'), rejectedRecipients: JSON.parse(r.rejectedRecipients ?? '[]') }));
     }

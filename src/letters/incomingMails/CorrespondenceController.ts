@@ -169,6 +169,7 @@ export default class CorrespondenceController {
         const locations = await this.deps.repo.locations(rows.map((r) => r.id), readable);
         const messages = (await this.toDtos(user, rows, readable, scope, { withMatch: true, locations, mailboxId })).map((dto, i) => ({
             ...dto,
+            canHide: !!rows[i].canHide, hidden: !!rows[i].hidden,
             body: rows[i].body ?? '',
             html: rows[i].html ?? null,
             attachments: parseAttachments(rows[i].attachments).map(({ part, filename, contentType, size, inline }) => ({ part, filename, contentType, size, inline })),

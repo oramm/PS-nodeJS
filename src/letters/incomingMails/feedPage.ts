@@ -16,7 +16,7 @@ type Dispatch = { subject: string; mailboxId: number; state: State; copyState: S
 type Source = { id: number; inScope: number; textMatch: number };
 export type Candidate = Source & (
     | { kind: 'letter'; mailId: number | null; data: Letter }
-    | { kind: 'mail'; date: string; thread: string; hiddenBy?: number; hiddenAt?: string; attention: number; active: number; data: Mail }
+    | { kind: 'mail'; date: string; thread: string; hiddenBy?: number; hiddenByName?: string; hiddenAt?: string; attention: number; active: number; data: Mail }
     | { kind: 'dispatch'; date: string; copyId: number | null; sentAt?: string | null; numberMatch: number | null; data: Dispatch }
 );
 
@@ -26,7 +26,7 @@ type Delivery = Pick<Marker, 'id' | 'state' | 'copyState'> & { sentAt: string | 
 const needsAction = (d?: Delivery) => d?.state === 'TO_CLARIFY' || d?.copyState === 'FAILED';
 type Row = Cursor & { key: string; delivery?: Delivery } & (
     | { kind: 'letter'; letter: Letter; envelope?: Envelope; draft?: Marker }
-    | { kind: 'mail'; mail: Mail; hiddenBy?: number; hiddenAt?: string; messagesInThread: number }
+    | { kind: 'mail'; mail: Mail; hiddenBy?: number; hiddenByName?: string; hiddenAt?: string; messagesInThread: number }
     | { kind: 'dispatch'; dispatch: Dispatch }
 );
 
@@ -58,7 +58,7 @@ export function feedPage(input: Candidate[], request: FeedRequest, personId: num
         if (r.hiddenAt) {
             if (filter === 'HIDDEN' && r.active && r.inScope && r.textMatch)
                 rows.push({ kind: 'mail', id: r.id, key: 'mail:' + r.id, date: r.date, mail: r.data,
-                    hiddenAt: r.hiddenAt, hiddenBy: r.hiddenBy, messagesInThread: 1 });
+                    hiddenAt: r.hiddenAt, hiddenBy: r.hiddenBy, hiddenByName: r.hiddenByName, messagesInThread: 1 });
         } else mail.set(r.id, r);
     }
     for (const r of input) {

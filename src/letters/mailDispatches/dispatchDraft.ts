@@ -19,7 +19,7 @@ export function sameReplySource(before: Letter | undefined, now: Letter | undefi
     return !!before && !!now && !now.isOur && isDeepStrictEqual(before, now)
         && !(claimedAt && now.lastUpdated > claimedAt);
 }
-export type Location = { sourceMailId: number; mailboxId: number; uidValidity: string; folder: string; uid: number };
+export type Location = { direction?: 'IN' | 'OUT'; sourceMailId: number; mailboxId: number; uidValidity: string; folder: string; uid: number };
 export type DrivePin = { kind: 'DRIVE'; gdFileId: string; name: string; mimeType: string; size: number; md5Checksum: string; version: string; modifiedTime: string };
 export type MailPin = Location & AttachmentMeta & { kind: 'MAIL' };
 export type Pin = DrivePin | MailPin;

@@ -55,7 +55,7 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
             l.IncomingMailId,a.hit
         FROM Letters l JOIN letterHits a ON a.Id=l.Id
     )`];
-    const parts = [`SELECT 'letter' kind,l.Id id,l.hit inScope,(${match('l.Number','l.Description')}) textMatch,NULL numberMatch,NULL sentAt,NULL hiddenBy,NULL hiddenAt,
+    const parts = [`SELECT 'letter' kind,l.Id id,l.hit inScope,(${match('l.Number','l.Description')}) textMatch,NULL numberMatch,NULL sentAt,NULL hiddenBy,NULL hiddenByName,NULL hiddenAt,
         ${ids.length ? 'l.IncomingMailId' : 'NULL'} mailId,NULL date,NULL thread,NULL attention,NULL active,NULL copyId,
         JSON_OBJECT('number',l.Number,'description',l.Description,'status',l.Status,'isOur',l.IsOur+0,
             'registrationDate',DATE_FORMAT(l.RegistrationDate,'%Y-%m-%d'),'creationDate',DATE_FORMAT(l.CreationDate,'%Y-%m-%d')) data
@@ -70,10 +70,10 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
             ${q.letterId ? mysql.format('AND mm.IncomingMailId IN (SELECT IncomingMailId FROM accessibleLetters WHERE Id=?)', [q.letterId]) : ''}
         )`);
         parts.push(`SELECT 'mail', im.Id,(cp.hit OR ac.hit),(${match('im.Subject','im.Body','im.\`From\`')}),
-            NULL,NULL,im.HiddenBy,IF(im.IsHidden,im.HiddenAt,NULL),NULL,im.Date,COALESCE(im.ThreadKey,im.MessageId),
+            NULL,NULL,im.HiddenBy,NULLIF(TRIM(CONCAT_WS(' ',h.Name,h.Surname)),''),IF(im.IsHidden,im.HiddenAt,NULL),NULL,im.Date,COALESCE(im.ThreadKey,im.MessageId),
             (cp.Direction='IN' AND ac.Id IS NULL AND im.Date>=UTC_TIMESTAMP()-INTERVAL 30 DAY),cp.DeletedAt IS NULL,NULL,
             JSON_OBJECT('subject',im.Subject,'from',im.\`From\`,'snippet',LEFT(im.Body,180),'direction',cp.Direction,'mailboxId',cp.MailboxId)
-            FROM IncomingMails im JOIN copies cp ON cp.IncomingMailId=im.Id AND cp.rn=1
+            FROM IncomingMails im LEFT JOIN Persons h ON h.Id=im.HiddenBy JOIN copies cp ON cp.IncomingMailId=im.Id AND cp.rn=1
             LEFT JOIN accessibleCases ac ON ac.Id=im.CaseId
             WHERE ${q.filter === 'HIDDEN' ? '' : 'NOT '}${hiddenMailSql}`);
     }
@@ -84,7 +84,7 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
             AND (b.contractId IS NULL OR EXISTS (SELECT 1 FROM Letters_Cases lc JOIN accessibleCases ac ON ac.Id=lc.CaseId
                 WHERE lc.LetterId=${alias}.Id AND ac.contractId=b.contractId))`;
         parts.push(`SELECT 'dispatch',d.Id,(l.hit OR src.hit OR (${boxMatch})),(${match('d.Subject','d.BodyText')}),(${match('l.Number')}),
-            ${deliveryTimeSql},NULL,NULL,NULL,COALESCE(IF(d.State='SENDING',d.ClaimedAt,NULL),d.SentAt,d.UpdatedAt,d.CreatedAt,CAST('1970-01-01' AS DATETIME)),NULL,NULL,NULL,
+            ${deliveryTimeSql},NULL,NULL,NULL,NULL,COALESCE(IF(d.State='SENDING',d.ClaimedAt,NULL),d.SentAt,d.UpdatedAt,d.CreatedAt,CAST('1970-01-01' AS DATETIME)),NULL,NULL,NULL,
             COALESCE(d.IncomingMailId, (
                 SELECT MIN(sent.Id) FROM IncomingMails sent
                 WHERE d.CopyState IN ('PENDING','FAILED') AND sent.MessageId=d.MessageId
