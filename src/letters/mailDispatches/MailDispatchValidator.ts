@@ -13,8 +13,7 @@ export default class MailDispatchValidator {
             mailboxId: b.mailboxId == null ? null : this.id(b.mailboxId), sourceMailId: null
         };
         if (!['REPLY', 'REPLY_ALL', 'FORWARD'].includes(b?.kind) || b.letterId != null) throw invalid();
-        if (b.expectedDirection !== undefined && (b.expectedDirection !== 'OUT' || b.kind === 'FORWARD')) throw invalid();
-        return { expectedDirection: b.expectedDirection as 'OUT' | undefined, kind: b.kind as 'REPLY' | 'REPLY_ALL' | 'FORWARD', letterId: null, mailboxId: this.id(b.mailboxId), sourceMailId: this.id(b.sourceMailId) };
+        return { kind: b.kind as 'REPLY' | 'REPLY_ALL' | 'FORWARD', letterId: null, mailboxId: this.id(b.mailboxId), sourceMailId: this.id(b.sourceMailId) };
     }
     static storage(d: Draft) {
         if (Buffer.byteLength(d.bodyText) > 16_777_215 || Buffer.byteLength(JSON.stringify(d.attachments)) > 16_777_215 ||

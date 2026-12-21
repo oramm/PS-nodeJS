@@ -325,7 +325,7 @@ describe('CorrespondenceController', () => {
         // szczegóły wątku: ta sama reguła, skrzynka oglądana z parametru trasy
         Object.assign(repo, { visibleMessage: jest.fn().mockResolvedValue({ id: 3 }), threadMessages: repo.listThreads });
         expect((await controller.thread(u, undefined, 3)).messages[0]._sentMatch).toBeUndefined();
-        expect((await controller.thread(u, undefined, 3, '2')).messages[0]._sentMatch).toMatchObject({ level: 'HIGH', letterId: 9 });
+        expect((await controller.thread(u, undefined, 3, '2')).messages[0]._sentMatch).toMatchObject({ level: 'HIGH', letterId: 9, mailboxId: 2 });
         await expect(controller.thread(u, undefined, 3, 'x')).rejects.toThrow();
     });
 
@@ -442,6 +442,26 @@ describe('r5 B3: adresaci propozycji z wybranej kopii OUT', () => {
             scope: { assertCaseInScope: jest.fn(), assertLetterInScope: jest.fn() } as any,
         });
     };
+    test('replyFrom dla każdej karty: From, oglądana, najniższy numer, brak aktywnej kopii lub prawa', async () => {
+        const env = jest.replaceProperty(process, 'env', { ...process.env, MAIL_DISPATCH_MAILBOX_IDS: '1,2,3' });
+        try {
+            setup([loc(1, 3, 'OUT', 'k@x'), loc(2, 2, 'IN', 'b@x'), loc(3, 1, 'IN', 'a@x'),
+                loc(4, 3, 'IN', 'c@x', { incomingMailId: 4, deletedAt: new Date() })], [1, 2, 3]);
+            repo.visibleMessage = jest.fn().mockResolvedValue({ id: 4 });
+            const [row] = await repo.listThreads();
+            repo.threadMessages = jest.fn().mockResolvedValue([{ ...row, from: 'Projekt <P3@envi>' }, { ...row, id: 4 }]);
+            repo.syncableInScope = jest.fn(async ids => [3, 2, 1].filter(id => ids.includes(id)).map(box));
+            const replies = async (viewed?: number) => (await controller.thread(u, undefined, 4, viewed)).messages.map(m => m.replyFrom);
+            const reply = (mailboxId: number) => ({ mailboxId, address: box(mailboxId).address });
+            expect(await replies(2)).toEqual([reply(3), null]);
+            process.env.MAIL_DISPATCH_MAILBOX_IDS = '1,2';
+            expect(await replies(2)).toEqual([reply(2), null]);
+            expect(await replies()).toEqual([reply(1), null]);
+            process.env.MAIL_DISPATCH_MAILBOX_IDS = '';
+            expect(await replies(2)).toEqual([null, null]);
+        } finally { env.restore(); }
+    });
+
     /** Propozycja (lista z filtrem Wysłane) -> potwierdzenie z numerem kopii z propozycji; inny numer -> 409. */
     const proposeAndConfirm = async (mailboxId: number | undefined, outLocationId: number, outTo: string, otherLocationId: number) => {
         const [dto] = await controller.list(u, undefined, { orConditions: [{ folder: 'SENT', ...(mailboxId ? { mailboxId } : {}) }] });

@@ -42,13 +42,15 @@ async function source(box: Box, loc: Location, body: boolean) {
 }
 
 export const sourcePins = async (box: Box, loc: Location) => (await source(box, loc, false)).pins;
-export async function fromSource(box: Box, loc: Location, kind: Draft['kind'], warnings: string[], ownAddresses: string[] = []) {
+export async function fromSource(box: Box, loc: Location, kind: Draft['kind'], warnings: string[], ownAddresses: string[] = [], sentAddresses: string[] = []) {
     const { pins, text, envelope: env, header } = await source(box, loc, true);
     const forward = kind === 'FORWARD';
     const id = normalizeMessageId(env.messageId);
     if (!forward && (!id || !/^<[^<>\s]+>$/.test(id))) throw sourceError(box, loc, false);
-    const outgoing = loc.direction === 'OUT';
-    const own = new Set([box.address, ...ownAddresses].map(value => value.trim().toLowerCase()));
+    const normalize = (address: string) => address.trim().toLowerCase();
+    const sender = normalize(env.from?.[0]?.address ?? '');
+    const outgoing = !!sender && [box.address, ...sentAddresses].some(address => normalize(address) === sender);
+    const own = new Set([box.address, ...(outgoing ? ownAddresses : [])].map(normalize));
     const targets = outgoing ? env.to : env.replyTo?.length ? env.replyTo : env.from;
     const to = forward ? [] : addresses((targets ?? [])
         .filter(a => !outgoing || !own.has(a.address?.trim().toLowerCase() ?? ''))

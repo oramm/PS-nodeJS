@@ -167,8 +167,22 @@ export default class CorrespondenceController {
         if (!(await this.deps.repo.visibleMessage(id, readable))) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
         const rows = await this.deps.repo.threadMessages(id, readable);
         const locations = await this.deps.repo.locations(rows.map((r) => r.id), readable);
+        const pilot = dispatchMailboxIds();
+        const allowed = readable.filter(id => pilot.has(String(id)));
+        const boxes = allowed.length ? await this.deps.repo.syncableInScope(allowed, {}) : [];
+        const replyFrom = (row: MessageRow) => {
+            if (!boxes.length) return null;
+            const sender = row.from ?? '';
+            const from = (sender.match(/<([^<>]+)>\s*$/)?.[1] ?? sender).trim().toLowerCase();
+            const candidates = boxes.filter(b => locations.some(l =>
+                l.incomingMailId === row.id && l.mailboxId === b.mailboxId && !l.deletedAt));
+            const rank = (b: typeof boxes[number]) => b.address.trim().toLowerCase() === from ? 0 : b.mailboxId === mailboxId ? 1 : 2;
+            const [box] = candidates.sort((a, b) => rank(a) - rank(b) || a.mailboxId - b.mailboxId);
+            return box ? { mailboxId: box.mailboxId, address: box.address } : null;
+        };
         const messages = (await this.toDtos(user, rows, readable, scope, { withMatch: true, locations, mailboxId })).map((dto, i) => ({
             ...dto,
+            replyFrom: replyFrom(rows[i]),
             canHide: !!rows[i].canHide, hidden: !!rows[i].hidden,
             body: rows[i].body ?? '',
             html: rows[i].html ?? null,
@@ -236,7 +250,7 @@ export default class CorrespondenceController {
                 // Adresaci i numer kopii OUT, na której stoi propozycja - potwierdzenie odsyła ten numer (r5 B3).
                 _sentMatch: match && {
                     level: match.level, letterId: match.letterId, letterNumber: match.letterNumber, reasons: match.reasons,
-                    locationId: match.copy.locationId, to: match.copy.toText ?? '', cc: match.copy.ccText ?? null,
+                    locationId: match.copy.locationId, mailboxId: match.copy.mailboxId, to: match.copy.toText ?? '', cc: match.copy.ccText ?? null,
                 },
             };
         });

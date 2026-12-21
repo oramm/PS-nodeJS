@@ -32,7 +32,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         catch (e: any) { if (e.status === 403) throw unavailable(); throw e; }
     }
 
-    protected async access(actor: Actor, d: Draft, boxes?: Box[], expectedDirection?: 'OUT'): Promise<Context> {
+    protected async access(actor: Actor, d: Draft, boxes?: Box[]): Promise<Context> {
         const box = (boxes ?? await this.boxes(actor)).find(b => b.id === d.mailboxId && b.address === d.fromAddress);
         if (!box) throw unavailable();
         let letter: Letter | undefined;
@@ -55,9 +55,10 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
             }
         }
         const locations = d.sourceMailId ? await this.repository.locations(d.sourceMailId, box.id) : [];
-        if (expectedDirection && locations[0]?.direction !== expectedDirection)
-            throw new DispatchError('Brak kopii w Wysłanych. Odśwież widok.', 409);
-        if (d.sourceMailId && !locations.length) throw unavailable();
+        if (d.sourceMailId && !locations.length) {
+            if (!('state' in d)) throw new DispatchError('Wiadomość zmieniła się. Odśwież widok.', 409);
+            throw unavailable();
+        }
         for (const pin of d.attachments) {
             if (pin.kind === 'MAIL') {
                 if (!locations.some(l => sameLocation(l, pin))) throw unavailable();
@@ -165,7 +166,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
             fromAddress: box.address, fromName: fromName(person), footer: makeProjectFooter(person, box.address),
             subject: '', bodyText: '', to: [], cc: [], inReplyTo: null, referencesHeader: null, attachments: [], warnings: [], pdfOlderAck: null
         };
-        const ctx = await this.access(actor, d, boxes, input.expectedDirection);
+        const ctx = await this.access(actor, d, boxes);
         const letter = ctx.letter;
         if (letter) {
             const entities = await this.repository.recipients(letter.id);
@@ -184,9 +185,11 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         } else {
             const location = ctx.locations[0];
             // Skrzynka czytelna poza pilotażem też może być adresatem własnej kopii.
-            const own = location.direction === 'OUT' && kind !== 'FORWARD'
-                ? await this.repository.mailboxAddresses(await MailboxController.readableMailboxIds(actor.user)) : [];
-            Object.assign(d, await fromSource(box, location, kind, d.warnings, own));
+            const [own, sent] = kind === 'FORWARD' ? [[], []] : await Promise.all([
+                MailboxController.readableMailboxIds(actor.user).then(ids => this.repository.mailboxAddresses(ids)),
+                this.repository.sentMailboxAddresses(location.sourceMailId),
+            ]);
+            Object.assign(d, await fromSource(box, location, kind, d.warnings, own, sent));
         }
         Validator.storage(d);
         let id: number;

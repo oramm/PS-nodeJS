@@ -109,6 +109,14 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
         return rows.map(row => String(row.Address));
     }
 
+    // Zwykłe usunięcie kopii ustawia DeletedAt. Historia OUT nadal identyfikuje nadawcę.
+    async sentMailboxAddresses(source: number) {
+        const [rows] = await ToolsDb.pool.query<mysql.RowDataPacket[]>(
+            `SELECT DISTINCT b.Address FROM MailboxMessages m JOIN Mailboxes b ON b.Id=m.MailboxId
+             WHERE m.IncomingMailId=? AND m.Direction='OUT'`, [source]);
+        return rows.map(row => String(row.Address));
+    }
+
     async locations(source: number, mailbox: number) {
         return (await ToolsDb.getQueryCallbackAsync(
             `SELECT Direction direction,IncomingMailId sourceMailId,MailboxId mailboxId,Folder folder,CAST(UidValidity AS CHAR) uidValidity,Uid uid

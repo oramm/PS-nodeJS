@@ -46,22 +46,13 @@ test('utworzenie jest idempotentne, wieloznaczna odpowiedź wymaga świadomego w
     expect(repo.updateDraft).toHaveBeenLastCalledWith(expect.anything(), 7, true);
     await expect(controller.remove(actor, 1, 4)).rejects.toMatchObject({ status: 409 });
 });
-test('odpowiedź nie użyje innej czytelnej skrzynki niż położenie źródła', async () => {
-    const repo = { boxes: async () => [box], locations: jest.fn().mockResolvedValue([]), person: async () => ({ name: 'Jan', phone: null }) };
-    const controller = new Controller(repo as any);
-    await expect(controller.createDraft(actor, { kind: 'REPLY', sourceMailId: 7, mailboxId: 5 })).rejects.toMatchObject({ status: 404 });
-    expect(repo.locations).toHaveBeenCalledWith(7, 5);
-});
-
-test.each(['REPLY', 'REPLY_ALL'])('%s z wysłanej bez aktywnej OUT nie tworzy szkicu', async kind => {
+test.each(['REPLY', 'REPLY_ALL', 'FORWARD'])('%s bez aktywnej kopii w wybranej skrzynce zwraca 409 bez zapisu', async kind => {
     const insertDraft = jest.fn();
-    const locations = jest.fn().mockResolvedValueOnce([{ direction: 'IN', mailboxId: 5 }]).mockResolvedValueOnce([]);
+    const locations = jest.fn().mockResolvedValue([]);
     const controller = new Controller({ boxes: async () => [box], locations, insertDraft,
         person: async () => ({ name: 'Jan', phone: null }) } as any);
-    for (let i = 0; i < 2; i++) {
-        await expect(controller.createDraft(actor, { kind, sourceMailId: 7, mailboxId: 5, expectedDirection: 'OUT' }))
-            .rejects.toMatchObject({ status: 409, message: expect.stringContaining('Odśwież') });
-    }
+    await expect(controller.createDraft(actor, { kind, sourceMailId: 7, mailboxId: 5 }))
+        .rejects.toMatchObject({ status: 409, message: 'Wiadomość zmieniła się. Odśwież widok.' });
     expect(locations).toHaveBeenCalledWith(7, 5);
     expect(insertDraft).not.toHaveBeenCalled();
 });
@@ -72,22 +63,30 @@ test.each([
     ['OUT', 'FORWARD', [], []],
     ['OUT', 'REPLY_ALL', [], ['dw@test.pl'], true],
     ['OUT', 'REPLY', [], [], true],
+    ['IN', 'REPLY', ['anna@test.pl'], [], false, 'inne@test.pl', true],
+    ['IN', 'REPLY_ALL', ['anna@test.pl'], ['dw@test.pl'], false, 'inne@test.pl', true],
+    ['IN', 'REPLY', ['anna@test.pl'], [], false, box.address, true],
+    ['IN', 'REPLY', ['anna@test.pl'], [], false, box.address],
+    ['IN', 'REPLY', ['inne@test.pl'], [], false, 'inne@test.pl'],
+    ['IN', 'REPLY', ['klient@test.pl'], [], false, 'klient@test.pl'],
     ['IN', 'REPLY', ['kontakt@test.pl'], []],
     ['IN', 'REPLY_ALL', ['kontakt@test.pl'], ['anna@test.pl', 'dw@test.pl']],
-] as const)('szkic %s %s zachowuje właściwych adresatów', async (direction, kind, to, cc, ownOnly = false) => {
+] as const)('szkic %# %s %s zachowuje właściwych adresatów', async (direction, kind, to, cc, ownOnly: boolean = false, sender: string = '', hasSentCopy: boolean = false) => {
     const other = { ...box, id: 6, address: 'inne@test.pl' };
     (MailboxController.readableMailboxIds as jest.Mock).mockResolvedValue([5, 6]);
+    const from = sender || (direction === 'OUT' ? box.address : 'a@test.pl');
     (connectMailbox as jest.Mock).mockResolvedValue({
         openReadOnly: async () => ({ uidValidity: '1' }), logout: jest.fn(), downloadRaw: async () => Buffer.from('abc'),
         fetchMeta: async () => [{ uid: 1, bodyStructure: { type: 'text/plain', size: 3 }, envelope: {
-            messageId: '<m@test.pl>', from: [{ address: direction === 'OUT' ? box.address : 'a@test.pl' }],
-            replyTo: [{ address: direction === 'OUT' ? box.address : 'kontakt@test.pl' }],
+            messageId: '<m@test.pl>', from: [{ address: hasSentCopy ? from.toUpperCase() : from }],
+            replyTo: sender && !hasSentCopy && sender !== box.address ? [] : [{ address: sender || (direction === 'OUT' ? box.address : 'kontakt@test.pl') }],
             to: ownOnly ? [{ address: box.address }] : [{ address: box.address }, { address: 'anna@test.pl' }],
-            cc: [...(direction === 'OUT' ? [{ address: other.address.toUpperCase() }] : []), { address: 'dw@test.pl' }]
+            cc: [...(direction === 'OUT' || hasSentCopy ? [{ address: other.address.toUpperCase() }] : []), { address: 'dw@test.pl' }]
         } }]
     });
     let saved: any;
     const controller = new Controller({
+        sentMailboxAddresses: async () => hasSentCopy || direction === 'OUT' ? [from] : [],
         boxes: async () => [box], mailboxAddresses: async (ids: number[]) => {
             expect(ids).toEqual([5, 6]);
             return [box.address, other.address];
@@ -99,8 +98,7 @@ test.each([
         }, find: async () => [saved],
         updateDraft: async (draft: any) => { saved = { ...draft, version: draft.version + 1 }; return 1; },
     } as any);
-    const draft = await controller.createDraft(actor, { kind, sourceMailId: 7, mailboxId: 5,
-        expectedDirection: direction === 'OUT' && kind !== 'FORWARD' ? 'OUT' : undefined });
+    const draft = await controller.createDraft(actor, { kind, sourceMailId: 7, mailboxId: 5 });
     if (ownOnly) {
         expect(draft.warnings.join(' ')).toContain('Uzupełnij');
         const updated = await controller.save(actor, 1, { version: 1, to: 'anna@test.pl' });
