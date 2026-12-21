@@ -84,3 +84,27 @@ test('błędny kontekst i nadmiarowe dane nie trafiają do odpowiedzi',async()=>
         expect(res.send).toHaveBeenCalledWith({errorMessage:expect.any(String)});
     }
 });
+
+test('katalog umów wymaga contract i zera, pozostałe sekcje dodatniego ID',async()=>{
+    const query={kind:'contract',id:'0',section:'directory',offset:'30'};
+    const item={id:123,number:'K/1',name:'Obiekt',project:null};
+    const body={...query,id:0,offset:30,total:31,items:[item]};
+    const {send,res}=await run({query,body});
+    expect(send).toHaveBeenCalledWith('https://nowy.fidman.eu/api/ps-sync/workspace/contract/0/directory/30',
+        expect.objectContaining({method:'GET'}));
+    expect(res.send).toHaveBeenCalledWith(body);
+    const empty={...body,items:[],total:30};
+    expect((await run({query,body:empty})).res.send).toHaveBeenCalledWith(empty);
+    for(const change of [{id:'00'},{id:'1'},{kind:'tender'},{section:'prices'},{section:'contract'},{offset:'-1'}]){
+        const denied=await run({query:{...query,...change},body});
+        expect(denied.send).not.toHaveBeenCalled();
+        expect(denied.res.status).toHaveBeenCalledWith(403);
+    }
+    for(const input of [{enabled:false},{who:{systemRoleName:'ENVI_COOPERATOR'}},{machine:false},{method:'POST'}])
+        expect((await run({query,body,...input})).send).not.toHaveBeenCalled();
+    for(const change of [{id:0},{id:1.5},{id:2147483648},{id:'3'},{project:42},{internalCost:100}]){
+        const invalid=await run({query,body:{...body,items:[{...item,...change}]}});
+        expect(invalid.res.status).toHaveBeenCalledWith(503);
+        expect(invalid.res.send).toHaveBeenCalledWith({errorMessage:expect.any(String)});
+    }
+});

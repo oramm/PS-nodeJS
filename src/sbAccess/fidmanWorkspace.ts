@@ -2,6 +2,7 @@ import type { Request, Response } from 'express';
 import { readDocumentBody } from './fidmanPilotDocuments';
 
 const fields: Record<string, readonly string[]> = {
+    directory: ['id', 'number', 'name', 'project'],
     contract: ['number', 'name', 'project', 'settlement', 'signDate', 'startDate', 'endDate', 'period', 'protocolNumber', 'quantitiesLocked', 'contractValue', 'estimatedValue', 'minimumPspValue', 'delayPenaltyValue', 'conditionalAmount', 'annexCount', 'pspCount'],
     psp: ['kind', 'number', 'issuedOn', 'documentState', 'settledValue', 'periodCount', 'periodFrom', 'periodTo'],
     annexes: ['number', 'signDate', 'protocolCount'],
@@ -46,6 +47,12 @@ function checkedPage(body: unknown, kind: string, id: number, section: string, o
         if (!exactKeys(row, keys)) throw new Error('fields');
         for (const key of keys) {
             const value = row[key];
+            if (section === 'directory') {
+                if (key === 'id') {
+                    if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 2147483647)
+                        throw new Error('directory id');
+                } else if (value !== null && typeof value !== 'string') throw new Error('directory text');
+            }
             if (value !== null && typeof value !== 'boolean' && !Number.isFinite(value) &&
                 !(typeof value === 'string' && Array.from(value).length <= 250)) throw new Error('value');
         }
@@ -65,7 +72,10 @@ export function fidmanWorkspace(deps: Dependencies) {
             !workspaceRoleEnabled(who.systemRoleName) || !Number.isSafeInteger(who.enviId) || who.enviId < 1)
             return deny();
         const { kind, id, section, offset } = req.params;
-        if (!/^[1-9]\d{0,9}$/.test(id) || Number(id) > 2147483647 ||
+        const validId = section === 'directory'
+            ? kind === 'contract' && id === '0'
+            : /^[1-9]\d{0,9}$/.test(id) && Number(id) <= 2147483647;
+        if (!validId ||
             !/^(0|[1-9]\d{0,9})$/.test(offset) || Number(offset) > 2147483647 ||
             !Object.prototype.hasOwnProperty.call(fields, section) ||
             !(kind === 'contract' && section !== 'tender' || kind === 'tender' && section === 'tender')) return deny();
