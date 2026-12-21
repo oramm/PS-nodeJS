@@ -1,5 +1,8 @@
 jest.mock('../../../tools/ToolsDb', () => ({ pool: { query: jest.fn() }, getQueryCallbackAsync: jest.fn() }));
 jest.mock('../../../mailboxes/MailboxController', () => ({ readableMailboxIds: jest.fn() }));
+jest.mock('../../../repositories/NamedLockRepository', () => class {
+    async tryLock() { return { conn: { query: async () => [[]] }, release: jest.fn() }; }
+});
 jest.mock('../../../persons/projectAssignments/ProjectAssignmentRepository');
 
 import MailboxController from '../../../mailboxes/MailboxController';
@@ -43,15 +46,16 @@ describe('widoczność zlecenia po kontroli roli', () => {
         Warnings: '[]', RejectedRecipients: '[]', BodyText: 'treść', Subject: 'temat', Version: 1,
         SentAt: new Date(5000), DeliveryTime: new Date(1000) };
     let project: string;
+    let sourceProject: string;
     let missingEntity: number | undefined;
-    let dispatch: typeof row & { RepliesToLetterId?: number };
+    let dispatch: typeof row & { RepliesToLetterId?: number; ResolutionNote?: string };
     let controller: DeliveryController;
 
     beforeEach(() => {
         controller = new DeliveryController();
         process.env.MAIL_DISPATCH_MAILBOX_IDS = '5';
         (MailboxController.readableMailboxIds as jest.Mock).mockResolvedValue([5]);
-        project = 'A';
+        project = sourceProject = 'A';
         missingEntity = undefined;
         dispatch = { ...row };
         read.mockReset().mockImplementation(async (sql: string, _: unknown, args: number[]) => {
@@ -65,12 +69,12 @@ describe('widoczność zlecenia po kontroli roli', () => {
                 expect(sql).toContain("Contracts.ProjectOurId IN ('A'");
                 const id = sql.includes('WHERE l.IsOur=0') ? 8 : args[0];
                 const projects = sql.match(/Projects\.OurId IN \(([^)]+)\)/)?.[1];
-                return id !== missingEntity && projects?.includes("'" + project + "'") ? [{ id, isOur: id === 7, number: '42' }] : [];
+                return id !== missingEntity && projects?.includes("'" + (id === 8 ? sourceProject : project) + "'") ? [{ id, isOur: id === 7, number: '42' }] : [];
             }
             throw new Error(sql);
         });
         query.mockReset().mockImplementation(async (sql: string) => {
-            if (sql.includes('FROM MailDispatchAttempts WHERE DispatchId')) return [[{ attempt: 1 }]];
+            if (sql.includes('FROM MailDispatchAttempts WHERE DispatchId')) return [[{ attempt: 1, resolutionNote: dispatch.ResolutionNote }]];
             if (!sql.startsWith('SELECT d.*')) throw new Error(sql);
             // Nawet dla niewidocznego pisma zwróć zlecenie do sprawdzenia przez kontroler.
             return [[{ ...dispatch }]];
@@ -128,6 +132,27 @@ describe('widoczność zlecenia po kontroli roli', () => {
         missingEntity = undefined;
         dispatch.RepliesToLetterId = 8;
         await expect(controller.list(a, { letterId: 7 })).resolves.toMatchObject([{ id: 2 }]);
+    });
+
+    test('dane R tylko w sprawdzonym powiązaniu, również po zmianie źródła i odpięciu', async () => {
+        sourceProject = 'B';
+        const note = 'Pismo źródłowe nr 7093 (Id 8).\nDecyzja operatora';
+        dispatch = { ...row, RepliesToLetterId: 8, ResolutionNote: note };
+        const details = async (projects?: string[]) => controller.details(await actor('GET', '/mailDispatches/2', projects), 2);
+        const decision = { resolutionNote: 'Decyzja operatora' };
+        const hidden = { ...decision, repliesToLetterId: null, repliesToLetter: null };
+        await expect(details()).resolves.toMatchObject({ ...hidden, attempts: [decision] });
+        await expect(controller.createDraft(await actor('POST', '/mailDispatch'), { letterId: 7 })).resolves.toMatchObject(hidden);
+        await expect(details(['A', 'B'])).resolves.toMatchObject({ ...decision, repliesToLetterId: 8, repliesToLetter: { number: '42' } });
+        missingEntity = 8;
+        await expect(details(['A', 'B'])).resolves.toMatchObject({ ...hidden, attempts: [decision] });
+        dispatch.RepliesToLetterId = 9;
+        await expect(details()).resolves.toMatchObject({ repliesToLetterId: 9, attempts: [decision] });
+        delete dispatch.RepliesToLetterId;
+        dispatch.State = 'DRAFT';
+        await expect(details()).resolves.toMatchObject({ ...hidden, attempts: [decision] });
+        expect(dispatch.ResolutionNote).toBe(note);
+        expect(query.mock.calls.every(([sql]) => sql.startsWith('SELECT'))).toBe(true);
     });
 
     test('PUT nie dołącza niewidocznego pisma do odpowiedzi', async () => {
@@ -223,4 +248,110 @@ test('zmiana widoczności przez rolę i kontroler zmienia oba odczyty wątku', a
         expect((await correspondenceFeed(user, scope, { filter })).rows).toMatchObject([remaining]);
     expect((await correspondenceFeed(user, scope, { filter: 'HIDDEN' })).rows).toEqual([]);
     expect(await controller.list(user, scope, { orConditions: [{ folder: 'INBOX' }] })).toMatchObject([{ messagesInThread: 2 }]);
+});
+
+test('czytelnik skrzynki B ze sprawą A widzi pismo i zmienia je dopiero z zakresem B', async () => {
+    const { default: Controller } = await import('../CorrespondenceController');
+    const { default: Repository } = await import('../CorrespondenceRepository');
+    const repo = new Repository();
+    const conn = { query: jest.fn().mockResolvedValue([{ affectedRows: 1 }]) };
+    const controller = new Controller({ repo, readableMailboxIds: async () => [5],
+        transaction: (work: any) => work(conn) } as any);
+    const mail = { id: 3, subject: 'Korespondencja', date: new Date('2026-12-10T10:00:00Z'), attachments: null };
+    const copy = { locationId: 10, mailboxId: 5, projectDbId: 50, incomingMailId: 3, direction: 'OUT',
+        recipientAddresses: 'a@example.org', deletedAt: null };
+    let linked = true;
+    let sent = false;
+    let lostUnderLock = false;
+    const writes: string[] = [];
+    const visible = (sql: string, alias: string) => {
+        expect(sql).toContain('Letters.Id=' + alias + '.Id');
+        expect(sql).toContain('JOIN Letters_Entities ON');
+        expect(sql).toContain("Contracts.ProjectOurId IN ('A'");
+        return sql.includes("Projects.OurId IN ('A', 'B')");
+    };
+    (ToolsDb.getQueryCallbackAsync as jest.Mock).mockReset().mockImplementation(async (sql: string, tx: unknown) => {
+        if (sql.startsWith('SELECT t.*')) {
+            if (sql.includes('sl.Number LIKE') && !visible(sql, 'sl')) return [];
+            return [mail];
+        }
+        if (sql.includes('FROM IncomingMails')) return [mail];
+        if (sql.includes('AS locationId')) return [copy];
+        if (sql.startsWith('SELECT mb.Id AS mailboxId')) return [{ mailboxId: 5, projectDbId: 50 }];
+        if (sql.startsWith('SELECT l.Id FROM Letters')) {
+            if (tx) expect(sql).toContain('FOR UPDATE');
+            return visible(sql, 'l') && !(tx && lostUnderLock) ? [{ Id: 8 }] : [];
+        }
+        if (sql.startsWith('SELECT l.Id AS id')) {
+            if (!visible(sql, 'l')) return [];
+            if (sql.includes('GROUP_CONCAT')) return [{ id: 8, number: '7093', creationDay: '2026-12-05',
+                status: 'Zatwierdzony', emails: copy.recipientAddresses, incomingMailId: linked ? 3 : null }];
+            return linked ? [{ id: 8, number: '7093', incomingMailId: 3 }] : [];
+        }
+        if (sql.startsWith('SELECT Id, IsOur')) return [{ Id: 8, IsOur: 1, ProjectId: 50,
+            Status: sent ? 'Wysłany' : 'Zatwierdzony', IncomingMailId: linked ? 3 : null }];
+        if (sql.startsWith('UPDATE Letters')) {
+            expect(tx).toBe(conn);
+            writes.push(sql);
+            linked = !sql.includes('= NULL');
+            return { affectedRows: 1 };
+        }
+        return [];
+    });
+    jest.spyOn(repo, 'visibleOutLocations').mockResolvedValue([copy] as any);
+    const path = '/correspondenceMessages';
+    const actor = (method: string, suffix: string, projects: string[]) =>
+        throughPolicy(SystemRoleName.ENVI_COOPERATOR, method, path + suffix, projects);
+    const a = ['A'], ab = ['A', 'B'];
+    const read = async (projects: string[]) => {
+        const list = await actor('POST', '', projects);
+        const thread = await actor('GET', '/3', projects);
+        const body = { orConditions: [{ folder: 'SENT' }] };
+        const rows = await controller.list(list.user, list.scope, body);
+        const result = await controller.thread(thread.user, thread.scope, 3);
+        expect(result.messages[0]).toMatchObject({ id: 3, _letters: rows[0]._letters, _sentMatch: rows[0]._sentMatch });
+        return rows[0];
+    };
+    const change = async (projects: string[], unlink: boolean) => {
+        const who = await actor('PUT', '/3/letter', projects);
+        return controller.setLetter(who.user, who.scope, 3, { letterId: 8, unlink });
+    };
+    const confirm = async (projects: string[]) => {
+        const who = await actor('POST', '/3/confirmSent', projects);
+        return controller.confirmSent(who.user, who.scope, 3, { letterId: 8, locationId: 10 });
+    };
+    for (const projects of [a, ab]) {
+        const who = await actor('POST', '', projects);
+        const found = await controller.list(who.user, who.scope, { orConditions: [{ folder: 'INBOX', searchText: '7093' }] });
+        expect(found).toHaveLength(projects === a ? 0 : 1);
+    }
+    await expect(read(a)).resolves.toMatchObject({ id: 3, _letters: [] });
+    await expect(read(ab)).resolves.toMatchObject({ _letters: [{ id: 8, number: '7093' }] });
+    for (const projects of [a, ab]) {
+        lostUnderLock = projects === ab;
+        await expect(change(projects, true)).rejects.toMatchObject({ status: 404 });
+        await expect(change(projects, false)).rejects.toMatchObject({ status: 404 });
+        await expect(confirm(projects)).rejects.toMatchObject({ status: 404 });
+    }
+    expect(writes).toEqual([]);
+    expect(conn.query).not.toHaveBeenCalled();
+    lostUnderLock = false;
+    await expect(change(ab, true)).resolves.toMatchObject({ linked: false });
+    await expect(change(ab, false)).resolves.toMatchObject({ linked: true });
+    await change(ab, true);
+    expect(writes).toHaveLength(3);
+    mail.subject = 'Pismo 7093';
+    expect((await read(a))._sentMatch?.letterId).toBeUndefined();
+    await expect(read(ab)).resolves.toMatchObject({ _sentMatch: { letterId: 8, level: 'HIGH' } });
+    await expect(confirm(a)).rejects.toMatchObject({ status: 404 });
+    await expect(confirm(ab)).resolves.toMatchObject({ alreadyConfirmed: false });
+    sent = linked = true;
+    await expect(confirm(a)).rejects.toMatchObject({ status: 404 });
+    lostUnderLock = true;
+    await expect(confirm(ab)).rejects.toMatchObject({ status: 404 });
+    lostUnderLock = false;
+    await expect(confirm(ab)).resolves.toMatchObject({ alreadyConfirmed: true });
+    expect(conn.query.mock.calls.map(([sql]) => sql)).toEqual([
+        expect.stringContaining('UPDATE Letters'), expect.stringContaining('INSERT INTO LetterEvents'),
+    ]);
 });

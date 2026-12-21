@@ -1,3 +1,4 @@
+import ToolsDb from '../../../tools/ToolsDb';
 import LetterDispatchRepository from '../../LetterDispatchRepository';
 import NamedLockRepository from '../../../repositories/NamedLockRepository';
 import MailboxController from '../../../mailboxes/MailboxController';
@@ -63,6 +64,9 @@ test.each(['SENDING', 'TO_CLARIFY'])('oba tokeny dostają 409 na edycji i confir
     jest.spyOn(LettersController, 'createProperLetter').mockReturnValue({ id: 7 } as any);
     jest.spyOn(CorrespondenceController, 'assertLetterMailLinkAllowed').mockResolvedValue(undefined);
     jest.spyOn(NamedLockRepository.prototype, 'tryLock').mockResolvedValue({ conn: {} as any, release: jest.fn() });
+    // Pismo widoczne dla obu osób. Dopiero stan zlecenia blokuje potwierdzenie.
+    (ToolsDb.getQueryCallbackAsync as jest.Mock).mockImplementation(async (sql: string) =>
+        sql.startsWith('SELECT l.Id FROM Letters l WHERE') ? [{ Id: 7 }] : []);
     const check = jest.spyOn(LetterDispatchRepository, 'dispatchState').mockResolvedValue(state);
     try {
         for (const headers of [{ 'x-envi-agent-token': process.env.AGENT_API_TOKEN }, { 'x-envi-sb-agent-key': 'a'.repeat(43) }]) {

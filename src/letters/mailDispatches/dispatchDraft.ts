@@ -69,6 +69,12 @@ export function suggestCc(cc: Address[], to: Address[], warnings: string[]) {
     if (cc.some(internal)) warnings.push('Pominięto wewnętrzne adresy ENVI w DW.');
     return addresses(cc.filter(a => !internal(a)), to);
 }
+// Id i numer źródła zwracamy tylko w sprawdzonych polach bieżącego powiązania.
+// Historia może dotyczyć innego, już odpiętego pisma.
+export function decisionNote(note?: string | null) {
+    return note?.replace(/^Pismo źródłowe nr [\s\S]*? \(Id \d+\)\.(?:\r?\n|$)/gm, '') || null;
+}
+
 export function view(d: Dispatch, warning: string | null) {
     const warnings = d.warnings.map(w => w === CHOOSE_REPLY ? replyPrompt : w);
     if (d.state === 'DRAFT' && d.letterId && !d.attachments.some(p => p.kind === 'DRIVE'))
@@ -78,7 +84,7 @@ export function view(d: Dispatch, warning: string | null) {
     if ([...d.to, ...d.cc].some(internal)) warnings.push('Wśród adresatów jest adres ENVI.');
     if (warning && warning !== d.pdfOlderAck) warnings.push('Dokument zmieniono po utworzeniu PDF. Potwierdź wersję.');
     return {
-        ...d, warnings, needsReplyChoice: d.warnings.includes(CHOOSE_REPLY), pdfOlderToken: warning,
+        ...d, resolutionNote: decisionNote(d.resolutionNote), warnings, needsReplyChoice: d.warnings.includes(CHOOSE_REPLY), pdfOlderToken: warning,
         estimatedSize: d.attachments.reduce((n, p) => n + Math.ceil(p.size / 3) * 4, Buffer.byteLength(d.bodyText + d.footer) * 2)
     };
 }

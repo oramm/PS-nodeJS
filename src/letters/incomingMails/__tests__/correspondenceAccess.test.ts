@@ -92,6 +92,7 @@ describe('CorrespondenceController', () => {
 
     beforeEach(() => {
         repo = {
+            visibleLetter: jest.fn().mockResolvedValue(true),
             visibleMessage: jest.fn().mockResolvedValue({ id: 3 }),
             attachmentsJson: jest.fn().mockResolvedValue(attachments),
             attachmentTarget: jest.fn().mockResolvedValue(target),
@@ -250,8 +251,8 @@ describe('CorrespondenceController', () => {
             sentCandidates: jest.fn().mockResolvedValue([]),
         });
         const [dto] = await controller.list(u, scope, { orConditions: [{ folder: 'SENT' }] });
-        expect(repo.sentCandidates).toHaveBeenCalledWith(50, '2026-12-10', scope);
-        expect(repo.listThreads).toHaveBeenCalledWith([{ folder: 'SENT' }], [1], scope, 200);
+        expect(repo.sentCandidates).toHaveBeenCalledWith(50, '2026-12-10', scope, u);
+        expect(repo.listThreads).toHaveBeenCalledWith([{ folder: 'SENT' }], [1], scope, 200, u);
         expect(dto._sentMatch).toMatchObject({ level: 'NONE' });
         expect(dto._sentMatch?.letterId).toBeUndefined();
     });
@@ -315,11 +316,11 @@ describe('CorrespondenceController', () => {
         expect(repo.sentCandidates).not.toHaveBeenCalled();
         // ogląda skrzynkę 2: projekt 60 i adresaci tej kopii -> HIGH
         [dto] = await controller.list(u, undefined, { orConditions: [{ folder: 'SENT', mailboxId: 2 }] });
-        expect(repo.sentCandidates).toHaveBeenCalledWith(60, '2026-12-10', undefined);
+        expect(repo.sentCandidates).toHaveBeenCalledWith(60, '2026-12-10', undefined, u);
         expect(dto._sentMatch).toMatchObject({ level: 'HIGH', letterId: 9 });
         // ogląda skrzynkę 1: projekt 50, inny adresat - brak propozycji pisma 9
         [dto] = await controller.list(u, undefined, { orConditions: [{ folder: 'SENT', mailboxId: 1 }] });
-        expect(repo.sentCandidates).toHaveBeenLastCalledWith(50, '2026-12-10', undefined);
+        expect(repo.sentCandidates).toHaveBeenLastCalledWith(50, '2026-12-10', undefined, u);
         expect(dto._sentMatch?.letterId).toBeUndefined();
         // szczegóły wątku: ta sama reguła, skrzynka oglądana z parametru trasy
         Object.assign(repo, { visibleMessage: jest.fn().mockResolvedValue({ id: 3 }), threadMessages: repo.listThreads });
@@ -425,6 +426,7 @@ describe('r5 B3: adresaci propozycji z wybranej kopii OUT', () => {
     const u = user(5, SystemRoleName.ENVI_EMPLOYEE);
     const setup = (locations: object[], mailboxIds: number[]) => {
         repo = {
+            visibleLetter: jest.fn().mockResolvedValue(true),
             listThreads: jest.fn().mockResolvedValue([{ id: 3, subject: 'Pismo 7093', from: 'p@envi', to: 'wspolne@x', cc: null, date: new Date('2026-12-10T10:00:00Z'), caseId: null, attachments: null }]),
             locations: jest.fn().mockResolvedValue(locations),
             mailboxes: jest.fn().mockResolvedValue(mailboxIds.map(box)),
@@ -477,6 +479,7 @@ describe('CorrespondenceRepository - SQL', () => {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const CorrespondenceRepository = require('../CorrespondenceRepository').default;
     const repo = new CorrespondenceRepository();
+    const reader = user(5, SystemRoleName.ENVI_COOPERATOR);
     const lastSql = () => {
         const calls = (ToolsDb.getQueryCallbackAsync as jest.Mock).mock.calls;
         const call = calls[calls.length - 1];
@@ -487,7 +490,7 @@ describe('CorrespondenceRepository - SQL', () => {
     beforeEach(() => (ToolsDb.getQueryCallbackAsync as jest.Mock).mockReset().mockResolvedValue([]));
 
     test('pkt 8: fraza ze znakiem zapytania formatowana raz - LIKE zawiera "Termin?", LIMIT ma wartosc', async () => {
-        await repo.listThreads([{ folder: 'INBOX', searchText: 'Termin?' }], [1, 2], undefined, 200);
+        await repo.listThreads([{ folder: 'INBOX', searchText: 'Termin?' }], [1, 2], undefined, 200, reader);
         const sql = lastSql();
         expect(sql).toContain("LIKE '%Termin?%'");
         expect(sql).not.toMatch(/Termin200/);
@@ -495,16 +498,16 @@ describe('CorrespondenceRepository - SQL', () => {
     });
 
     test('pkt 4: wyszukiwanie po numerach pism i nazwach spraw ograniczone zakresem projektow', async () => {
-        await repo.listThreads([{ folder: 'INBOX', searchText: '7093' }], [1], { projectOurIds: ['ABC'] }, 200);
+        await repo.listThreads([{ folder: 'INBOX', searchText: '7093' }], [1], { projectOurIds: ['ABC'] }, 200, reader);
         const sql = lastSql();
-        expect(sql).toMatch(/sl\.Number LIKE '%7093%' AND EXISTS \(SELECT 1 FROM Letters_Cases lc [\s\S]*sl\.Id AND c\.ProjectOurId IN \('ABC'\)\)/);
+        expect(sql).toMatch(/sl\.Number LIKE '%7093%' AND EXISTS \(SELECT 1 FROM Letters[\s\S]*Letters\.Id=sl\.Id[\s\S]*Contracts\.ProjectOurId IN \('ABC'\)[\s\S]*Projects\.OurId IN \('ABC'\)\)/);
         expect(sql).toMatch(/sc\.MilestoneId AND sk\.ProjectOurId IN \('ABC'\)/);
-        await repo.listThreads([{ folder: 'INBOX', searchText: '7093' }], [1], { projectOurIds: [] }, 200);
+        await repo.listThreads([{ folder: 'INBOX', searchText: '7093' }], [1], { projectOurIds: [] }, 200, reader);
         expect(lastSql()).toMatch(/sl\.Number LIKE '%7093%' AND 0\)/);
     });
 
     test('pkt 4: kandydaci propozycji pisma tylko z zakresu (pusty zakres = zadnych)', async () => {
-        await repo.sentCandidates(50, '2026-12-10', { projectOurIds: [] });
+        await repo.sentCandidates(50, '2026-12-10', { projectOurIds: [] }, reader);
         expect(lastSql()).toMatch(/l\.ProjectId = 50 AND [\s\S]*AND 0 GROUP BY/);
     });
 
@@ -514,19 +517,19 @@ describe('CorrespondenceRepository - SQL', () => {
     });
 
     test('r3 pkt 5: filtr sprawy ograniczony zakresem projektow (sprawa maila i sprawa pisma)', async () => {
-        await repo.listThreads([{ folder: 'INBOX', caseId: 77 }], [1], { projectOurIds: ['ABC'] }, 200);
+        await repo.listThreads([{ folder: 'INBOX', caseId: 77 }], [1], { projectOurIds: ['ABC'] }, 200, reader);
         const sql = lastSql();
         expect(sql).toMatch(/fc\.Id = 77 AND EXISTS \(SELECT 1 FROM Milestones sm JOIN Contracts sk ON sk\.Id = sm\.ContractId WHERE sm\.Id = fc\.MilestoneId AND sk\.ProjectOurId IN \('ABC'\)\)/);
-        expect(sql).toMatch(/clc\.CaseId = 77 AND EXISTS \(SELECT 1 FROM Letters_Cases lc [\s\S]*cl\.Id AND c\.ProjectOurId IN \('ABC'\)\) AND EXISTS [\s\S]*fcc\.MilestoneId AND sk\.ProjectOurId IN \('ABC'\)/);
-        await repo.listThreads([{ folder: 'INBOX', caseId: 77 }], [1], { projectOurIds: [] }, 200);
+        expect(sql).toMatch(/clc\.CaseId = 77 AND EXISTS \(SELECT 1 FROM Letters[\s\S]*Letters\.Id=cl\.Id[\s\S]*Contracts\.ProjectOurId IN \('ABC'\)[\s\S]*Projects\.OurId IN \('ABC'\)\) AND EXISTS [\s\S]*fcc\.MilestoneId AND sk\.ProjectOurId IN \('ABC'\)/);
+        await repo.listThreads([{ folder: 'INBOX', caseId: 77 }], [1], { projectOurIds: [] }, 200, reader);
         expect(lastSql()).toMatch(/fc\.Id = 77 AND 0\)/);
     });
     test('r4 blad 2: lista nie bierze Do i DW ze wspolnych pol; szukanie po adresatach tylko w czytelnych kopiach', async () => {
-        await repo.listThreads([{ folder: 'INBOX', searchText: 'klient' }], [2], undefined, 200);
+        await repo.listThreads([{ folder: 'INBOX', searchText: 'klient' }], [2], undefined, 200, reader);
         let sql = lastSql();
         expect(sql).not.toMatch(/im\.`To`|im\.Cc/);
         expect(sql).toMatch(/EXISTS \(SELECT 1 FROM MailboxMessages rm WHERE rm\.IncomingMailId = im\.Id AND rm\.MailboxId IN \(2\) AND \(rm\.ToText LIKE '%klient%' OR rm\.CcText LIKE '%klient%'\)\)/);
-        await repo.listThreads([{ folder: 'INBOX', searchText: 'klient', mailboxId: 2 }], [1, 2], undefined, 200);
+        await repo.listThreads([{ folder: 'INBOX', searchText: 'klient', mailboxId: 2 }], [1, 2], undefined, 200, reader);
         expect(lastSql()).toMatch(/rm\.MailboxId IN \(1, 2\) AND rm\.MailboxId = 2 AND \(rm\.ToText LIKE/);
         await repo.threadMessages(3, [2]);
         expect(lastSql()).not.toMatch(/im\.`To`|im\.Cc/);

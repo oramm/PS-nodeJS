@@ -32,7 +32,7 @@ export type CorrespondenceDeps = {
     readableMailboxIds: (user?: UserData) => Promise<number[]>;
     connect: MailGatewayFactory;
     transaction: <T>(work: (conn: mysql.PoolConnection) => Promise<T>) => Promise<T>;
-    scope: Pick<typeof ProjectScopeGuard, 'assertCaseInScope' | 'assertLetterInScope'>;
+    scope: Pick<typeof ProjectScopeGuard, 'assertCaseInScope'>;
 };
 
 export type AttachmentStream = {
@@ -137,9 +137,9 @@ export default class CorrespondenceController {
         const groups = CorrespondenceValidator.listRequest(body);
         const readable = await this.deps.readableMailboxIds(user);
         const wantsReview = groups.some((g) => g.toReview);
-        const rows = await this.deps.repo.listThreads(groups, readable, scope, LIST_LIMIT);
+        const rows = await this.deps.repo.listThreads(groups, readable, scope, LIST_LIMIT, user);
         const preferred = groups.length === 1 ? groups[0] : undefined;
-        let dtos = await this.toDtos(rows, readable, scope, { preferred, mailboxId: preferred?.mailboxId, withMatch: groups.some((g) => g.folder === 'SENT') });
+        let dtos = await this.toDtos(user, rows, readable, scope, { preferred, mailboxId: preferred?.mailboxId, withMatch: groups.some((g) => g.folder === 'SENT') });
         // Bez wskazanej skrzynki i przy kilku kopiach w Wysłanych propozycji nie ma (pickOutLocation).
         // "Tylko do sprawdzenia": propozycje pism (HIGH i LOW) wśród Wysłanych.
         if (wantsReview) dtos = dtos.filter((d) => d._sentMatch && ['HIGH', 'LOW'].includes(d._sentMatch.level));
@@ -167,7 +167,7 @@ export default class CorrespondenceController {
         if (!(await this.deps.repo.visibleMessage(id, readable))) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
         const rows = await this.deps.repo.threadMessages(id, readable);
         const locations = await this.deps.repo.locations(rows.map((r) => r.id), readable);
-        const messages = (await this.toDtos(rows, readable, scope, { withMatch: true, locations, mailboxId })).map((dto, i) => ({
+        const messages = (await this.toDtos(user, rows, readable, scope, { withMatch: true, locations, mailboxId })).map((dto, i) => ({
             ...dto,
             body: rows[i].body ?? '',
             html: rows[i].html ?? null,
@@ -183,6 +183,7 @@ export default class CorrespondenceController {
     }
 
     private async toDtos(
+        user: UserData | undefined,
         rows: MessageRow[],
         readable: number[],
         scope: ProjectScope | undefined,
@@ -193,13 +194,13 @@ export default class CorrespondenceController {
         const locations = opts.locations ?? (await repo.locations(ids, readable));
         const mailboxes = new Map((await repo.mailboxes([...new Set(locations.map((l) => l.mailboxId))])).map((m) => [m.mailboxId, m]));
         const states = new Map((await repo.syncStates([...mailboxes.keys()])).map((s) => [s.mailboxId, s]));
-        const letters = await repo.letters(ids, scope);
+        const letters = await repo.letters(ids, scope, user);
         const letterCases = await repo.caseIdsOfLetters(letters.map((l) => l.id));
         const letterCaseOf = (row: MessageRow) => letterCases.find((lc) => letters.some((l) => l.id === lc.letterId && l.incomingMailId === row.id))?.caseId ?? null;
         const caseIdOf = (row: MessageRow) => row.caseId ?? letterCaseOf(row);
         const cases = new Map((await repo.cases([...new Set(rows.map(caseIdOf).filter((c): c is number => !!c))], scope)).map((c) => [c.id, c]));
 
-        const matches = opts.withMatch ? await this.sentMatches(rows, locations, mailboxes, scope, opts.mailboxId) : new Map<number, SentMatch & { copy: LocationRow }>();
+        const matches = opts.withMatch ? await this.sentMatches(user, rows, locations, mailboxes, scope, opts.mailboxId) : new Map<number, SentMatch & { copy: LocationRow }>();
 
         return rows.map((row) => {
             const own = locations.filter((l) => l.incomingMailId === row.id);
@@ -244,7 +245,7 @@ export default class CorrespondenceController {
      * Propozycje dla wiadomości z kopią w Wysłanych. Projekt, kandydaci i adresaci pochodzą z jednej kopii
      * (`pickOutLocation`: skrzynka oglądana albo jedyna kopia). Kandydaci pobierani raz na projekt skrzynki.
      */
-    private async sentMatches(rows: MessageRow[], locations: LocationRow[], mailboxes: Map<number, MailboxRow>, scope: ProjectScope | undefined, mailboxId?: number) {
+    private async sentMatches(user: UserData | undefined, rows: MessageRow[], locations: LocationRow[], mailboxes: Map<number, MailboxRow>, scope: ProjectScope | undefined, mailboxId?: number) {
         const result = new Map<number, SentMatch & { copy: LocationRow }>();
         const byProject = new Map<number, { rows: { row: MessageRow; loc: LocationRow }[]; minDay: string }>();
         for (const row of rows) {
@@ -259,7 +260,7 @@ export default class CorrespondenceController {
         }
         for (const [projectDbId, entry] of byProject) {
             // Kandydaci tylko z pism, które wołający widzi: propozycja nie może zdradzić numeru cudzego pisma.
-            const candidates = await this.deps.repo.sentCandidates(projectDbId, entry.minDay, scope);
+            const candidates = await this.deps.repo.sentCandidates(projectDbId, entry.minDay, scope, user);
             for (const { row, loc } of entry.rows) result.set(row.id, { ...this.matchOne(row, loc.recipientAddresses, candidates), copy: loc });
         }
         return result;
@@ -336,21 +337,27 @@ export default class CorrespondenceController {
         return this.shared.setCase(user, scope, id, body);
     }
 
+    private async requireLetter(id: number, user: UserData | undefined, scope: ProjectScope | undefined, conn?: mysql.PoolConnection) {
+        if (!await this.deps.repo.visibleLetter(id, user, scope, conn))
+            throw new CorrespondenceError('Nie znaleziono pisma.', 404);
+    }
+
     async setLetter(user: UserData | undefined, scope: ProjectScope | undefined, id: number, body: unknown) {
         const { letterId, unlink } = CorrespondenceValidator.letterRequest(body);
         const { repo } = this.deps;
         const readable = await this.deps.readableMailboxIds(user);
         if (!(await repo.visibleMessage(id, readable))) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
-        await this.deps.scope.assertLetterInScope(letterId, scope);
-        return withMutableLetter(letterId, async () => {
+        await this.requireLetter(letterId, user, scope);
+        return withMutableLetter(letterId, () => this.deps.transaction(async conn => {
+            await this.requireLetter(letterId, user, scope, conn);
             if (unlink) {
                 // Odpiąć wolno tylko pismo powiązane z TĄ wiadomością.
-                if (!(await repo.unlinkLetter(letterId, id))) throw new CorrespondenceError('To pismo nie jest powiązane z tą wiadomością.', 409);
-            } else if (!(await repo.linkLetter(letterId, id))) {
+                if (!(await repo.unlinkLetter(letterId, id, conn))) throw new CorrespondenceError('To pismo nie jest powiązane z tą wiadomością.', 409);
+            } else if (!(await repo.linkLetter(letterId, id, conn))) {
                 throw new CorrespondenceError('To pismo ma już powiązany inny mail.', 409);
             }
             return { id, letterId, linked: !unlink };
-        });
+        }));
     }
     static setLetter(user: UserData | undefined, scope: ProjectScope | undefined, id: number, body: unknown) {
         return this.shared.setLetter(user, scope, id, body);
@@ -363,10 +370,11 @@ export default class CorrespondenceController {
     async confirmSent(user: UserData | undefined, scope: ProjectScope | undefined, id: number, body: unknown) {
         const { letterId, mailboxId, locationId } = CorrespondenceValidator.confirmRequest(body);
         const readable = await this.deps.readableMailboxIds(user);
-        await this.deps.scope.assertLetterInScope(letterId, scope);
+        await this.requireLetter(letterId, user, scope);
         return withMutableLetter(letterId, async () => {
             return this.deps.transaction(async (conn) => {
                 const { repo } = this.deps;
+                await this.requireLetter(letterId, user, scope, conn);
                 const letter = await repo.lockLetter(conn, letterId);
                 if (!letter || !letter.IsOur) throw new CorrespondenceError('Nie znaleziono naszego pisma.', 404);
                 // Najpierw kopia w Wysłanych tą samą funkcją i na tym samym zbiorze co propozycja (wszystkie czytelne kopie OUT),
@@ -383,7 +391,7 @@ export default class CorrespondenceController {
                 const mail = await repo.mailForMatch(id, conn);
                 if (!mail) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
                 const day = warsawDay(new Date(mail.date));
-                const candidates = await repo.sentCandidates(letter.ProjectId!, day, scope, conn);
+                const candidates = await repo.sentCandidates(letter.ProjectId!, day, scope, user, conn);
                 const match = this.matchOne(mail, location.recipientAddresses, candidates);
                 if (match.letterId !== letterId || !['HIGH', 'LOW'].includes(match.level))
                     throw new CorrespondenceError(`Dopasowanie pisma do maila nie jest już jednoznaczne (${match.reasons.join(' ')}). Odśwież widok.`, 409);

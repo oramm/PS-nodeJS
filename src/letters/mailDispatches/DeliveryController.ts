@@ -11,7 +11,7 @@ import MailboxMessageRepository, { lockName } from '../incomingMails/MailboxMess
 import MailSyncController from '../incomingMails/MailSyncController';
 import { warsawDay } from '../incomingMails/matchSentLetter';
 import { compose, sha256 } from './dispatchComposer';
-import { Box, Dispatch, sameReplySource } from './dispatchDraft';
+import { Box, decisionNote, Dispatch, sameReplySource } from './dispatchDraft';
 import { checkSize, conflict, DispatchError, effects, Event, pendingCopyBlocksReturn, ready, stalled, STALLED_MINUTES, transition } from './dispatchRules';
 import ImapSentAppender, { CopyMismatch } from './ImapSentAppender';
 import MailDispatchController, { Actor, Context } from './MailDispatchController';
@@ -311,7 +311,8 @@ export default class DeliveryController extends MailDispatchController {
 
     private async withHistory(actor: Actor, id: number) {
         const dto = await this.get(actor, id);
-        return { ...dto, attempts: await this.repository.history(id) };
+        const attempts = await this.repository.history(id);
+        return { ...dto, attempts: attempts.map(a => ({ ...a, resolutionNote: decisionNote(a.resolutionNote) })) };
     }
 
     async retryCopy(actor: Actor, id: unknown) {

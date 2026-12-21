@@ -473,7 +473,11 @@ test('BACK_TO_DRAFT po częściowej wysyłce zachowuje numer i Id źródła utra
     await (service as any).claim({ ...d }, actor, { box, letter: { folder: 'folder' } });
     d.state = 'TO_CLARIFY'; d.clarifyReason = 'PARTIAL'; d.copyState = 'FAILED';
     (service as any).access.mockResolvedValue({ box });
-    await service.resolve(actor, 9, { action: 'BACK_TO_DRAFT', confirmPossibleDuplicate: true, version: d.version });
+    repo.history.mockImplementation(async () => [{ resolutionNote: repo.attempt.mock.calls[0][1].ResolutionNote }]);
+    const response = await service.resolve(actor, 9, { action: 'BACK_TO_DRAFT', confirmPossibleDuplicate: true, version: d.version });
+    expect(JSON.stringify(response)).not.toContain('Pismo źródłowe nr 42 (Id 8).');
+    expect(response.attempts[0].resolutionNote).toContain('Potwierdzono ryzyko');
+    expect(d.resolutionNote).toContain('Pismo źródłowe nr 42 (Id 8).');
     expect(d).toMatchObject({ state: 'DRAFT', repliesToLetterId: null });
     expect(repo.attempt.mock.calls[0][1]).toMatchObject({
         Resolution: 'BACK_TO_DRAFT', ResolutionNote: expect.stringContaining('Pismo źródłowe nr 42 (Id 8).'),

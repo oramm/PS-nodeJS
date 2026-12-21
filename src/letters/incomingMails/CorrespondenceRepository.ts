@@ -1,7 +1,8 @@
 import LetterDispatchRepository from '../LetterDispatchRepository';
 import mysql from 'mysql2/promise';
 import ToolsDb from '../../tools/ToolsDb';
-import { ProjectScope } from '../../types/sessionTypes';
+import { letterListAccess } from '../letterListAccess';
+import { ProjectScope, UserData } from '../../types/sessionTypes';
 import MailboxMessageRepository, { MailboxStatus } from './MailboxMessageRepository';
 
 // Także pisma spoza zakresu czytelnika i kopie poprzednich prób po powrocie do szkicu.
@@ -117,15 +118,17 @@ export function mailboxFilters(c?: MailboxScope): string[] {
 
 /** SQL odczytu korespondencji i przypisań. Bez logiki biznesowej: reguły widoczności składa Controller z `readableIds` i zakresu. */
 export default class CorrespondenceRepository extends LetterDispatchRepository {
-    /** Pisma widoczne dla zakresu projektów (rola zakresowa) jako fragment SQL; bez zakresu - wszystkie. */
-    private letterScope(scope: ProjectScope | undefined, alias = 'l'): string {
-        if (!scope) return '1';
-        if (!scope.projectOurIds.length) return '0';
-        return mysql.format(
-            `EXISTS (SELECT 1 FROM Letters_Cases lc JOIN Cases ca ON ca.Id = lc.CaseId JOIN Milestones m ON m.Id = ca.MilestoneId
-                JOIN Contracts c ON c.Id = m.ContractId WHERE lc.LetterId = ${alias}.Id AND c.ProjectOurId IN (?))`,
-            [scope.projectOurIds],
-        );
+    private letterScope(user: UserData | undefined, scope: ProjectScope | undefined, alias = 'l') {
+        if (!user || (scope && !scope.projectOurIds.length)) return '0';
+        const access = letterListAccess(user, scope, 'CONTRACT');
+        return `EXISTS (SELECT 1 ${access.from} WHERE Letters.Id=${alias}.Id AND ${access.where})`;
+    }
+
+    async visibleLetter(id: number, user: UserData | undefined, scope: ProjectScope | undefined, conn?: mysql.PoolConnection) {
+        const rows = await ToolsDb.getQueryCallbackAsync(
+            `SELECT l.Id FROM Letters l WHERE l.Id=? AND ${this.letterScope(user, scope)}${conn ? ' FOR UPDATE' : ''}`,
+            conn, [id]) as any[];
+        return rows.length > 0;
     }
 
     /** Sprawy widoczne dla zakresu projektów (rola zakresowa) jako fragment SQL o sprawie `alias`; bez zakresu - wszystkie. */
@@ -139,28 +142,28 @@ export default class CorrespondenceRepository extends LetterDispatchRepository {
     }
 
     /** Warunek: wiadomość ma położenie w czytelnej skrzynce (i spełnia filtry skrzynki oraz folderu). */
-    private locationExists(readableIds: number[], c?: Partial<ListCriteria>, mode: 'list' | 'active' | 'history' = 'list'): string {
+    private locationExists(readableIds: number[], c: Partial<ListCriteria> | undefined, mode: 'list' | 'active' | 'history', linked?: string): string {
         const where = ['mm.IncomingMailId = im.Id', mysql.format('mm.MailboxId IN (?)', [readableIds])];
         if (c?.folder) where.push(mysql.format('mm.Direction = ?', [FOLDER_DIRECTION[c.folder]]));
         where.push(...mailboxFilters(c));
         // Wątek znika z listy, gdy wszystkie jego położenia usunięto z serwera i nie ma pisma.
         if (mode === 'active') where.push('mm.DeletedAt IS NULL');
-        if (mode === 'list') where.push('(mm.DeletedAt IS NULL OR EXISTS (SELECT 1 FROM Letters hl WHERE hl.IncomingMailId = im.Id))');
+        if (mode === 'list') where.push(`(mm.DeletedAt IS NULL OR EXISTS (SELECT 1 FROM Letters hl WHERE hl.IncomingMailId = im.Id AND ${linked}))`);
         return `EXISTS (SELECT 1 FROM MailboxMessages mm JOIN Mailboxes mb ON mb.Id = mm.MailboxId LEFT JOIN Projects p ON p.Id = mb.ProjectId
             LEFT JOIN Contracts k ON k.Id = mb.ContractId WHERE ${where.join(' AND ')})`;
     }
 
     /** Każda wartość formatowana tu dokładnie raz; wynik nie może już przejść przez drugie `mysql.format` (fraza może mieć `?`). */
-    private criteriaSql(c: ListCriteria, readableIds: number[], scope: ProjectScope | undefined): string {
-        const parts = [this.locationExists(readableIds, c)];
+    private criteriaSql(c: ListCriteria, readableIds: number[], scope: ProjectScope | undefined, user: UserData | undefined): string {
+        const parts = [this.locationExists(readableIds, c, 'list', this.letterScope(user, scope, 'hl'))];
         if (c.folder === 'ATTENTION')
-            parts.push('im.Date >= (UTC_TIMESTAMP() - INTERVAL 30 DAY)', 'im.CaseId IS NULL', 'NOT EXISTS (SELECT 1 FROM Letters al WHERE al.IncomingMailId = im.Id)');
+            parts.push('im.Date >= (UTC_TIMESTAMP() - INTERVAL 30 DAY)', 'im.CaseId IS NULL', `NOT EXISTS (SELECT 1 FROM Letters al WHERE al.IncomingMailId = im.Id AND ${this.letterScope(user, scope, 'al')})`);
         // Sprawa i pismo tylko z zakresu wołającego, jak w szukaniu: filtr nie może zdradzić powiązania z cudzą sprawą.
         if (c.caseId)
             parts.push(
                 `(EXISTS (SELECT 1 FROM Cases fc WHERE fc.Id = im.CaseId AND ${mysql.format('fc.Id = ?', [c.caseId])} AND ${this.caseScope(scope, 'fc')})
                 OR EXISTS (SELECT 1 FROM Letters cl JOIN Letters_Cases clc ON clc.LetterId = cl.Id JOIN Cases fcc ON fcc.Id = clc.CaseId
-                    WHERE cl.IncomingMailId = im.Id AND ${mysql.format('clc.CaseId = ?', [c.caseId])} AND ${this.letterScope(scope, 'cl')} AND ${this.caseScope(scope, 'fcc')}))`,
+                    WHERE cl.IncomingMailId = im.Id AND ${mysql.format('clc.CaseId = ?', [c.caseId])} AND ${this.letterScope(user, scope, 'cl')} AND ${this.caseScope(scope, 'fcc')}))`,
             );
         if (c.dateFrom) parts.push(mysql.format('im.Date >= ?', [c.dateFrom]));
         if (c.dateTo) parts.push(mysql.format('im.Date < (? + INTERVAL 1 DAY)', [c.dateTo]));
@@ -173,20 +176,20 @@ export default class CorrespondenceRepository extends LetterDispatchRepository {
             parts.push(
                 `(im.Subject LIKE ${like} OR im.Body LIKE ${like} OR im.\`From\` LIKE ${like} OR im.Attachments LIKE ${like}
                 OR EXISTS (SELECT 1 FROM MailboxMessages rm WHERE rm.IncomingMailId = im.Id AND ${copies} AND (rm.ToText LIKE ${like} OR rm.CcText LIKE ${like}))
-                OR EXISTS (SELECT 1 FROM Letters sl WHERE sl.IncomingMailId = im.Id AND sl.Number LIKE ${like} AND ${this.letterScope(scope, 'sl')})
+                OR EXISTS (SELECT 1 FROM Letters sl WHERE sl.IncomingMailId = im.Id AND sl.Number LIKE ${like} AND ${this.letterScope(user, scope, 'sl')})
                 OR EXISTS (SELECT 1 FROM Cases sc WHERE sc.Id = im.CaseId AND (sc.Name LIKE ${like} OR CAST(sc.Number AS CHAR) LIKE ${like}) AND ${this.caseScope(scope, 'sc')})
                 OR EXISTS (SELECT 1 FROM Letters tl JOIN Letters_Cases tlc ON tlc.LetterId = tl.Id JOIN Cases tc ON tc.Id = tlc.CaseId
-                    WHERE tl.IncomingMailId = im.Id AND (tc.Name LIKE ${like} OR CAST(tc.Number AS CHAR) LIKE ${like}) AND ${this.letterScope(scope, 'tl')} AND ${this.caseScope(scope, 'tc')}))`,
+                    WHERE tl.IncomingMailId = im.Id AND (tc.Name LIKE ${like} OR CAST(tc.Number AS CHAR) LIKE ${like}) AND ${this.letterScope(user, scope, 'tl')} AND ${this.caseScope(scope, 'tc')}))`,
             );
         }
         return parts.join(' AND ');
     }
 
     /** Najnowsza wiadomość każdego wątku spełniająca kryteria (grupy kryteriów łączone przez OR, ograniczenie do czytelnych skrzynek poza grupą). */
-    async listThreads(groups: ListCriteria[], readableIds: number[], scope: ProjectScope | undefined, limit: number): Promise<MessageRow[]> {
+    async listThreads(groups: ListCriteria[], readableIds: number[], scope: ProjectScope | undefined, limit: number, user: UserData | undefined): Promise<MessageRow[]> {
         if (!readableIds.length || !groups.length) return [];
         if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('Nieprawidłowy limit listy.');
-        const or = groups.map((g) => `(${this.criteriaSql(g, readableIds, scope)})`).join(' OR ');
+        const or = groups.map((g) => `(${this.criteriaSql(g, readableIds, scope, user)})`).join(' OR ');
         const sql = `SELECT t.* FROM (
             SELECT ${MESSAGE_COLUMNS},
                 ROW_NUMBER() OVER (PARTITION BY ${THREAD} ORDER BY im.Date DESC, im.Id DESC) AS rn,
@@ -276,12 +279,12 @@ export default class CorrespondenceRepository extends LetterDispatchRepository {
         return new MailboxMessageRepository().statuses(mailboxIds);
     }
 
-    async letters(ids: number[], scope: ProjectScope | undefined): Promise<{ id: number; number: string; incomingMailId: number }[]> {
+    async letters(ids: number[], scope: ProjectScope | undefined, user: UserData | undefined): Promise<{ id: number; number: string; incomingMailId: number }[]> {
         if (!ids.length) return [];
         // Fragment zakresu doklejany po formatowaniu: sformatowany SQL nie przechodzi drugiego formatowania.
         return (await ToolsDb.getQueryCallbackAsync(
             `${mysql.format('SELECT l.Id AS id, l.Number AS number, l.IncomingMailId AS incomingMailId FROM Letters l WHERE l.IncomingMailId IN (?)', [ids])}
-             AND ${this.letterScope(scope)} ORDER BY l.Id`,
+             AND ${this.letterScope(user, scope)} ORDER BY l.Id`,
         )) as any[];
     }
 
@@ -308,13 +311,13 @@ export default class CorrespondenceRepository extends LetterDispatchRepository {
     }
 
     /** Kandydaci dla `matchSentLetter`: nasze pisma projektu skrzynki z ostatnich 60 dni przed datą maila. */
-    async sentCandidates(projectDbId: number, mailDay: string, scope: ProjectScope | undefined, conn?: mysql.PoolConnection): Promise<SentCandidateRow[]> {
+    async sentCandidates(projectDbId: number, mailDay: string, scope: ProjectScope | undefined, user: UserData | undefined, conn?: mysql.PoolConnection): Promise<SentCandidateRow[]> {
         const rows = (await ToolsDb.getQueryCallbackAsync(
             `SELECT l.Id AS id, l.Number AS number, DATE_FORMAT(l.CreationDate, '%Y-%m-%d') AS creationDay, l.Status AS status, l.IncomingMailId AS incomingMailId,
                 GROUP_CONCAT(DISTINCT NULLIF(TRIM(e.Email), '') SEPARATOR ';') AS emails
              FROM Letters l LEFT JOIN Letters_Entities le ON le.LetterId = l.Id AND le.LetterRole = 'MAIN' LEFT JOIN Entities e ON e.Id = le.EntityId
              WHERE l.IsOur = 1 AND ${mysql.format('l.ProjectId = ? AND l.CreationDate >= (? - INTERVAL 60 DAY)', [projectDbId, mailDay])}
-               AND ${this.letterScope(scope)} GROUP BY l.Id`,
+               AND ${this.letterScope(user, scope)} GROUP BY l.Id`,
             conn,
         )) as any[];
         return rows.map((r) => ({
@@ -352,17 +355,17 @@ export default class CorrespondenceRepository extends LetterDispatchRepository {
     }
 
     /** Powiązanie pisma z mailem: tylko pismo bez maila (albo już z tym mailem); 0 wierszy = pismo ma inny mail. */
-    async linkLetter(letterId: number, mailId: number): Promise<boolean> {
+    async linkLetter(letterId: number, mailId: number, conn: mysql.PoolConnection): Promise<boolean> {
         const result = (await ToolsDb.getQueryCallbackAsync(
             'UPDATE Letters SET IncomingMailId = ? WHERE Id = ? AND (IncomingMailId IS NULL OR IncomingMailId = ?)',
-            undefined,
+            conn,
             [mailId, letterId, mailId],
         )) as any;
         return result.affectedRows === 1;
     }
 
-    async unlinkLetter(letterId: number, mailId: number): Promise<boolean> {
-        const result = (await ToolsDb.getQueryCallbackAsync('UPDATE Letters SET IncomingMailId = NULL WHERE Id = ? AND IncomingMailId = ?', undefined, [letterId, mailId])) as any;
+    async unlinkLetter(letterId: number, mailId: number, conn: mysql.PoolConnection): Promise<boolean> {
+        const result = (await ToolsDb.getQueryCallbackAsync('UPDATE Letters SET IncomingMailId = NULL WHERE Id = ? AND IncomingMailId = ?', conn, [letterId, mailId])) as any;
         return result.affectedRows === 1;
     }
 

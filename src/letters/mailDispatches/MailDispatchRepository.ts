@@ -147,7 +147,7 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
         if (conn && result.affectedRows !== 1) throw new Error('Nie zapisano historii próby wysyłki.');
     }
     async history(id: number) {
-        const [rows] = await ToolsDb.pool.query<mysql.RowDataPacket[]>(
+        const [rows] = await ToolsDb.pool.query<(mysql.RowDataPacket & { resolutionNote: string | null })[]>(
             `SELECT Attempt attempt,COALESCE(MessageId,ReusedMessageId) messageId,RawSha256 rawSha256,Outcome outcome,
              SmtpResponse smtpResponse,AcceptedRecipients acceptedRecipients,RejectedRecipients rejectedRecipients,
              ClaimedBy claimedBy,ClaimedAt claimedAt,SmtpStartedAt smtpStartedAt,FinishedAt finishedAt,
