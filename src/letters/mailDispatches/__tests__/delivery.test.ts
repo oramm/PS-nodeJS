@@ -18,7 +18,7 @@ const smtp = SmtpDispatchGateway.send as jest.Mock;
 const actor = { user: { enviId: 3 } } as any;
 const box = { id: 1, address: 'box@test.pl', project: 'P' };
 const incoming = { isOur: false, number: '42', status: 'Przyjęte', folder: 'folder', lastUpdated: new Date(0) };
-const ctx = { box, incoming } as any;
+const ctx = { box, incoming, get letter() { return { isOur: true, number: '42', status: approval, folder: 'folder' }; } } as any;
 const raw = Buffer.from('raw');
 const accepted = { result: 'ACCEPTED', accepted: ['a@test.pl'], rejected: [], response: '250 OK' };
 let d: Dispatch;
@@ -28,6 +28,8 @@ let mark: jest.SpyInstance;
 let reply: jest.SpyInstance;
 let approval: string;
 const setup = () => {
+    jest.spyOn(require('../../../sbAccess/SbAccessRepository').default.prototype, 'getPersonAccount')
+        .mockResolvedValue({ isActive: true, systemRoleName: 'ENVI_EMPLOYEE' });
     process.env.MAIL_DISPATCH_RECIPIENT_ALLOWLIST = 'a@test.pl';
     process.env.MAIL_DISPATCH_MAILBOX_IDS = '1';
     d = {
@@ -61,7 +63,8 @@ const setup = () => {
         outcome: jest.fn(), history: jest.fn().mockResolvedValue([]), evidence: jest.fn().mockResolvedValue(undefined),
     };
     service = new DeliveryController(repo);
-    jest.spyOn(service as any, 'access').mockResolvedValue(ctx);
+    jest.spyOn(service as any, 'access').mockImplementation(async () => ({ ...ctx }));
+    jest.spyOn(service as any, 'inFolder').mockResolvedValue(true);
     jest.spyOn(service as any, 'current').mockResolvedValue(undefined);
     jest.spyOn(service, 'copyRetries').mockResolvedValue();
     smtp.mockResolvedValue(accepted);
@@ -384,7 +387,7 @@ test('za duży raw odrzucony przed bramką', async () => {
 test('UNKNOWN: potwierdzenie wymaga daty i podstawy, RESEND zgody', async () => {
     d.state = 'TO_CLARIFY'; d.clarifyReason = 'UNKNOWN'; d.smtpStartedAt = new Date(); d.copyState = 'OK';
     for (const action of ['RESEND', 'CONFIRM_SENT'])
-        await expect(service.resolve(actor, 9, { action, version: 1 })).rejects.toMatchObject({ status: 400 });
+        await expect(service.resolve(actor, 9, { action, version: 1 })).rejects.toMatchObject({ status: action === 'RESEND' ? 409 : 400 });
     await service.resolve(actor, 9, { action: 'CONFIRM_SENT', basis: 'telefon', sentAt: '2026-01-03T23:10:00Z', version: 1 });
     expect(mark.mock.calls[0][3]).toBe('2026-01-04');
     expect(d.state).toBe('SENT');
@@ -421,11 +424,13 @@ describe.each(['PARTIAL', 'UNKNOWN'] as const)('częściowe przyjęcie, powód %
     });
     test.each(['OK', 'FAILED'] as const)('po wyniku kopii %s powrót nie wysyła ponownie i nie przenosi kopii', async copy => {
         d.copyState = copy;
-        await service.resolve(actor, 9, { action: 'BACK_TO_DRAFT', version: 1 });
+        await expect(service.resolve(actor, 9, { action: 'BACK_TO_DRAFT', version: 1 })).rejects.toMatchObject({ status: 409 });
+        expect(repo.attempt).not.toHaveBeenCalled();
+        await service.resolve(actor, 9, { action: 'BACK_TO_DRAFT', version: 1, confirmPossibleDuplicate: true });
         expect(d).toMatchObject({ state: 'DRAFT', attempt: 2 });
         expect(repo.change.mock.calls[0][3]).toMatchObject({ MessageId: null, RawSha256: null, CopyState: 'NONE', IncomingMailId: null });
         expect(repo.attempt.mock.calls[0][1]).toEqual({ ResolvedBy: 3, Resolution: 'BACK_TO_DRAFT',
-            ResolutionNote: 'Pismo źródłowe nr 42 (Id 8).', ResolvedAt: expect.any(Date) });
+            ResolutionNote: 'Pismo źródłowe nr 42 (Id 8).\nPotwierdzono ryzyko ponownej wysyłki.', ResolvedAt: expect.any(Date) });
         expect(mark).not.toHaveBeenCalled();
         expect(smtp).not.toHaveBeenCalled();
     });
@@ -471,7 +476,11 @@ test('BACK_TO_DRAFT po częściowej wysyłce zachowuje numer i Id źródła utra
     await (service as any).claim({ ...d }, actor, { box, letter: { folder: 'folder' } });
     d.state = 'TO_CLARIFY'; d.clarifyReason = 'PARTIAL'; d.copyState = 'FAILED';
     (service as any).access.mockResolvedValue({ box });
-    await service.resolve(actor, 9, { action: 'BACK_TO_DRAFT', version: d.version });
+    repo.history.mockImplementation(async () => [{ resolutionNote: repo.attempt.mock.calls[0][1].ResolutionNote }]);
+    const response = await service.resolve(actor, 9, { action: 'BACK_TO_DRAFT', confirmPossibleDuplicate: true, version: d.version });
+    expect(JSON.stringify(response)).not.toContain('Pismo źródłowe nr 42 (Id 8).');
+    expect(response.attempts[0].resolutionNote).toContain('Potwierdzono ryzyko');
+    expect(d.resolutionNote).toContain('Pismo źródłowe nr 42 (Id 8).');
     expect(d).toMatchObject({ state: 'DRAFT', repliesToLetterId: null });
     expect(repo.attempt.mock.calls[0][1]).toMatchObject({
         Resolution: 'BACK_TO_DRAFT', ResolutionNote: expect.stringContaining('Pismo źródłowe nr 42 (Id 8).'),
@@ -495,3 +504,153 @@ test('dwie osoby rozstrzygają UNKNOWN, jedna wygrywa', async () => {
     expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
     expect(mark).toHaveBeenCalledTimes(1);
 });
+
+test.each(['SENT','SENDING','TO_CLARIFY'] as const)('odmowa każdej edycji w stanie %s', async state => {
+    d.state = state;
+    for (const patch of [{ subject: 'x' }, { bodyText: 'x' }, { to: [] }, { cc: [] }, { selection: [] }, { letterId: null }])
+        await expect(service.save(actor, 9, { version: 1, ...patch })).rejects.toMatchObject({ status: 409, message: expect.stringContaining('szkicu') });
+});
+
+test('szkic można edytować', async () => {
+    d.state = 'DRAFT';
+    repo.updateDraft = jest.fn(async edited => { d = { ...edited, version: 2 }; return 1; });
+    await service.save(actor, 9, { version: 1, subject: 'Nowy' });
+    expect(repo.updateDraft.mock.calls[0][0].subject).toBe('Nowy');
+});
+
+test('podsumowanie pisma zawiera adresatów i datę oraz stare pola', async () => {
+    d.sentAt = new Date();
+    d.state = 'SENT';
+    expect(await service.list(actor, { letterId: 7 })).toEqual([{
+        id: 9, kind: d.kind, mailboxId: 1, letterId: 7, subject: 'Test', state: 'SENT', version: 1,
+        copyState: 'NONE', clarifyReason: d.clarifyReason, sourceMailId: d.sourceMailId, sentAt: d.sentAt, to: d.to, cc: d.cc,
+    }]);
+});
+
+test('RESEND wymaga zgody logicznej i zapisuje rozstrzygnięcie bez wysyłki', async () => {
+    d.state = 'TO_CLARIFY'; d.clarifyReason = 'UNKNOWN'; d.smtpStartedAt = new Date();
+    const decide = (confirmPossibleDuplicate: unknown) =>
+        service.resolve(actor, 9, { action: 'RESEND', version: 1, confirmPossibleDuplicate });
+    await expect(decide('true')).rejects.toMatchObject({ status: 409 });
+    expect(repo.change).not.toHaveBeenCalled();
+    await decide(true);
+    expect(repo.attempt.mock.calls[0][1]).toMatchObject({ Resolution: 'RESEND', ResolvedBy: 3,
+        ResolutionNote: expect.stringContaining('ryzyko'), ResolvedAt: expect.any(Date) });
+    expect(d.state).toBe('DRAFT');
+    expect(smtp).not.toHaveBeenCalled();
+});
+
+test('brak historii przerywa transakcję rozstrzygnięcia po zmianie stanu', async () => {
+    const Repository = (await import('../MailDispatchRepository')).default;
+    d.state = 'TO_CLARIFY'; d.clarifyReason = 'PARTIAL'; d.copyState = 'OK';
+    repo.attempt = Repository.prototype.attempt;
+    const query = jest.fn().mockResolvedValue([{ affectedRows: 0 }]);
+    const before = d;
+    (ToolsDb.transaction as jest.Mock).mockImplementation(async fn => {
+        try { return await fn({ query }); }
+        catch (error) { d = before; throw error; }
+    });
+    await expect(service.resolve(actor, 9, { action: 'BACK_TO_DRAFT', version: 1, confirmPossibleDuplicate: true }))
+        .rejects.toThrow('historii');
+    expect(repo.change).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(d.state).toBe('TO_CLARIFY');
+});
+
+test('przejęcie do wysyłki pomiędzy odczytem i zapisem edycji blokuje zapis', async () => {
+    d.state = 'DRAFT'; d.attempt = 0;
+    repo.updateDraft = jest.fn(async (edited: Dispatch) => {
+        await (service as any).claim({ ...d }, actor, { box, letter: { folder: 'folder' } });
+        return d.version === edited.version && d.state === 'DRAFT' ? 1 : 0;
+    });
+    await expect(service.save(actor, 9, { version: 1, subject: 'Nowy' })).rejects.toMatchObject({ status: 409 });
+    expect(d).toMatchObject({ state: 'SENDING', subject: 'Test' });
+    expect(repo.beginAttempt).toHaveBeenCalledTimes(1);
+});
+
+test('bez letterId pozostaje dokładny zestaw pól podsumowania', async () => {
+    expect(await service.list(actor, {})).toStrictEqual([{
+        id: 9, kind: d.kind, mailboxId: 1, letterId: 7, subject: 'Test', state: 'SENDING', version: 1,
+        copyState: 'NONE', clarifyReason: d.clarifyReason, sourceMailId: d.sourceMailId,
+    }]);
+});
+
+test('po awarii historii PARTIAL zapisuje ten sam wynik w transakcji kończącej', async () => {
+    smtp.mockResolvedValue({ ...accepted, result: 'PARTIAL', rejected: ['b@test.pl'] });
+    repo.attempt.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('DB'));
+    await service.deliver({ ...d }, actor, ctx);
+    expect(d.clarifyReason).toBe('PARTIAL');
+    const [, history] = repo.attempt.mock.calls[1];
+    expect(history).toMatchObject({ Outcome: 'PARTIAL', FinishedAt: expect.any(Date),
+        AcceptedRecipients: '["a@test.pl"]', RejectedRecipients: '["b@test.pl"]' });
+    expect(repo.attempt.mock.calls[2]).toEqual([expect.objectContaining({ id: 9, attempt: 1 }), history, repo.change.mock.calls[0][0]]);
+});
+
+test('samo DW nie wystarcza do wysłania szkicu odpowiedzi', async () => {
+    d.state = 'DRAFT';
+    d.cc = d.to;
+    d.to = [];
+    jest.spyOn(service as any, 'load').mockResolvedValue({ d, ctx });
+    await expect(service.send(actor, 9, { version: 1 })).rejects.toMatchObject({ status: 400 });
+    expect(repo.beginAttempt).not.toHaveBeenCalled();
+    expect(smtp).not.toHaveBeenCalled();
+});
+
+test('robocza wysyłka ze wskazaniem pisma nie zmienia jego statusu ani odpowiedzi', async () => {
+    Object.assign(d, { letterId: null, repliesToLetterId: null, regardingLetterId: 7, kind: 'NEW' });
+    approval = 'W przygotowaniu';
+    await service.deliver({ ...d }, actor, ctx);
+    expect(d.state).toBe('SENT');
+    expect(mark).not.toHaveBeenCalled();
+    expect(reply).not.toHaveBeenCalled();
+});
+
+test('P2.2 zajęta koperta blokuje przejęcie', async () => {
+    d.state = 'DRAFT';
+    const letter = { isOur: true, status: approval, incomingMailId: 71, number: '42' };
+    (service as any).access.mockResolvedValueOnce({ ...ctx, letter });
+    await expect((service as any).claim(d, actor, { ...ctx, letter })).rejects.toMatchObject({ status: 409 });
+    expect(repo.beginAttempt).not.toHaveBeenCalled();
+});
+
+test.each([['claim', 'NEW'], ['smtp', 'NEW'], ['claim', 'REPLY'], ['smtp', 'REPLY']])(
+    'W9: utrata projektu przed %s przy zachowanej skrzynce (%s)', async (stage, kind) => {
+        const scoped = { ...actor, scope: { projectOurIds: ['P'] } };
+        let allowed = true;
+        (service as any).access.mockRestore();
+        jest.spyOn(require('../../../sbAccess/SbAccessRepository').default.prototype, 'getPersonAccount')
+            .mockResolvedValue({ isActive: true, systemRoleName: 'ENVI_COOPERATOR' });
+        (ToolsDb.getQueryCallbackAsync as jest.Mock).mockImplementation(async () => allowed ? [{ ProjectOurId: 'P' }] : []);
+        repo.folders = jest.fn(async (_box, a) => a.scope.projectOurIds.includes('P') ? { caseFolder: 'CASE' } : undefined);
+        repo.missingLinks = jest.fn().mockResolvedValue({});
+        repo.locations = jest.fn().mockResolvedValue([{ sourceMailId: 12, mailboxId: 1 }]);
+        Object.assign(d, { state: 'DRAFT', attempt: 0, letterId: null, repliesToLetterId: null, caseId: 5,
+            kind, sourceMailId: kind === 'REPLY' ? 12 : null,
+            attachments: [{ kind: 'DRIVE', source: 'CASE' }] });
+        jest.spyOn(service as any, 'prepare').mockResolvedValue(raw);
+        (service as any).current.mockImplementation(async () => { if (stage === 'claim') allowed = false; });
+        const work: (() => void)[] = [];
+        jest.spyOn(global, 'setImmediate').mockImplementation(((f: () => void) => work.push(f)) as any);
+        const deliver = jest.spyOn(service, 'deliver');
+        const result = await service.send(scoped, 9, { version: 1 }).catch(e => e);
+        if (work.length) {
+            allowed = false;
+            work[0]();
+            await deliver.mock.results[0].value;
+        }
+        const connection = (ToolsDb.getQueryCallbackAsync as jest.Mock).mock.calls.at(-1)[1];
+        expect(connection).toBeDefined();
+        expect(repo.folders.mock.calls.at(-1)[4]).toBe(connection);
+        expect(repo.boxes.mock.calls.at(-1)[1]).toBe(connection);
+        expect(smtp).not.toHaveBeenCalled();
+        expect(repo.startSmtp).not.toHaveBeenCalled();
+        expect(d.state).toBe('DRAFT');
+        if (stage === 'claim') {
+            expect(result.status).toBe(404);
+            expect(d.version).toBe(1);
+            expect(repo.beginAttempt).not.toHaveBeenCalled();
+        } else {
+            expect(result.state).toBe('SENDING');
+            expect(repo.attempt).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ Outcome: 'PRE_FAILURE' }), {});
+        }
+    });

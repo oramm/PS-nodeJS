@@ -20,7 +20,7 @@ export function pendingCopyBlocksReturn(s: Snapshot, event: Event) {
 }
 
 /** Brak przejścia oznacza brak prawa do zmiany zlecenia (wynik nadal trafia do historii próby). */
-export function transition(s: Snapshot, event: Event, attempt: number) {
+export function transition(s: Snapshot, event: Event, attempt: number, confirmed = false) {
     if (s.attempt !== attempt || pendingCopyBlocksReturn(s, event)) return null;
     const next = (state: State, clarifyReason: Reason | null = null) =>
         ({ state, clarifyReason, attempt: attempt + Number(state === 'SENDING' || state === 'DRAFT') });
@@ -29,11 +29,11 @@ export function transition(s: Snapshot, event: Event, attempt: number) {
         if (s.clarifyReason === 'REJECTED' && event === 'BACK_TO_DRAFT') return next('DRAFT');
         if (s.clarifyReason === 'PARTIAL') {
             if (event === 'CONFIRM_SENT') return next('SENT');
-            return event === 'BACK_TO_DRAFT' ? next('DRAFT') : null;
+            return confirmed && event === 'BACK_TO_DRAFT' ? next('DRAFT') : null;
         }
         if (s.clarifyReason !== 'UNKNOWN') return null;
         if (event === 'CONFIRM_SENT') return next('SENT');
-        if (event === 'RESEND') return next('DRAFT');
+        if (confirmed && event === 'RESEND') return next('DRAFT');
     } else if (s.state !== 'SENDING') return null;
     if (!s.smtpStartedAt) return event === 'PRE_FAILURE' ? next('DRAFT') : null;
     if (event === 'ACCEPTED') return next('SENT');
@@ -99,9 +99,12 @@ export function effects(result: Event) {
         copy: result === 'ACCEPTED' || result === 'CONFIRM_SENT' || result === 'PARTIAL',
     };
 }
-export function ready(d: { subject: string; letterId: number | null; attachments: { kind: string }[]; pdfOlderAck: string | null; warnings: string[] }, warning: string | null) {
+export function isLetterFile(p: { kind: string; source?: string }) {
+    return p.kind === 'DRIVE' && (!p.source || p.source === 'LETTER');
+}
+export function ready(d: { subject: string; letterId: number | null; attachments: { kind: string; source?: string }[]; pdfOlderAck: string | null; warnings: string[] }, warning: string | null) {
     if (d.warnings.includes(CHOOSE_REPLY)) throw new DispatchError(replyPrompt);
     if (!d.subject.trim()) throw new DispatchError('Wpisz temat wiadomości.');
-    if (d.letterId && !d.attachments.some(p => p.kind === 'DRIVE')) throw new DispatchError('Dołącz plik pisma.');
+    if (d.letterId && !d.attachments.some(isLetterFile)) throw new DispatchError('Dołącz plik pisma.');
     if (warning && d.pdfOlderAck !== warning) throw new DispatchError('Dokument zmieniono po utworzeniu PDF. Potwierdź wersję.', 409);
 }

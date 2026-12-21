@@ -60,10 +60,10 @@ it.each(['FROM MeetingArrangements', 'FROM Cases', 'FROM MilestoneConsolidationO
     expect(ToolsDb.deleteFromDb).not.toHaveBeenCalled(); expect(events.at(-1)).toBe('unlock');
     storageFailure = ''; await Meetings.deleteById(10); expect(ToolsDb.deleteFromDb).toHaveBeenCalledTimes(1);
 });
-it('releases lifecycle after guard connection failure and permits retry', async () => {
-    (ToolsDb.pool.getConnection as jest.Mock).mockResolvedValueOnce(conn).mockRejectedValueOnce(new Error('private connection failure'));
-    await expect(Meetings.deleteById(10)).rejects.toMatchObject({ code: 'RETRYABLE_STORAGE_ERROR' });
-    expect(ToolsDb.deleteFromDb).not.toHaveBeenCalled(); expect(events.at(-1)).toBe('unlock');
+it('releases the queue after a connection failure and permits retry', async () => {
+    (ToolsDb.pool.getConnection as jest.Mock).mockRejectedValueOnce(new Error('private connection failure'));
+    await expect(Meetings.deleteById(10)).rejects.toThrow('private connection failure');
+    expect(ToolsDb.deleteFromDb).not.toHaveBeenCalled(); expect(events).toEqual([]);
     await Meetings.deleteById(10); expect(ToolsDb.deleteFromDb).toHaveBeenCalledTimes(1);
 });
 it('releases lifecycle on deletion failure and permits retry', async () => {

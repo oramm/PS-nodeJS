@@ -1,3 +1,4 @@
+import { hiddenMailSql } from '../../incomingMails/CorrespondenceRepository';
 import ImapSentAppender, { CopyMismatch } from '../ImapSentAppender';
 import { sha256 } from '../dispatchComposer';
 import MailDispatchRepository from '../MailDispatchRepository';
@@ -59,4 +60,37 @@ test('porcje raw do 4 MiB i weryfikacja rzeczywistego położenia przed usunięc
     expect(c.execute.mock.calls.map(([, args]) => args[2].length)).toEqual([4194304, 1]);
     expect(await r.confirmCopy(c as any, d, 'Sent', '10', 7, 11)).toBe(false);
     expect(c.query).toHaveBeenCalledTimes(2);
+});
+
+test.each([0, 1])('potwierdzenie kopii pod kluczem pochodnym wymaga wpisu próby (%i)', async affectedRows => {
+    const query = jest.fn().mockResolvedValueOnce([[{ IncomingMailId: 71 }]])
+        .mockResolvedValueOnce([{ affectedRows: 1 }]).mockResolvedValueOnce([{ affectedRows }]);
+    const d = { id: 9, mailboxId: 1, attempt: 2, messageId: id } as any;
+    const result = new MailDispatchRepository().confirmCopy({ query } as any, d, 'Sent', '10', 7, 71);
+    if (affectedRows) await expect(result).resolves.toBe(true);
+    else {
+        await expect(result).rejects.toThrow('historii');
+        expect(query).toHaveBeenCalledTimes(3);
+    }
+    expect(query.mock.calls[2]).toEqual(['UPDATE MailDispatchAttempts SET ? WHERE DispatchId=? AND Attempt=?',
+        [{ IncomingMailId: 71 }, 9, 2]]);
+    expect(hiddenMailSql).toContain('MailDispatchAttempts a WHERE a.IncomingMailId=im.Id)');
+});
+
+test('potwierdzenie kopii zapisuje sprawę i powiązanie robocze w tej samej transakcji', async () => {
+    const query = jest.fn().mockResolvedValueOnce([[{ IncomingMailId: 71 }]]).mockResolvedValue([{ affectedRows: 1 }]);
+    const d = { id: 9, mailboxId: 1, attempt: 2, messageId: id, caseId: 31, regardingLetterId: 88 } as any;
+    expect(await new MailDispatchRepository().confirmCopy({ query } as any, d, 'Sent', '10', 7, 71)).toBe(true);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('UPDATE IncomingMails SET CaseId'), [31, 88, 71]);
+});
+
+test('P1.1 ochrona obejmuje pierwotny identyfikator przy kluczu pochodnym', () => {
+    expect(hiddenMailSql).toContain('im.OriginalMessageId');
+});
+test('P2.3 późna kopia uzupełnia wyłącznie puste pola', async () => {
+    const query = jest.fn().mockResolvedValueOnce([[{ IncomingMailId: 71 }]]).mockResolvedValue([{ affectedRows: 1 }]);
+    await new MailDispatchRepository().confirmCopy({ query } as any, { caseId: 4, regardingLetterId: 9 } as any, 'Sent', '2', 1, 71);
+    expect(query.mock.calls[3][0]).toContain('COALESCE(CaseId,');
+    expect(query.mock.calls[3][0]).toContain('CaseManuallySet');
+    expect(query.mock.calls[3][0]).toContain('COALESCE(RegardingLetterId,');
 });

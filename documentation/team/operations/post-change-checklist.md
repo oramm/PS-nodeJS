@@ -4,6 +4,47 @@
 - Najpierw wydanie zgodnego API FIDmana, potem PS przez WYDA. Na Heroku pozostawić FIDMAN_WORKSPACE_READ=0 do odrębnej zgody na aktywację. Zweryfikować adres FIDMAN_SYNC_BASE_URL i obecność FIDMAN_SYNC_TOKEN bez wyświetlania jego wartości.
 - Po zgodzie ustawić FIDMAN_WORKSPACE_READ=1, odświeżyć mapy SB, sprawdzić dozwolony kontrakt i przetarg oraz odmowę osobie bez aktywnego konta lub roli. Wyłączenie przez 0 i odświeżenie map. Pilot i Nysa mają oddzielne przełączniki.
 
+## KORESPONDENCJA-4 — poprawki 1 (010)
+
+- Po 009 zatrzymać procesy PS, zapisy i synchronizację. Sprawdzić docelową bazę, rejestr migracji, brak kolumny OriginalMessageId oraz pełną kopię z rejestrem. Dyspozytor sprawdza listę oczekujących migracji i uruchamia `yarn migrate:apply` najpierw na kopii lokalnej z ustawieniami jak dla 009. Produkcja osobno po zgodzie. Bez nowych zmiennych i zależności.
+- Przed startem potwierdzić wpis 010 i zgodność IncomingMails z `src/letters/migrations/010_mail_original_message_id.sql` (nullable, utf8mb4_bin). Bez kolumny odczyt korespondencji zawiedzie. Przy niepełnym DDL odtworzyć pełną kopię z rejestrem.
+- Sprawdzić ponowny zapis koperty i treści pod kluczem kolizji, brak propozycji, odmowę ukrycia i odpowiedź 409. Dawne kolizje bez oryginału pozostają chronione do ponownego odczytu. Po 30 dniach sprzątanie omija wszystkie zlecenia po próbie. Monitorować rozmiar MailDispatchRaw i MailDispatches.
+- Przy wycofaniu zatrzymać procesy, zabezpieczyć nowe identyfikatory i przywrócić poprzedni kod wraz z kopią bazy i rejestrem. Referencyjny `010_mail_original_message_id_down.sql` usuwa oryginalne identyfikatory kolizji.
+
+## KORESPONDENCJA-4
+
+- Zatrzymać zapisy, wysyłkę i synchronizację. Sprawdzić docelowy serwer, bazę, rejestr migracji oraz SHOW CREATE TABLE dla MailDispatches, MailDispatchAttempts i IncomingMails. Wymagana kompletna 008, brak obiektów 009. Wykonać i sprawdzić pełną kopię z rejestrem.
+- Dyspozytor uruchamia najpierw na odizolowanej kopii lokalnej (NODE_ENV=development, DB_NAME=envikons_local, YARN_IGNORE_ENGINES=true) yarn migrate:apply przed startem nowego kodu. Sprawdzić listę oczekujących migracji przed wykonaniem. Produkcja osobno po zgodzie i kopii. Bez nowych zmiennych i zależności.
+- Porównać obie tabele z src/letters/migrations/009_mail_drafts.sql, w tym NEW, pola kosza, klucze, indeks i zachowane UNIQUE na LetterId. Potwierdzić wpis 009 w rejestrze, liczby wierszy i brak zmiany dawnych powiązań. Bez 009 nowe zapytania zgłoszą brak kolumn.
+- Na kopii z atrapami transportu sprawdzić własne i wspólne szkice, brak dostępu do pisma, EXPLAIN liczników i TRASH, wersję pliku oraz zapis sprawy i powiązania przy kopii. W dwóch sesjach sprawdzić wyścigi edycji, usuwania, przejęcia i przywracania. Po usunięciu formalnego szkicu sprawdzić nową wysyłkę, konflikt przywrócenia oraz możliwość usunięcia pisma. Sprawdzić granicę 30 dni i zachowanie historii po sprzątaniu.
+- Przerwany DDL może pozostawić część zmian bez wpisu w rejestrze. Wstrzymać start i odtworzyć pełną kopię z rejestrem. Przy wycofaniu zatrzymać procesy, zabezpieczyć nowe dane i cofnąć kod razem ze schematem. Stary kod widziałby kosz jako szkice. 009_mail_drafts_down.sql jest referencją, usuwa dane K4 i wymaga wcześniejszego rozstrzygnięcia NEW oraz kosza.
+
+## KORESPONDENCJA-3
+
+- 2026-12-21, lokalnie `localhost/envikons_local` (NODE_ENV=development, DB_NAME=envikons_local): po kopii zapasowej 008 zastosowana runnerem (58 ms) i sprawdzona w information_schema; kontrola przed 008 = 0. Produkcja: nie stosowano. Cofnięcie lokalne: odtworzenie kopii sprzed 008 razem z rejestrem.
+- Pierwsze uruchomienie wymaga zakończonej 007, zatrzymanych zapisów i braku obiektów 008. Sprawdzić rejestr migracji oraz SHOW CREATE TABLE dla IncomingMails, MailDispatchAttempts i MailDispatches. Porównać kolumny i indeksy z plikiem 008.
+- Przed 008 na produkcji, przy zatrzymanych zapisach, uruchomić poniższą kontrolę na schemacie 007. Wymagany wynik **0**. Przy wyniku dodatnim lub braku wiarygodnego wyniku wstrzymać wdrożenie i zgłosić właścicielowi. Zapytanie liczy wiadomości z kluczem kolizyjnym bez ochrony po 008. Uwzględnia również usunięte położenia OUT i ostrożnie zalicza wiadomości bez zachowanego położenia. Może objąć wysyłki spoza PS. Nie przypisywać ich automatycznie do prób. Bieżące potwierdzenia uzupełniane przez 008 są już chronione przez MailDispatches.IncomingMailId. Oryginalny Message-ID ponowionej próby pozostaje w próbie pierwotnej dzięki kluczowi obcemu z 007.
+
+```sql
+SELECT COUNT(*) AS unprotected_out
+FROM IncomingMails im
+WHERE im.MessageId LIKE '%@ps.collision>'
+  AND (EXISTS (SELECT 1 FROM MailboxMessages mm
+               WHERE mm.IncomingMailId = im.Id AND mm.Direction = 'OUT')
+       OR NOT EXISTS (SELECT 1 FROM MailboxMessages mm WHERE mm.IncomingMailId = im.Id))
+  AND NOT EXISTS (SELECT 1 FROM Letters l WHERE l.IncomingMailId = im.Id)
+  AND NOT EXISTS (SELECT 1 FROM MailDispatches d WHERE d.IncomingMailId = im.Id)
+  AND NOT EXISTS (SELECT 1 FROM MailDispatches d
+                  WHERE d.MessageId = im.MessageId AND BINARY d.MessageId = BINARY im.MessageId)
+  AND NOT EXISTS (SELECT 1 FROM MailDispatchAttempts a
+                  WHERE a.MessageId = im.MessageId AND BINARY a.MessageId = BINARY im.MessageId);
+```
+
+- Po przerwaniu DDL bez wpisu 008 zachować kopię stanu, ustalić wykonane instrukcje i przy nadal zatrzymanych zapisach odtworzyć pełną kopię sprzed 008 wraz z rejestrem. Zweryfikować ponownie stan po 007 i uruchomić cały plik przez runner. Nie ponawiać częściowego ALTER ani nie stosować pełnego down do niepełnego schematu. Przy nowych zapisach po awarii wstrzymać odtworzenie do uzgodnienia odzyskania danych.
+- Po kopii zapasowej zastosować src/letters/migrations/008_mail_visibility.sql przez yarn migrate:apply przed uruchomieniem serwera. Bez nowych zmiennych i zależności.
+- Lokalnie sprawdzić EXPLAIN licznika, dostęp współpracownika, ukrycie i przywrócenie oraz odmowę dla koperty i kopii. Front musi obsłużyć potwierdzenie ryzyka duplikatu.
+- Wycofać najpierw kod. Plik 008_mail_visibility_down.sql jest referencją, usuwa dane widoczności, powiązania prób z kopiami i oba indeksy. Zachować dane przed cofnięciem.
+
 ## 2026-12-19 – EAG-FID – uruchomienie Nysy
 
 - Bez zmian schematu PS, zależności i klienta PS. Lokalnie uruchomić yarn typecheck oraz yarn test fidmanStart agentRouteTable agentAccessMap --runInBand.
@@ -1906,3 +1947,10 @@ Copy the block below for each new change:
 - Weryfikacja offline (`YARN_IGNORE_ENGINES=true`): `yarn --no-default-rc jest src/pomoc --runInBand` — 40/40 testów, 2 zestawy (14 nowych przypadków); `yarn --no-default-rc tsc --noEmit` — 0 błędów; `yarn --no-default-rc jest --silent` — 3017 zaliczonych, 5 pominiętych, 216 zestawów zaliczonych i 2 pominięte. Ręczny przegląd końcowego diffu bez ustaleń blokujących; `git diff --check` PASS.
 
 - 2026-12-18, produkcja envi-konsulting.kylos.pl/envikons_myEnvi. Zastosowano wyłącznie src/sbAccess/migrations/008_sb_conflicts.sql. Odczyt po migracji potwierdził 9 kolumn, klucz główny i 2 klucze obce. 116 migracji, 0 oczekujących, 0 rozbieżności. Kopia definicji tabel i rejestru migracji w C:/systems-dev/ps-envi/backups/pre-sb008-20261218-2156-schema.json. Bez eksportu danych osób. Przy wycofaniu przywrócić kod PS, pozostawić tabelę i zgłoszenia. Bez nowych zmiennych środowiska.
+
+### KORESPONDENCJA-4 / 011 po 010
+
+- [ ] Zabezpiecz IncomingMails i MailboxMessages, zatrzymaj synchronizację. Porównaj wynik przed i po 011_mail_decisions.sql.
+  `SELECT SyncStatus, COUNT(*) FROM IncomingMails WHERE OriginalMessageId IS NULL AND MessageId LIKE '%@ps.collision>' GROUP BY SyncStatus`
+- [ ] Sprawdź liczbę wiadomości i położeń. Pozostałe kolizje są chronione, aktywne UID wracają w ograniczonej kolejce ponowień. Brak położenia wymaga weryfikacji źródła. Nie odtwarzaj historycznych decyzji o odpięciu z samego NULL.
+- [ ] Na klonie sprawdź ręczne B → brak i spóźnioną kopię A. Przed 011_down zabezpiecz CaseManuallySet, wycofaj kod zależny od kolumny. Oryginały pozostają w kolumnie 010.

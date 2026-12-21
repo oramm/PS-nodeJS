@@ -93,6 +93,9 @@ const BASE_ROUTES: RoutePattern[] = [
 
     // --- Pisma przypisanych kontraktów.
     { method: 'POST', path: '/contractsLetters' },
+    { method: 'GET', path: '/correspondenceFeed/access' },
+    { method: 'GET', path: '/correspondenceFeed/letters/:letterId' },
+    { method: 'POST', path: '/correspondenceFeed' },
     { method: 'POST', path: '/letters/incoming-number-check' },
     { method: 'POST', path: '/letterReact' },
     { method: 'PUT', path: '/letter/:id' },
@@ -167,6 +170,7 @@ const COOPERATOR_EXTRA_ROUTES: RoutePattern[] = [
     { method: 'POST', path: '/mailboxes/:id/agentCopy' },
     { method: 'POST', path: '/mailboxes/:id/project' },
     // Ekran Korespondencja: poczta przypisanych projektów (zakres: MailboxController.readableMailboxIds).
+    { method: 'GET', path: '/mailDispatchBoxes' },
     { method: 'POST', path: '/mailDispatches' },
     { method: 'POST', path: '/mailDispatch' },
     { method: 'GET', path: '/mailDispatches/:id' },
@@ -174,11 +178,14 @@ const COOPERATOR_EXTRA_ROUTES: RoutePattern[] = [
     { method: 'DELETE', path: '/mailDispatches/:id' },
     { method: 'GET', path: '/mailDispatches/:id/files' },
     { method: 'GET', path: '/mailDispatches/:id/attachments/:index/content' },
+    { method: 'POST', path: '/mailDispatches/:id/restore' },
     { method: 'POST', path: '/mailDispatches/:id/send' },
     { method: 'POST', path: '/mailDispatches/:id/resolve' },
     { method: 'POST', path: '/mailDispatches/:id/copy' },
     { method: 'POST', path: '/correspondence/sync' },
     { method: 'POST', path: '/correspondence/status' },
+    { method: 'POST', path: '/correspondenceMessages/:id/hide' },
+    { method: 'POST', path: '/correspondenceMessages/:id/restore' },
     { method: 'POST', path: '/correspondenceMessages' },
     { method: 'GET', path: '/correspondenceMessages/:id' },
     { method: 'GET', path: '/correspondenceMessages/:id/attachments/:part' },
@@ -203,6 +210,9 @@ const EXTERNAL_USER_ROUTES: RoutePattern[] = [
     { method: 'POST', path: '/documentTemplates' },
     { method: 'POST', path: '/contractRanges' },
     { method: 'POST', path: '/contractsLetters' },
+    { method: 'GET', path: '/correspondenceFeed/access' },
+    { method: 'GET', path: '/correspondenceFeed/letters/:letterId' },
+    { method: 'POST', path: '/correspondenceFeed' },
     { method: 'GET', path: '/session' },
     { method: 'POST', path: '/logout' },
     { method: 'POST', path: '/client-error' },
@@ -222,7 +232,7 @@ const ROUTES_BY_ROLE: Partial<Record<SystemRoleName, RoutePattern[]>> = {
 /**
  * Role z mapy, którym zakres liczy się z przypisań do kontraktów (Persons_Contracts), a nie
  * do projektów. Pusty zakres projektów odciąłby im pisma przypisanych kontraktów, więc go
- * nie ustawiamy; ich jedyną trasę z danymi zawęża LetterRepository.
+ * nie ustawiamy; ich pisma zawężają LetterRepository i FeedRepository.
  */
 export const CONTRACT_ASSIGNMENT_ROLES: SystemRoleName[] = [SystemRoleName.EXTERNAL_USER];
 

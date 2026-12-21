@@ -11,8 +11,8 @@ import MailboxMessageRepository, { lockName } from '../incomingMails/MailboxMess
 import MailSyncController from '../incomingMails/MailSyncController';
 import { warsawDay } from '../incomingMails/matchSentLetter';
 import { compose, sha256 } from './dispatchComposer';
-import { Box, Dispatch, sameReplySource } from './dispatchDraft';
-import { checkSize, conflict, DispatchError, effects, Event, pendingCopyBlocksReturn, ready, stalled, STALLED_MINUTES, transition } from './dispatchRules';
+import { Box, decisionNote, Dispatch, sameReplySource } from './dispatchDraft';
+import { checkSize, conflict, DispatchError, effects, Event, pendingCopyBlocksReturn, ready, stalled, STALLED_MINUTES, transition, unavailable } from './dispatchRules';
 import ImapSentAppender, { CopyMismatch } from './ImapSentAppender';
 import MailDispatchController, { Actor, Context } from './MailDispatchController';
 import { Conn } from './MailDispatchRepository';
@@ -65,16 +65,23 @@ export default class DeliveryController extends MailDispatchController {
         if (!current) throw conflict();
         return current;
     }
+    private async sendAccess(actor: Actor, d: Dispatch, ctx: Context, c: Conn) {
+        const { now } = await this.writeAccess(actor, d, ctx, c, '/mailDispatches/' + d.id + '/send');
+        const { letter, incoming } = now;
+        if (d.letterId) {
+            if (letter?.incomingMailId) throw new DispatchError('Pismo ma już powiązaną wiadomość. Sprawdź kopertę przed wysyłką.', 409);
+            if (!letter?.isOur || letter.status !== Setup.OurLetterStatus.APPROVED || letter.folder !== ctx.letter?.folder ||
+                letter.document !== ctx.letter?.document || (d.repliesToLetterId && (!letter.number || letter.number.length > 40))) throw new DispatchError('Wymagane zatwierdzone pismo i aktualne pliki.', 409);
+        }
+        if (d.repliesToLetterId && (!incoming || incoming.isOur)) throw conflict();
+        return now;
+    }
+
     private async claim(d: Dispatch, actor: Actor, ctx: Context) {
-        return withMutableLetter(d.letterId, () => ToolsDb.transaction<{ claimed: Dispatch; incoming: Context['incoming'] }>(async c => {
-            if (d.letterId) {
-                const letter = await this.repository.letter(d.letterId, ctx.box, c);
-                if (!letter?.isOur || letter.status !== Setup.OurLetterStatus.APPROVED || letter.folder !== ctx.letter?.folder ||
-                    letter.document !== ctx.letter?.document || (d.repliesToLetterId && (!letter.number || letter.number.length > 40))) throw new DispatchError('Wymagane zatwierdzone pismo i aktualne pliki.', 409);
-            }
-            const incoming = d.repliesToLetterId ? await this.repository.letter(d.repliesToLetterId, ctx.box, c) : undefined;
-            if (d.repliesToLetterId && (!incoming || incoming.isOur)) throw conflict();
+        return withMutableLetter(d.letterId, lock => ToolsDb.transaction<{ claimed: Dispatch; incoming: Context['incoming'] }>(async c => {
+            const { incoming } = await this.sendAccess(actor, d, ctx, c);
             const current = await this.locked(c, d);
+            Validator.active(current);
             const next = transition(current, 'CLAIM', d.attempt);
             if (!next || d.version !== current.version) throw conflict();
             const now = new Date();
@@ -92,12 +99,13 @@ export default class DeliveryController extends MailDispatchController {
             if (affected !== 1) throw conflict();
             await this.repository.beginAttempt(c, claimed, !!d.messageId);
             return { claimed, incoming };
-        }));
+        }, lock, 'start'));
     }
 
     async send(actor: Actor, id: unknown, body: any) {
         const { d, ctx } = await this.load(actor, id);
         Validator.version(d, body?.version);
+        if (ctx.unavailable?.length) throw unavailable();
         finalEnvelope(d);
         ready(d, await this.warning(d, ctx));
         for (const p of d.attachments) if (p.kind === 'DRIVE') await this.current(p, ctx);
@@ -174,13 +182,25 @@ export default class DeliveryController extends MailDispatchController {
 
         // Po utracie odpowiedzi COMMIT nie wysyłamy. Przegląd zawieszonych sprawdzi SmtpStartedAt.
         signal.throwIfAborted();
-        const owns = await ToolsDb.transaction<boolean>(async c => {
-            signal.throwIfAborted();
-            if (await this.repository.startSmtp(c, d) !== 1) return false;
-            await this.repository.attempt(d, { SmtpStartedAt: new Date(), RawSha256: d.rawSha256 }, c);
-            signal.throwIfAborted();
-            return true;
-        });
+        let checked = false, owns: boolean;
+        try {
+            owns = await ToolsDb.transaction<boolean>(async c => {
+                signal.throwIfAborted();
+                ctx = await this.sendAccess(actor, d, ctx, c);
+                checked = true;
+                signal.throwIfAborted();
+                if (await this.repository.startSmtp(c, d) !== 1) return false;
+                await this.repository.attempt(d, { SmtpStartedAt: new Date(), RawSha256: d.rawSha256 }, c);
+                signal.throwIfAborted();
+                return true;
+            });
+        } catch (error) {
+            if (checked) throw error;
+            if (!signal.aborted) await this.finish(d, atClaim, 'PRE_FAILURE', {
+                LastError: 'Nie udało się potwierdzić dostępu do wysyłki lub powiązań. Sprawdź szkic i uprawnienia.',
+            });
+            return;
+        }
         if (!owns || signal.aborted) return;
         job.stage = 'SMTP';
         const outcome = await SmtpDispatchGateway.send(ctx.box, d, raw).catch(() => unknown);
@@ -188,7 +208,11 @@ export default class DeliveryController extends MailDispatchController {
         const fields = evidence(outcome);
         const copy = effects(outcome.result).copy;
         // Zachowaj dowód niezależnie od transakcji pisma. Późny wynik nie zmienia decyzji człowieka.
-        await this.repository.attempt(d, { ...fields, Outcome: outcome.result, FinishedAt: sentAt }).catch(() => report(d, 'HISTORY_ERROR'));
+        const history = { ...fields, Outcome: outcome.result, FinishedAt: sentAt };
+        const saved = await this.repository.attempt(d, history).then(() => true, () => {
+            report(d, 'HISTORY_ERROR');
+            return false;
+        });
         if (signal.aborted) return;
         const proof = { ...fields, CopyState: 'PENDING', LastError: acceptedButUnsaved };
         if (copy) await this.repository.evidence(d, proof).catch(() => report(d, 'EVIDENCE_ERROR'));
@@ -196,7 +220,7 @@ export default class DeliveryController extends MailDispatchController {
             if (delay) await wait(delay);
             if (signal.aborted) return;
             try {
-                await this.finish(d, atClaim, outcome.result, { ...fields, LastError: null }, sentAt);
+                await this.finish(d, atClaim, outcome.result, { ...fields, LastError: null }, sentAt, undefined, false, saved ? undefined : history);
                 break;
             } catch {
                 if (delay === 20000) {
@@ -212,9 +236,9 @@ export default class DeliveryController extends MailDispatchController {
     }
 
     private async finish(d: Dispatch, { box, incoming }: Context, event: Event, fields: object, at = new Date(),
-        manual?: { person: number; note: string | null }, recovery = false) {
+        manual?: { person: number; note: string | null; confirmed?: boolean }, recovery = false, missingHistory?: object) {
         await ToolsDb.transaction(async c => {
-            const letter = d.letterId ? await this.repository.letter(d.letterId, box, c) : undefined;
+            const letter = d.letterId ? await this.repository.letter(d.letterId, box, null, c) : undefined;
             const current = await this.locked(c, d);
             if (recovery && stalled(current, Date.now()) !== event) return;
             if (recovery) {
@@ -233,22 +257,26 @@ export default class DeliveryController extends MailDispatchController {
             }
             const proof = manual && current.clarifyReason === 'UNKNOWN' ? await this.repository.outcome(c, current) : undefined;
             const snapshot = proof?.Outcome === 'PARTIAL' ? { ...current, clarifyReason: 'PARTIAL' as const } : current;
-            const next = transition(snapshot, event, d.attempt);
+            const next = transition(snapshot, event, d.attempt, manual?.confirmed);
             if (manual && pendingCopyBlocksReturn(snapshot, event))
                 throw new DispatchError('Do szkicu możesz wrócić, gdy PS zapisze kopię w Wysłanych lub zgłosi błąd kończący próby zapisu.', 409);
+            const duplicateRisk = snapshot.state === 'TO_CLARIFY' && snapshot.clarifyReason !== 'REJECTED'
+                && (event === 'BACK_TO_DRAFT' || event === 'RESEND');
+            if (manual && duplicateRisk && !manual.confirmed)
+                throw new DispatchError('Wiadomość mogła już dotrzeć do adresatów. Potwierdź ryzyko ponownej wysyłki.', 409);
             if (manual && (!next || current.version !== d.version || (event === 'RESEND' && current.copyState !== 'NONE'))) throw conflict();
             if (!next) return;
             if (proof?.Outcome === 'ACCEPTED' && event === 'RESEND') throw conflict();
             const effect = effects(event);
             const editor = manual?.person ?? current.claimedBy;
             const sourceId = current.repliesToLetterId;
-            const source = sourceId && incoming ? await this.repository.letter(sourceId, box, c) : undefined;
+            const source = sourceId && incoming ? await this.repository.letter(sourceId, box, null, c) : undefined;
             // Szkic znów wymaga dostępnego źródła. Odłącz tylko niedostępne powiązanie.
             const stale = sourceId && (next.state === 'DRAFT' ? !source || source.isOur
                 : !sameReplySource(incoming, source, current.claimedAt));
             const original = current.resolutionNote ?? (sourceId && (stale || event === 'BACK_TO_DRAFT')
                 ? sourceNote(sourceId, incoming?.number) : null);
-            const note = [original, manual?.note, stale && sourceWarning].filter(Boolean).join('\n') || null;
+            const note = [original, manual?.note, duplicateRisk && 'Potwierdzono ryzyko ponownej wysyłki.', stale && sourceWarning].filter(Boolean).join('\n') || null;
             const patch = {
                 ...fields,
                 // Zachowaj dostępne powiązanie w historii SENT. Nie zamykaj zmienionego źródła przy późniejszej decyzji.
@@ -269,6 +297,7 @@ export default class DeliveryController extends MailDispatchController {
                 ...(manual || stale ? { ResolutionNote: note } : {}),
             };
             if (await this.repository.change(c, current, next, patch) !== 1) throw conflict();
+            if (missingHistory) await this.repository.attempt(d, missingHistory, c);
             if (manual || stale) await this.repository.attempt(d, {
                 ResolutionNote: note,
                 ...(manual ? { ResolvedBy: editor, Resolution: event, ResolvedAt: new Date() } : {}),
@@ -287,7 +316,7 @@ export default class DeliveryController extends MailDispatchController {
         const r = Validator.resolve(body);
         Validator.version(d, r.version, false);
         if (d.state !== 'TO_CLARIFY') throw conflict();
-        await this.finish(d, ctx, r.event, { LastError: null }, r.sentAt ?? new Date(), { person: actor.user.enviId, note: r.note });
+        await this.finish(d, ctx, r.event, { LastError: null }, r.sentAt ?? new Date(), { person: actor.user.enviId, note: r.note, confirmed: r.confirmed });
         if (r.event === 'CONFIRM_SENT' && d.copyState === 'NONE')
             setImmediate(() => void this.copyRetries(d, actor).catch(() => report(d, 'COPY_ERROR')));
         return this.withHistory(actor, d.id);
@@ -307,7 +336,8 @@ export default class DeliveryController extends MailDispatchController {
 
     private async withHistory(actor: Actor, id: number) {
         const dto = await this.get(actor, id);
-        return { ...dto, attempts: await this.repository.history(id) };
+        const attempts = await this.repository.history(id);
+        return { ...dto, attempts: attempts.map(a => ({ ...a, resolutionNote: decisionNote(a.resolutionNote) })) };
     }
 
     async retryCopy(actor: Actor, id: unknown) {

@@ -69,13 +69,14 @@ export default class StaffMemberRepository {
     /** Czy dana osoba ma ustawioną flagę (i jest aktywna). */
     private static async hasFlag(
         personId: number,
-        flag: StaffFlag
+        flag: StaffFlag,
+        conn?: mysql.PoolConnection
     ): Promise<boolean> {
         // flag pochodzi z zamkniętego union typu (nie z inputu) - bezpieczne w SQL.
         const sql = `SELECT 1 FROM StaffMembers ${ACTIVE_ACCOUNT_JOIN}
             WHERE StaffMembers.PersonId = ? AND ${flag} = 1
-            LIMIT 1`;
-        const rows = (await ToolsDb.getQueryCallbackAsync(sql, undefined, [
+            LIMIT 1${conn ? ' LOCK IN SHARE MODE' : ''}`;
+        const rows = (await ToolsDb.getQueryCallbackAsync(sql, conn, [
             personId,
         ])) as any[];
         return rows.length > 0;
@@ -87,8 +88,8 @@ export default class StaffMemberRepository {
     }
 
     /** Czy dana osoba może zarządzać dostępem do SB (i jest aktywna). */
-    static hasSbAccessManagement(personId: number): Promise<boolean> {
-        return this.hasFlag(personId, 'CanManageSbAccess');
+    static hasSbAccessManagement(personId: number, conn?: mysql.PoolConnection): Promise<boolean> {
+        return this.hasFlag(personId, 'CanManageSbAccess', conn);
     }
 
     /** Czy dana osoba ma dostęp do kilometrówki (i jest aktywna). */

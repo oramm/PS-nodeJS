@@ -26,7 +26,7 @@ export default class ProjectAssignmentRepository {
      * Przypisania wszystkimi drogami reguły projectMembership (kierownik, administrator, osoba
      * dodatkowa kontraktu, PersonProjects). Filtr opcjonalny; pusta lista projektów = nic.
      */
-    static async findMembership(filter: { projectOurIds?: string[]; personId?: number } = {}): Promise<MembershipEdge[]> {
+    static async findMembership(filter: { projectOurIds?: string[]; personId?: number } = {}, conn?: mysql.PoolConnection): Promise<MembershipEdge[]> {
         if (filter.projectOurIds && !filter.projectOurIds.length) return [];
         const where = (projectColumn: string, personColumn: string) => [
             filter.projectOurIds ? `${projectColumn} IN (?)` : '',
@@ -35,6 +35,14 @@ export default class ProjectAssignmentRepository {
         const params = [filter.projectOurIds, filter.personId].filter((value) => value !== undefined);
         const contractWhere = where('c.ProjectOurId', 'a.PersonId');
         const projectWhere = where('ProjectOurId', 'PersonId');
+        if (conn && filter.personId !== undefined) {
+            // Zablokuj wyłącznie istniejące podstawy przypisania tej osoby do końca zapisu.
+            for (const [table, column] of [['OurContractsData', 'ManagerId'], ['OurContractsData', 'AdminId'],
+                ['ContractSelectedPersons', 'PersonId'], ['PersonProjects', 'PersonId']]) {
+                await ToolsDb.getQueryCallbackAsync(
+                    `SELECT ${column} FROM ${table} WHERE ${column}=? LOCK IN SHARE MODE`, conn, [filter.personId]);
+            }
+        }
         const rows = (await ToolsDb.getQueryCallbackAsync(
             `SELECT c.ProjectOurId AS projectOurId, c.Id AS contractId, a.PersonId AS personId
             FROM (SELECT Id AS ContractId, ManagerId AS PersonId FROM OurContractsData WHERE ManagerId > 0
@@ -43,7 +51,7 @@ export default class ProjectAssignmentRepository {
             JOIN Contracts c ON c.Id = a.ContractId${contractWhere ? ` WHERE ${contractWhere}` : ''}
             UNION
             SELECT ProjectOurId, NULL, PersonId FROM PersonProjects${projectWhere ? ` WHERE ${projectWhere}` : ''}`,
-            undefined,
+            conn,
             [...params, ...params],
         )) as any[];
         return rows.map((r) => ({

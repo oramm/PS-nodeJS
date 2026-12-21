@@ -109,3 +109,8 @@ describe('AGD-1: tabela tras agenta osoby', () => {
         }
     });
 });
+
+test.each(['/mailDispatches/7/resolve', '/correspondenceMessages/7/hide', '/correspondenceMessages/7/restore'])(
+    'decyzja człowieka %s jest zamknięta dla agenta', path => {
+        expect(findAgentRoute('POST', path)?.access).toBe('zamkniete');
+    });

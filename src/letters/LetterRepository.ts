@@ -4,7 +4,7 @@ import { milestoneVisibilitySql } from '../contracts/milestones/sharing/mileston
 import ToolsDate from '../tools/ToolsDate';
 import ToolsDb from '../tools/ToolsDb';
 import { ProjectScope, UserData } from '../types/sessionTypes';
-import { SystemRoleName } from '../types/sessionTypes';
+import { letterListAccess } from './letterListAccess';
 import { makeProjectScopeCondition } from '../tools/ProjectScope';
 import { CaseData, ContractData, EntityData, OfferData, ProjectData } from '../types/types';
 import BaseRepository from '../repositories/BaseRepository';
@@ -282,10 +282,7 @@ export default class LetterRepository extends BaseRepository<Letter> {
      */
     async find(params: LetterFindParams): Promise<Letter[]> {
         const { orConditions, milestoneParentType, userData, scope } = params;
-        const milestoneParentTypeCondition =
-            milestoneParentType === 'CONTRACT'
-                ? 'Milestones.ContractId IS NOT NULL'
-                : 'Milestones.OfferId IS NOT NULL';
+        const access = letterListAccess(userData, scope, milestoneParentType);
 
         const sql = `SELECT 
                 Letters.Id,
@@ -343,17 +340,8 @@ export default class LetterRepository extends BaseRepository<Letter> {
                 GROUP_CONCAT(Cases.Name SEPARATOR ', ') AS CaseNames,
                 GROUP_CONCAT(CaseTypes.Name SEPARATOR ', ') AS CaseTypesNames
     
-            FROM Letters
-            JOIN Letters_Cases ON Letters_Cases.LetterId = Letters.Id
-            JOIN Cases ON Letters_Cases.CaseId = Cases.Id
-            JOIN CaseTypes ON Cases.TypeId = CaseTypes.Id
-            JOIN Milestones ON Milestones.Id = Cases.MilestoneId
-            LEFT JOIN Contracts ON Contracts.Id = Milestones.ContractId
-            LEFT JOIN Offers ON Offers.Id = Letters.OfferId
-            LEFT JOIN Projects ON Letters.ProjectId = Projects.Id
-            JOIN Letters_Entities ON Letters_Entities.LetterId = Letters.Id
-            JOIN Entities ON Letters_Entities.EntityId = Entities.Id
-    
+            ${access.from}
+
             -- Podzapytanie wybierające najnowsze zdarzenie dla każdego listu
             LEFT JOIN (
                 SELECT LetterId, MAX(Id) AS MaxEventId
@@ -368,16 +356,11 @@ export default class LetterRepository extends BaseRepository<Letter> {
             LEFT JOIN Persons AS LastEventEditor ON LastEventEditor.Id = LastLetterEvent.EditorId
 
             ${this.makeCreationEventJoins()}
-            ${this.makeUserJoinCondition(
-                userData
-            )} -- Dodawanie warunku dla EXTERNAL-USER
             WHERE (${ToolsDb.makeOrGroupsConditions(
                 orConditions,
                 this.makeAndConditions.bind(this)
             )})
-            AND ${milestoneParentTypeCondition}
-            AND ${makeProjectScopeCondition('Contracts.ProjectOurId', scope)}
-            AND ${makeProjectScopeCondition('Projects.OurId', scope)}
+            AND ${access.where}
             GROUP BY Letters.Id
             ORDER BY Letters.RegistrationDate DESC, Letters.CreationDate DESC;`;
 
@@ -675,15 +658,6 @@ export default class LetterRepository extends BaseRepository<Letter> {
         );
 
         return { ...params, isOur: true };
-    }
-
-    /**
-     * Dodaje warunek JOIN dla użytkowników EXTERNAL_USER
-     */
-    private makeUserJoinCondition(userData: UserData): string {
-        if (userData.systemRoleName !== SystemRoleName.EXTERNAL_USER) return '';
-        return `JOIN Persons_Contracts ON Persons_Contracts.ContractId = Contracts.Id
-                AND Persons_Contracts.PersonId = ${userData.enviId}`;
     }
 
     /**

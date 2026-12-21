@@ -25,7 +25,7 @@ describe('durable managed shortcut', () => {
             links: [], dates: [], revision: null };
         receipts = new Map(); driveFile = undefined; createdIds = []; inTransaction = false;
         jest.spyOn(Controller, 'runExclusive').mockImplementation(async action => action());
-        jest.spyOn(Lifecycle, 'run').mockImplementation(async action => action());
+        jest.spyOn(Lifecycle, 'run').mockImplementation(async action => action(await ToolsDb.pool.getConnection()));
         Object.assign(ToolsDb.pool, {getConnection: jest.fn(async () => ({query: jest.fn(async () => [[]]),release: jest.fn()}))});
         (ToolsDb.transaction as jest.Mock).mockImplementation(async action => {
             const before = JSON.stringify(state), beforeReceipts = new Map(receipts);

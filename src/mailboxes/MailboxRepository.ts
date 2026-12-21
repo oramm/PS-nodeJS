@@ -4,6 +4,7 @@ import { MailboxAssigneeRow, mailboxAssigneeRows, MailboxOwnerRow } from './mail
 import ProjectAssignmentRepository from '../persons/projectAssignments/ProjectAssignmentRepository';
 import SbAccessValidator from '../sbAccess/SbAccessValidator';
 
+type MailboxCheck = { conn: mysql.PoolConnection; id: number; personId: number };
 export type AgentCopyStatus = 'PENDING' | 'SET' | 'NONE';
 
 /** Posiadacz hasła zarządzanego z faktami do reguły dostępu (bez haseł). */
@@ -46,16 +47,17 @@ export default class MailboxRepository {
      * Skrzynki z osobami przypisanymi według reguły projectMembership (mailboxAssigneeRows).
      * Kto z tego ma dostęp, rozstrzyga `personMailboxes` - tu tylko odczyt.
      */
-    async findWithAssignees(includePending = false): Promise<MailboxAssigneeRow[]> {
+    async findWithAssignees(includePending = false, check?: MailboxCheck): Promise<MailboxAssigneeRow[]> {
         const [mailboxes, edges] = await Promise.all([
-            this.findOwners(includePending),
-            ProjectAssignmentRepository.findMembership(),
+            this.findOwners(includePending, check),
+            check ? ProjectAssignmentRepository.findMembership({ personId: check.personId }, check.conn)
+                : ProjectAssignmentRepository.findMembership(),
         ]);
         return mailboxAssigneeRows(mailboxes, edges);
     }
 
     /** Skrzynki z właścicielem (projekt albo kontrakt) - wejście reguły mailboxAssigneeRows. */
-    async findOwners(includePending = false): Promise<MailboxOwnerRow[]> {
+    async findOwners(includePending = false, check?: MailboxCheck): Promise<MailboxOwnerRow[]> {
         return ((await ToolsDb.getQueryCallbackAsync(
             `SELECT m.Code AS code, m.Address AS address, m.ContractId AS contractId,
                 COALESCE(c.ProjectOurId, p.OurId) AS projectOurId, m.AllEmployees AS allEmployees,
@@ -63,7 +65,8 @@ export default class MailboxRepository {
             FROM Mailboxes m
             LEFT JOIN Contracts c ON c.Id = m.ContractId
             LEFT JOIN Projects p ON p.Id = m.ProjectId
-            WHERE m.StatusCode IN (${includePending ? "'ACTIVE', 'PENDING'" : "'ACTIVE'"})`,
+            WHERE m.StatusCode IN (${includePending ? "'ACTIVE', 'PENDING'" : "'ACTIVE'"})${check ? ' AND m.Id=? LOCK IN SHARE MODE' : ''}`,
+            check?.conn, check ? [check.id] : [],
         )) as any[]).map((row): MailboxOwnerRow => ({ ...row, allEmployees: !!row.allEmployees }));
     }
 

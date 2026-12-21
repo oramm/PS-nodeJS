@@ -1,5 +1,6 @@
+import Guard from '../ConsolidationWriteGuardController';
 jest.mock('../../../../tools/ToolsDb', () => ({ __esModule: true, default: {
-    pool: { getConnection: jest.fn() }, deleteFromDb: jest.fn(),
+    transaction: jest.requireActual('../../../../tools/ToolsDb').default.transaction, pool: { getConnection: jest.fn() }, deleteFromDb: jest.fn(),
 } }));
 jest.mock('../../../../tools/ToolsGd');
 import ToolsDb from '../../../../tools/ToolsDb';
@@ -26,6 +27,9 @@ beforeEach(() => {
     });
     conn = {
         query: jest.fn(async (sql: string, params: any[]) => {
+            if (sql.includes('GET_LOCK(?, 0)')) return [[{ got: 1 }]];
+            if (sql.includes('FROM MailDispatches')) return [[]];
+            if (sql.includes('RELEASE_LOCK(?)')) return [[{ released: 1 }]];
             if (sql.includes('GET_LOCK')) { events.push('lock'); return [[{ ok: 1 }]]; }
             if (sql.includes('RELEASE_LOCK')) { events.push('unlock'); return [[]]; }
             if (sql.includes('FROM Letters WHERE')) { expect(params).toEqual([50]); events.push('identity'); return [stored]; }
@@ -171,4 +175,80 @@ it('rejects invalid identity before acquiring the lifecycle lock', async () => {
     item.id = 0;
     await expect(Letters.delete(item)).rejects.toBeDefined();
     expect(ToolsDb.pool.getConnection).not.toHaveBeenCalled();
+});
+
+it.each([2, 8])('W9: registration and concurrent deletions complete with pool size %i', async size => {
+    const started = deferred(), resume = deferred();
+    const leases: any[] = [];
+    let active = 0, waiting = 0;
+    const query = conn.query.getMockImplementation();
+    (ToolsDb.pool.getConnection as jest.Mock).mockImplementation(async () => {
+        if (active === size) {
+            waiting++;
+            throw Error('Pool exhausted');
+        }
+        active++;
+        const lease = { ...conn, release: jest.fn(() => { active--; }),
+            query: async (sql: string, params: any[]) => sql.includes('FROM Letters WHERE')
+                ? [[{ ...stored[0], Id: params[0] }]] : query(sql, params) };
+        leases.push(lease);
+        return lease;
+    });
+    (ToolsDb.deleteFromDb as jest.Mock).mockResolvedValue(undefined);
+    const registration = Guard.letterCreationWorkflow(cases, async () => {
+        started.resolve();
+        await resume.promise;
+        return Guard.letterCreate(cases, async c => { expect(c).toBe(leases[0]); }, true);
+    });
+    await started.promise;
+    const deletions = Array.from({ length: size - 1 }, (_, i) => Letters.deleteFromDto({ ...item, id: 50 + i }, auth));
+    await new Promise(resolve => setImmediate(resolve));
+    const held = active;
+    resume.resolve();
+    const results = await Promise.allSettled([registration, ...deletions]);
+    expect({ held, active, waiting }).toEqual({ held: 1, active: 0, waiting: 0 });
+    expect(results.map(r => r.status)).toEqual(Array(size).fill('fulfilled'));
+    expect(leases).toHaveLength(size);
+    leases.forEach(c => expect(c.release).toHaveBeenCalledTimes(1));
+    expect(conn.beginTransaction).toHaveBeenCalledTimes(1);
+    expect(conn.commit).toHaveBeenCalledTimes(1);
+    expect(ToolsDb.deleteFromDb).toHaveBeenCalledTimes(size - 1);
+});
+
+it('W9: failed DB step rolls back before lifecycle and letter unlock, with one return', async () => {
+    const { withMutableLetter } = await import('../../../../letters/LetterDispatchGuard');
+    const { lockConnection } = await import('../../../../tools/lockConnection');
+    const query = conn.query.getMockImplementation();
+    conn.query.mockImplementation(async (sql: string, params: any[]) => {
+        if (sql.includes('RELEASE_LOCK(?)')) events.push('letter-unlock');
+        return query(sql, params);
+    });
+    conn.rollback.mockImplementation(async () => { events.push('rollback'); });
+    const failure = Error('write failed');
+    await expect(Lifecycle.queued(() => withMutableLetter(50, () =>
+        Guard.letterEdit(50, cases, async c => {
+            expect(c).toBe(conn);
+            expect(lockConnection()).toBe(conn);
+            throw failure;
+        })))).rejects.toBe(failure);
+    expect(events.slice(-4)).toEqual(['rollback', 'unlock', 'letter-unlock', 'release']);
+    expect(conn.release).toHaveBeenCalledTimes(1);
+    expect(conn.commit).not.toHaveBeenCalled();
+});
+
+it('W9: transactionWithinRun rolls back on the workflow connection', async () => {
+    const { lockConnection } = await import('../../../../tools/lockConnection');
+    conn.rollback.mockImplementation(async () => { events.push('rollback'); });
+    const failure = Error('write failed');
+    await expect(Guard.letterCreationWorkflow(cases, async () => {
+        expect(lockConnection()).toBe(conn);
+        await Guard.letterCreate(cases, async c => {
+            expect(c).toBe(conn);
+            throw failure;
+        }, true);
+    })).rejects.toBe(failure);
+    expect(events.slice(-3)).toEqual(['rollback', 'unlock', 'release']);
+    expect(ToolsDb.pool.getConnection).toHaveBeenCalledTimes(1);
+    expect(conn.commit).not.toHaveBeenCalled();
+    expect(conn.release).toHaveBeenCalledTimes(1);
 });

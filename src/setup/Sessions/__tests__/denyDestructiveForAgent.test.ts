@@ -123,3 +123,18 @@ describe('denyDestructiveForAgent', () => {
         expect(run('POST', rwAgent, '/offer').next).toHaveBeenCalled();
     });
 });
+
+test.each([AGENT_SESSION, { ...HUMAN_SESSION, isPersonAgent: true, personAgentPsDb: 'rw' }])(
+    'agent %j nie dochodzi do zapisu widoczności ani rozstrzygnięcia', session => {
+        for (const path of ['/correspondenceMessages/3/hide', '/correspondenceMessages/3/restore/', '/mailDispatches/3/resolve', '/mailDispatches/3/restore']) {
+            const { res, next } = run('POST', session, path);
+            expect(res.statusCode).toBe(403);
+            expect(next).not.toHaveBeenCalled();
+            expect(run('POST', HUMAN_SESSION, path).next).toHaveBeenCalledTimes(1);
+        }
+    });
+
+test.each(['/correspondenceFeed/access', '/correspondenceFeed/letters/7'])('oba konta agenta czytają %s', path => {
+    for (const session of [AGENT_SESSION, { ...HUMAN_SESSION, isPersonAgent: true, personAgentPsDb: 'ro' }])
+        expect(run('GET', session, path).next).toHaveBeenCalledTimes(1);
+});

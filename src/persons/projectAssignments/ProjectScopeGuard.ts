@@ -1,3 +1,4 @@
+import type { PoolConnection } from 'mysql2/promise';
 import ToolsDb from '../../tools/ToolsDb';
 import { ProjectScope } from '../../types/sessionTypes';
 
@@ -78,7 +79,8 @@ export default class ProjectScopeGuard {
         sqlKey: keyof typeof ProjectScopeGuard.PROJECT_OUR_ID_SQL,
         id: number | undefined,
         scope: ProjectScope | undefined,
-        label: string
+        label: string,
+        conn?: PoolConnection
     ): Promise<void> {
         if (!scope) return; // role bez ograniczeń
         if (!Number.isInteger(id) || (id as number) <= 0)
@@ -86,7 +88,7 @@ export default class ProjectScopeGuard {
 
         const rows = (await ToolsDb.getQueryCallbackAsync(
             ProjectScopeGuard.PROJECT_OUR_ID_SQL[sqlKey],
-            undefined,
+            conn,
             [id]
         )) as any[];
 
@@ -128,8 +130,8 @@ export default class ProjectScopeGuard {
         return this.assertInScope('task', id, scope, 'zadanie');
     }
 
-    static assertLetterInScope(id: number | undefined, scope?: ProjectScope) {
-        return this.assertInScope('letter', id, scope, 'pismo');
+    static assertLetterInScope(id: number | undefined, scope?: ProjectScope, conn?: PoolConnection) {
+        return this.assertInScope('letter', id, scope, 'pismo', conn);
     }
 
     static assertMeetingInScope(id: number | undefined, scope?: ProjectScope) {

@@ -306,7 +306,7 @@ export default class SbAccessRepository {
      * Konto osoby, której dotyczy operacja: adres logowania, rola, czy aktywne.
      * Adres zaproszenia bierze się wyłącznie stąd, nigdy z żądania HTTP.
      */
-    async getPersonAccount(personId: number): Promise<SbPersonAccount | null> {
+    async getPersonAccount(personId: number, conn?: mysql.PoolConnection): Promise<SbPersonAccount | null> {
         const rows = (await ToolsDb.getQueryCallbackAsync(
             `SELECT p.Id AS personId, p.Name AS name, p.Surname AS surname,
                 pa.SystemEmail AS systemEmail, pa.IsActive AS isActive,
@@ -315,8 +315,8 @@ export default class SbAccessRepository {
              LEFT JOIN PersonAccounts pa ON pa.PersonId = p.Id
              LEFT JOIN SystemRoles sr ON sr.Id = pa.SystemRoleId
              WHERE p.Id = ?
-             LIMIT 1`,
-            undefined,
+             LIMIT 1${conn ? ' LOCK IN SHARE MODE' : ''}`,
+            conn,
             [personId],
         )) as SbPersonAccount[];
         if (!rows.length) return null;

@@ -676,12 +676,14 @@ export default class SbAccessController {
      * Rola i aktywność konta z BAZY, nie z sesji: sesja żyje do 30 dni, więc odebranie roli
      * kierownika nie może czekać na jej wygaśnięcie.
      */
-    static async canManage(userData?: UserData | null): Promise<boolean> {
+    static async canManage(userData?: UserData | null, conn?: import('mysql2/promise').PoolConnection): Promise<boolean> {
         if (!userData?.enviId) return false;
-        const account = await this.repository.getPersonAccount(userData.enviId);
+        const account = conn ? await this.repository.getPersonAccount(userData.enviId, conn)
+            : await this.repository.getPersonAccount(userData.enviId);
         if (!account?.isActive) return false;
         if (!SB_MANAGER_ROLES.includes(account.systemRoleName as any)) return false;
-        return StaffMemberRepository.hasSbAccessManagement(userData.enviId);
+        return conn ? StaffMemberRepository.hasSbAccessManagement(userData.enviId, conn)
+            : StaffMemberRepository.hasSbAccessManagement(userData.enviId);
     }
 
     /** Dostęp do SB wynika z aktywnego konta i bieżącego wpisu w bazie, niezależnie od roli. */

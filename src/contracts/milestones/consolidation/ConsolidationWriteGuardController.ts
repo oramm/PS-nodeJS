@@ -1,6 +1,5 @@
 import type { PoolConnection } from 'mysql2/promise';
 import Lifecycle from '../sharing/MilestoneLifecycleController';
-import ToolsDb from '../../../tools/ToolsDb';
 import Repository, { LetterDestructionContext } from './ConsolidationWriteGuardRepository';
 import Validator from './ConsolidationWriteGuardValidator';
 import { ConsolidationMappingError as Error } from './ConsolidationMappingValidator';
@@ -11,37 +10,32 @@ export default class ConsolidationWriteGuardController {
     static async structure<T>(kind: 'milestone' | 'case' | 'contract' | 'project', id: unknown,
         dto: any | undefined, fields: string[] | undefined, action: () => Promise<T>): Promise<T> {
         const [objectId] = Validator.ids([id]);
-        return Lifecycle.run(async () => {
-            const conn = await ToolsDb.pool.getConnection().catch(() => { throw new Error('RETRYABLE_STORAGE_ERROR', 503); });
+        return Lifecycle.run(async conn => {
             try { Validator.structure(kind, await repository.structuralOperations(kind, objectId, conn), dto, fields); }
             catch (error) { if (error instanceof Error) throw error; throw new Error('RETRYABLE_STORAGE_ERROR', 503); }
-            finally { conn.release(); }
             return action();
         });
     }
     static async sharing<T>(id: unknown, deleting: boolean, action: () => Promise<T>): Promise<T> {
         const ids = Validator.ids([id]);
-        return Lifecycle.run(async () => {
-            const conn = await ToolsDb.pool.getConnection().catch(() => { throw new Error('RETRYABLE_STORAGE_ERROR', 503); });
+        return Lifecycle.run(async conn => {
             try {
                 Validator.writable(await repository.sourceOperations(ids, conn));
                 if (deleting) Validator.writable(await repository.destinationOperations(ids, conn));
             } catch (error) { if (error instanceof Error) throw error; throw new Error('RETRYABLE_STORAGE_ERROR', 503); }
-            finally { conn.release(); }
             return action();
         });
     }
     /** Ordinary contract edits must not change a consolidation source context. */
     static async contractEdit<T>(id: unknown, action: () => Promise<T>): Promise<T> {
         const [contractId] = Validator.ids([id]);
-        return Lifecycle.run(async () => {
-            const conn = await ToolsDb.pool.getConnection().catch(() => { throw new Error('RETRYABLE_STORAGE_ERROR', 503); });
+        return Lifecycle.run(async conn => {
             try {
                 Validator.writable(await repository.contractSourceOperations(contractId, false, conn));
             } catch (error) {
                 if (error instanceof Error) throw error;
                 throw new Error('RETRYABLE_STORAGE_ERROR', 503);
-            } finally { conn.release(); }
+            }
             return action();
         });
     }
@@ -147,8 +141,7 @@ export default class ConsolidationWriteGuardController {
     }
     static async securityDestruction<T>(id: unknown, action: (caseId: number) => Promise<T>): Promise<T> {
         const ids = Validator.ids([id]);
-        return Lifecycle.run(async () => {
-            const conn = await ToolsDb.pool.getConnection().catch(() => { throw new Error('RETRYABLE_STORAGE_ERROR', 503); });
+        return Lifecycle.run(async conn => {
             let caseId: number;
             try {
                 const securities = await repository.securityCases(ids, conn);
@@ -160,7 +153,7 @@ export default class ConsolidationWriteGuardController {
             } catch (error) {
                 if (error instanceof Error) throw error;
                 throw new Error('RETRYABLE_STORAGE_ERROR', 503);
-            } finally { conn.release(); }
+            }
             return action(caseId);
         });
     }
@@ -205,8 +198,7 @@ export default class ConsolidationWriteGuardController {
     }
     static async meetingDestruction<T>(id: unknown, action: () => Promise<T>): Promise<T> {
         const [meetingId] = Validator.ids([id]);
-        return Lifecycle.run(async () => {
-            const conn = await ToolsDb.pool.getConnection().catch(() => { throw new Error('RETRYABLE_STORAGE_ERROR', 503); });
+        return Lifecycle.run(async conn => {
             try {
                 const caseIds = Validator.ids((await repository.meetingCases(meetingId, conn)).map(row => row.CaseId));
                 const parents = Validator.parents(caseIds, await repository.caseParents(caseIds, conn));
@@ -214,14 +206,13 @@ export default class ConsolidationWriteGuardController {
             } catch (error) {
                 if (error instanceof Error) throw error;
                 throw new Error('RETRYABLE_STORAGE_ERROR', 503);
-            } finally { conn.release(); }
+            }
             return action();
         });
     }
     static async contractDestruction<T>(id: unknown, moving: boolean, action: () => Promise<T>): Promise<T> {
         const [contractId] = Validator.ids([id]);
-        return Lifecycle.run(async () => {
-            const conn = await ToolsDb.pool.getConnection().catch(() => { throw new Error('RETRYABLE_STORAGE_ERROR',503); });
+        return Lifecycle.run(async conn => {
             try {
                 Validator.writable(await repository.contractSourceOperations(contractId, moving, conn));
                 Validator.writable(await repository.contractDestinationOperations(contractId, moving, conn));
@@ -231,22 +222,21 @@ export default class ConsolidationWriteGuardController {
             } catch (error) {
                 if (error instanceof Error) throw error;
                 throw new Error('RETRYABLE_STORAGE_ERROR',503);
-            } finally { conn.release(); }
+            }
             return action();
         });
     }
     /** The lifecycle lock stays held through action, including its DB commit and subsequent external I/O. */
     static async cases<T>(milestoneIds: readonly unknown[], caseIds: readonly unknown[], action: () => Promise<T>): Promise<T> {
         const mids = Validator.ids(milestoneIds), cids = Validator.ids(caseIds);
-        return Lifecycle.run(async () => {
-            const conn = await ToolsDb.pool.getConnection().catch(() => { throw new Error('RETRYABLE_STORAGE_ERROR',503); });
+        return Lifecycle.run(async conn => {
             try {
                 const parents = Validator.parents(cids, await repository.caseParents(cids,conn));
                 Validator.writable(await repository.sourceOperations(Validator.ids([...mids,...parents]),conn));
             } catch (error) {
                 if (error instanceof Error) throw error;
                 throw new Error('RETRYABLE_STORAGE_ERROR',503);
-            } finally { conn.release(); }
+            }
             return action();
         });
     }

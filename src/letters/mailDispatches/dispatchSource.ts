@@ -1,6 +1,6 @@
 import { connectMailbox, MailGateway } from '../incomingMails/ImapMailboxGateway';
 import { attachmentsFromBodyStructure, decodeTextPart, decodeTransfer, envelopeAddresses, formatAddresses, htmlToSearchText, normalizeMessageId } from '../incomingMails/mailHeaders';
-import { Box, Draft, Location, MailPin, suggestCc } from './dispatchDraft';
+import { Box, Draft, EMPTY_REPLY_TO, Location, MailPin, suggestCc } from './dispatchDraft';
 import { addresses, DispatchError, quote, references } from './dispatchRules';
 
 const incomplete = () => new DispatchError('Nie można pobrać kompletnej wiadomości źródłowej. Odśwież korespondencję.', 409);
@@ -42,16 +42,25 @@ async function source(box: Box, loc: Location, body: boolean) {
 }
 
 export const sourcePins = async (box: Box, loc: Location) => (await source(box, loc, false)).pins;
-export async function fromSource(box: Box, loc: Location, kind: Draft['kind'], warnings: string[]) {
+export async function fromSource(box: Box, loc: Location, kind: Draft['kind'], warnings: string[], ownAddresses: string[] = []) {
     const { pins, text, envelope: env, header } = await source(box, loc, true);
     const forward = kind === 'FORWARD';
     const id = normalizeMessageId(env.messageId);
     if (!forward && (!id || !/^<[^<>\s]+>$/.test(id))) throw sourceError(box, loc, false);
-    const to = forward ? [] : addresses((env.replyTo?.length ? env.replyTo : env.from ?? [])
+    const normalize = (address: string) => address.trim().toLowerCase();
+    // W7: kontynuacja własnej wysyłki tylko ze skrzynki nadawcy; z każdej innej skrzynki odpowiadamy nadawcy (jak klient poczty).
+    const outgoing = normalize(env.from?.[0]?.address ?? '') === normalize(box.address);
+    const own = new Set([box.address, ...(outgoing ? ownAddresses : [])].map(normalize));
+    const targets = outgoing ? env.to : env.replyTo?.length ? env.replyTo : env.from;
+    const to = forward ? [] : addresses((targets ?? [])
+        .filter(a => !outgoing || !own.has(a.address?.trim().toLowerCase() ?? ''))
         .map(a => ({ name: a.name ?? '', address: a.address ?? '' })));
-    if (!forward && !to.length) throw sourceError(box, loc, false);
-    const copied = envelopeAddresses(env.to, env.cc).filter(a => a !== box.address.toLowerCase());
+    const copied = envelopeAddresses(outgoing ? [] : env.to, env.cc).filter(a => !own.has(a.toLowerCase()));
     const cc = kind === 'REPLY_ALL' ? suggestCc(copied.map(address => ({ name: '', address })), to, warnings) : [];
+    if (!forward && !to.length) {
+        if (!outgoing) throw sourceError(box, loc, false);
+        warnings.push(EMPTY_REPLY_TO);
+    }
     const subject = ((forward ? 'Fwd: ' : 'Re: ') + (env.subject ?? '')).replace(/[\r\n]/g, ' ').slice(0, 500);
     const block = ['----- Przekazana wiadomość -----', 'Od: ' + formatAddresses(env.from), 'Data: ' + (env.date?.toISOString() ?? ''),
         'Temat: ' + (env.subject ?? ''), 'Do: ' + formatAddresses(env.to), 'DW: ' + formatAddresses(env.cc)].join('\n');

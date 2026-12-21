@@ -1,3 +1,4 @@
+import { correspondenceFeed, feedAccess, feedLetter } from './FeedController';
 import { Request, Response } from 'express';
 import { app } from '../../index';
 import IncomingMail from './IncomingMail';
@@ -95,6 +96,36 @@ const user = (req: Request) => {
     if (!req.session.userData) throw new Error('Użytkownik niezalogowany');
     return req.session.userData;
 };
+
+app.get('/correspondenceFeed/access', async (req: Request, res: Response, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try { res.send(await feedAccess(user(req), req.projectScope)); }
+    catch (error) { next(error); }
+});
+
+app.get('/correspondenceFeed/letters/:id', async (req: Request, res: Response, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try { res.send(await feedLetter(user(req), req.projectScope, req.params.id)); }
+    catch (error) { next(error); }
+});
+
+app.post('/correspondenceMessages/:id/hide', async (req: Request, res: Response, next) => {
+    try { res.send(await CorrespondenceController.shared.setHidden(user(req), messageId(req), true)); }
+    catch (error) { next(error); }
+});
+
+app.post('/correspondenceMessages/:id/restore', async (req: Request, res: Response, next) => {
+    try { res.send(await CorrespondenceController.shared.setHidden(user(req), messageId(req), false)); }
+    catch (error) { next(error); }
+});
+
+app.post('/correspondenceFeed', async (req: Request, res: Response, next) => {
+    try {
+        res.send(await correspondenceFeed(user(req), req.projectScope, req.is('application/json') ? req.body : req.parsedBody));
+    } catch (error) {
+        next(error);
+    }
+});
 
 /** Lista wątków wybranego folderu (Odebrane, Wysłane, Wymagające reakcji) z kryteriami w `orConditions`. */
 app.post('/correspondenceMessages', async (req: Request, res: Response, next) => {
