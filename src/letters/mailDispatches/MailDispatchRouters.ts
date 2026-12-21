@@ -21,6 +21,7 @@ const route = (run: (req: Request, res: Response) => Promise<unknown>, status = 
             }
         }
     };
+app.get('/mailDispatchBoxes', route(req => Controller.shared.senders(actor(req))));
 app.post('/mailDispatches', route(req => Controller.shared.list(actor(req), req.body)));
 app.post('/mailDispatch', route(req => Controller.shared.createDraft(actor(req), req.body)));
 app.get('/mailDispatches/:id', route(req => delivery.details(actor(req), req.params.id)));
@@ -36,6 +37,7 @@ app.get('/mailDispatches/:id/attachments/:index/content', route(async (req, res)
     res.type(file.inline ? file.contentType : 'application/octet-stream');
     return file.content;
 }));
+app.post('/mailDispatches/:id/restore', route(req => Controller.shared.restore(actor(req), req.params.id, req.body?.version)));
 app.post('/mailDispatches/:id/send', route(req => delivery.send(actor(req), req.params.id, req.body), 202));
 app.post('/mailDispatches/:id/resolve', route(req => delivery.resolve(actor(req), req.params.id, req.body)));
 app.post('/mailDispatches/:id/copy', route(req => delivery.retryCopy(actor(req), req.params.id), 202));

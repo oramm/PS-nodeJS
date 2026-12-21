@@ -20,14 +20,16 @@ export function sameReplySource(before: Letter | undefined, now: Letter | undefi
         && !(claimedAt && now.lastUpdated > claimedAt);
 }
 export type Location = { direction?: 'IN' | 'OUT'; sourceMailId: number; mailboxId: number; uidValidity: string; folder: string; uid: number };
-export type DrivePin = { kind: 'DRIVE'; gdFileId: string; name: string; mimeType: string; size: number; md5Checksum: string; version: string; modifiedTime: string };
+export type DrivePin = { kind: 'DRIVE'; source?: 'LETTER' | 'CASE' | 'CONTRACT'; gdFileId: string; name: string; mimeType: string; size: number; md5Checksum: string; version: string; modifiedTime: string };
 export type MailPin = Location & AttachmentMeta & { kind: 'MAIL' };
 export type Pin = DrivePin | MailPin;
 export type Links = { mailboxId: number; letterId: number | null; repliesToLetterId: number | null; sourceMailId: number | null };
 export type Draft = Message & Links & {
-    kind: 'LETTER' | 'REPLY' | 'REPLY_ALL' | 'FORWARD'; attachments: Pin[]; warnings: string[]; pdfOlderAck: string | null;
+    caseId?: number | null; contractId?: number | null; regardingLetterId?: number | null; isByAgent?: number;
+    kind: 'NEW' | 'LETTER' | 'REPLY' | 'REPLY_ALL' | 'FORWARD'; attachments: Pin[]; warnings: string[]; pdfOlderAck: string | null;
 };
 export type Dispatch = Draft & Snapshot & {
+    deletedAt?: Date | null; deletedBy?: number | null; createdBy?: number; updatedBy?: number;
     id: number; version: number; messageId: string | null; dateHeader: Date | null; rawSize: number | null; rawSha256: string | null;
     claimedBy: number | null; claimedAt: Date | null;
     sentAt: Date | null; incomingMailId: number | null; smtpResponse: string | null;

@@ -165,7 +165,7 @@ export default class CorrespondenceController {
         const readable = await this.deps.readableMailboxIds(user);
         // Obca albo nieistniejąca wiadomość to 404, nie 403: nie zdradzamy, że istnieje.
         if (!(await this.deps.repo.visibleMessage(id, readable))) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
-        const rows = await this.deps.repo.threadMessages(id, readable);
+        const rows = await this.deps.repo.threadMessages(id, readable, user, scope);
         const locations = await this.deps.repo.locations(rows.map((r) => r.id), readable);
         const pilot = dispatchMailboxIds();
         const allowed = readable.filter(id => pilot.has(String(id)));
@@ -249,6 +249,7 @@ export default class CorrespondenceController {
                     ...syncTimes(state),
                     lastError: state?.error ?? null,
                 },
+                ...(row.regardingLetterId && { _regardingLetter: { id: row.regardingLetterId, number: row.regardingLetterNumber } }),
                 _letters: letters.filter((l) => l.incomingMailId === row.id).map((l) => ({ id: l.id, number: l.number })),
                 // fromLetter: sprawa wynika z pisma - odpiąć ją można tylko w piśmie, nie w mailu.
                 _case: caseRow ? { id: caseRow.id, name: caseRow.name, _typeFolderNumber_TypeName_Number_Name: caseLabel(caseRow), fromLetter: !row.caseId } : null,

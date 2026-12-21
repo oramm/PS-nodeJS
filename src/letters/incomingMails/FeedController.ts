@@ -11,7 +11,7 @@ export function feedRequest(body: unknown): FeedRequest {
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw new BadRequestError('Podaj kryteria listy.');
     const raw = body as Record<string, any>;
     const filter = raw.filter ?? 'ALL';
-    if (!['ALL','LETTERS','MAIL','DRAFTS','ATTENTION','HIDDEN'].includes(filter)) throw new BadRequestError('Nieprawidłowy filtr.');
+    if (!['ALL','LETTERS','MAIL','DRAFTS','ATTENTION','HIDDEN','TRASH'].includes(filter)) throw new BadRequestError('Nieprawidłowy filtr.');
     const { contractId, projectOurId, caseId, searchText } = CorrespondenceValidator.searchCriteria(raw);
     const result: FeedRequest = { filter, contractId, projectOurId, caseId, searchText };
     if (raw.cursor != null) {
@@ -39,7 +39,7 @@ async function permissions(user: UserData, scope: ProjectScope | undefined) {
 
 export async function feedAccess(user: UserData, scope: ProjectScope | undefined) {
     const { ids, pilot } = await permissions(user, scope);
-    return ids.length ? { myDraftCount: await countDrafts(user, scope, pilot) } : {};
+    return ids.length ? countDrafts(user, scope, pilot) : {};
 }
 
 export async function feedLetter(user: UserData, scope: ProjectScope | undefined, id: unknown) {

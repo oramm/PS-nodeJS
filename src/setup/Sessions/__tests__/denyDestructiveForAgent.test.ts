@@ -126,7 +126,7 @@ describe('denyDestructiveForAgent', () => {
 
 test.each([AGENT_SESSION, { ...HUMAN_SESSION, isPersonAgent: true, personAgentPsDb: 'rw' }])(
     'agent %j nie dochodzi do zapisu widoczności ani rozstrzygnięcia', session => {
-        for (const path of ['/correspondenceMessages/3/hide', '/correspondenceMessages/3/restore/', '/mailDispatches/3/resolve']) {
+        for (const path of ['/correspondenceMessages/3/hide', '/correspondenceMessages/3/restore/', '/mailDispatches/3/resolve', '/mailDispatches/3/restore']) {
             const { res, next } = run('POST', session, path);
             expect(res.statusCode).toBe(403);
             expect(next).not.toHaveBeenCalled();

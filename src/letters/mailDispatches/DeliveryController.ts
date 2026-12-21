@@ -75,6 +75,7 @@ export default class DeliveryController extends MailDispatchController {
             const incoming = d.repliesToLetterId ? await this.repository.letter(d.repliesToLetterId, ctx.box, actor, c) : undefined;
             if (d.repliesToLetterId && (!incoming || incoming.isOur)) throw conflict();
             const current = await this.locked(c, d);
+            Validator.active(current);
             const next = transition(current, 'CLAIM', d.attempt);
             if (!next || d.version !== current.version) throw conflict();
             const now = new Date();

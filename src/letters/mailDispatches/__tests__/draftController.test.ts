@@ -28,6 +28,7 @@ test('utworzenie jest idempotentne, wieloznaczna odpowiedź wymaga świadomego w
             saved = { ...draft, id: 1, state: 'DRAFT', version: 1, attempt: 0 };
             return 1;
         }),
+        removeDraft: jest.fn().mockResolvedValue(1),
         updateDraft: jest.fn(async draft => { saved = { ...draft, version: draft.version + 1 }; return 1; }),
     };
     const controller = new Controller(repo as any);
@@ -44,7 +45,8 @@ test('utworzenie jest idempotentne, wieloznaczna odpowiedź wymaga świadomego w
     expect(repo.updateDraft).toHaveBeenLastCalledWith(expect.anything(), 7, false);
     await controller.save(actor, 1, { version: 3, subject: 'Inny temat' });
     expect(repo.updateDraft).toHaveBeenLastCalledWith(expect.anything(), 7, true);
-    await expect(controller.remove(actor, 1, 4)).rejects.toMatchObject({ status: 409 });
+    await expect(controller.remove(actor, 1, 4)).resolves.toEqual({ id: 1, deleted: true });
+    expect(repo.removeDraft).toHaveBeenCalledWith(expect.objectContaining({ attempt: 2 }), 7);
 });
 test.each(['REPLY', 'REPLY_ALL', 'FORWARD'])('%s bez aktywnej kopii w wybranej skrzynce zwraca 409 bez zapisu', async kind => {
     const insertDraft = jest.fn();

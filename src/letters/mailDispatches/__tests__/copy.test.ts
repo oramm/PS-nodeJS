@@ -76,3 +76,10 @@ test.each([0, 1])('potwierdzenie kopii pod kluczem pochodnym wymaga wpisu próby
         [{ IncomingMailId: 71 }, 9, 2]]);
     expect(hiddenMailSql).toContain('MailDispatchAttempts a WHERE a.IncomingMailId=im.Id)');
 });
+
+test('potwierdzenie kopii zapisuje sprawę i powiązanie robocze w tej samej transakcji', async () => {
+    const query = jest.fn().mockResolvedValueOnce([[{ IncomingMailId: 71 }]]).mockResolvedValue([{ affectedRows: 1 }]);
+    const d = { id: 9, mailboxId: 1, attempt: 2, messageId: id, caseId: 31, regardingLetterId: 88 } as any;
+    expect(await new MailDispatchRepository().confirmCopy({ query } as any, d, 'Sent', '10', 7, 71)).toBe(true);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('UPDATE IncomingMails SET CaseId'), [31, 88, 71]);
+});

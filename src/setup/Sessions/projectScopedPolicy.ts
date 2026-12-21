@@ -170,6 +170,7 @@ const COOPERATOR_EXTRA_ROUTES: RoutePattern[] = [
     { method: 'POST', path: '/mailboxes/:id/agentCopy' },
     { method: 'POST', path: '/mailboxes/:id/project' },
     // Ekran Korespondencja: poczta przypisanych projektów (zakres: MailboxController.readableMailboxIds).
+    { method: 'GET', path: '/mailDispatchBoxes' },
     { method: 'POST', path: '/mailDispatches' },
     { method: 'POST', path: '/mailDispatch' },
     { method: 'GET', path: '/mailDispatches/:id' },
@@ -177,6 +178,7 @@ const COOPERATOR_EXTRA_ROUTES: RoutePattern[] = [
     { method: 'DELETE', path: '/mailDispatches/:id' },
     { method: 'GET', path: '/mailDispatches/:id/files' },
     { method: 'GET', path: '/mailDispatches/:id/attachments/:index/content' },
+    { method: 'POST', path: '/mailDispatches/:id/restore' },
     { method: 'POST', path: '/mailDispatches/:id/send' },
     { method: 'POST', path: '/mailDispatches/:id/resolve' },
     { method: 'POST', path: '/mailDispatches/:id/copy' },

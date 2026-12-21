@@ -1,3 +1,11 @@
+## KORESPONDENCJA-4
+
+- Zatrzymać zapisy, wysyłkę i synchronizację. Sprawdzić docelowy serwer, bazę, rejestr migracji oraz SHOW CREATE TABLE dla MailDispatches, MailDispatchAttempts i IncomingMails. Wymagana kompletna 008, brak obiektów 009. Wykonać i sprawdzić pełną kopię z rejestrem.
+- Dyspozytor uruchamia najpierw na odizolowanej kopii lokalnej (NODE_ENV=development, DB_NAME=envikons_local, YARN_IGNORE_ENGINES=true) yarn migrate:apply przed startem nowego kodu. Sprawdzić listę oczekujących migracji przed wykonaniem. Produkcja osobno po zgodzie i kopii. Bez nowych zmiennych i zależności.
+- Porównać obie tabele z src/letters/migrations/009_mail_drafts.sql, w tym NEW, pola kosza, klucze, indeks i zachowane UNIQUE na LetterId. Potwierdzić wpis 009 w rejestrze, liczby wierszy i brak zmiany dawnych powiązań. Bez 009 nowe zapytania zgłoszą brak kolumn.
+- Na kopii z atrapami transportu sprawdzić własne i wspólne szkice, brak dostępu do pisma, EXPLAIN liczników i TRASH, wersję pliku oraz zapis sprawy i powiązania przy kopii. W dwóch sesjach sprawdzić wyścigi edycji, usuwania, przejęcia i przywracania. Po usunięciu formalnego szkicu sprawdzić nową wysyłkę, konflikt przywrócenia oraz możliwość usunięcia pisma. Sprawdzić granicę 30 dni i zachowanie historii po sprzątaniu.
+- Przerwany DDL może pozostawić część zmian bez wpisu w rejestrze. Wstrzymać start i odtworzyć pełną kopię z rejestrem. Przy wycofaniu zatrzymać procesy, zabezpieczyć nowe dane i cofnąć kod razem ze schematem. Stary kod widziałby kosz jako szkice. 009_mail_drafts_down.sql jest referencją, usuwa dane K4 i wymaga wcześniejszego rozstrzygnięcia NEW oraz kosza.
+
 ## KORESPONDENCJA-3
 
 - 2026-12-21, lokalnie `localhost/envikons_local` (NODE_ENV=development, DB_NAME=envikons_local): po kopii zapasowej 008 zastosowana runnerem (58 ms) i sprawdzona w information_schema; kontrola przed 008 = 0. Produkcja: nie stosowano. Cofnięcie lokalne: odtworzenie kopii sprzed 008 razem z rejestrem.

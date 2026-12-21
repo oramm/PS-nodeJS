@@ -6,7 +6,7 @@ import ToolsDb from '../tools/ToolsDb';
 export default class LetterDispatchRepository {
     static async dispatchState(conn: mysql.PoolConnection, letterId: number, deleting = false) {
         const [rows] = await conn.query<mysql.RowDataPacket[]>(
-            'SELECT State FROM MailDispatches WHERE LetterId=? OR (? AND RepliesToLetterId=?) LIMIT 1', [letterId, deleting, letterId]);
+            "SELECT State FROM MailDispatches WHERE LetterId=? OR (? AND (RepliesToLetterId=? OR (RegardingLetterId=? AND State='DRAFT'))) LIMIT 1", [letterId, deleting, letterId, letterId]);
         return rows[0]?.State as string | undefined;
     }
 

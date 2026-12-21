@@ -40,6 +40,8 @@ export type MessageRow = {
     caseId: number | null;
     attachments: string | null;
     messagesInThread?: number;
+    regardingLetterId?: number | null;
+    regardingLetterNumber?: string | null;
     canHide?: number;
     hidden?: number;
     body?: string;
@@ -187,13 +189,18 @@ export default class CorrespondenceRepository extends LetterDispatchRepository {
         return parts.join(' AND ');
     }
 
+    private regardingColumns(user?: UserData, scope?: ProjectScope) {
+        const visible = `FROM Letters ref WHERE ref.Id=im.RegardingLetterId AND ${this.letterScope(user, scope, 'ref')}`;
+        return `(SELECT ref.Id ${visible}) AS regardingLetterId, (SELECT ref.Number ${visible}) AS regardingLetterNumber`;
+    }
+
     /** Najnowsza wiadomość każdego wątku spełniająca kryteria (grupy kryteriów łączone przez OR, ograniczenie do czytelnych skrzynek poza grupą). */
     async listThreads(groups: ListCriteria[], readableIds: number[], scope: ProjectScope | undefined, limit: number, user: UserData | undefined): Promise<MessageRow[]> {
         if (!readableIds.length || !groups.length) return [];
         if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('Nieprawidłowy limit listy.');
         const or = groups.map((g) => `(${this.criteriaSql(g, readableIds, scope, user)})`).join(' OR ');
         const sql = `SELECT t.* FROM (
-            SELECT ${MESSAGE_COLUMNS},
+            SELECT ${MESSAGE_COLUMNS}, ${this.regardingColumns(user, scope)},
                 ROW_NUMBER() OVER (PARTITION BY ${THREAD} ORDER BY im.Date DESC, im.Id DESC) AS rn,
                 COUNT(*) OVER (PARTITION BY ${THREAD}) AS messagesInThread
             FROM IncomingMails im
@@ -204,10 +211,10 @@ export default class CorrespondenceRepository extends LetterDispatchRepository {
     }
 
     /** Wiadomości wątku, do którego należy `id`, tylko te z położeniem w czytelnej skrzynce; rosnąco po dacie. */
-    async threadMessages(id: number, readableIds: number[]): Promise<MessageRow[]> {
+    async threadMessages(id: number, readableIds: number[], user?: UserData, scope?: ProjectScope): Promise<MessageRow[]> {
         if (!readableIds.length) return [];
         const rows = (await ToolsDb.getQueryCallbackAsync(
-            `SELECT ${MESSAGE_COLUMNS}, im.Body AS body, im.Html AS html,
+            `SELECT ${MESSAGE_COLUMNS}, ${this.regardingColumns(user, scope)}, im.Body AS body, im.Html AS html,
                 (im.IsHidden=0 AND ${unprotected}) canHide, ${hiddenMailSql} hidden FROM IncomingMails im
              WHERE (im.Id=${mysql.escape(id)} OR NOT ${hiddenMailSql}) AND ${THREAD} = (SELECT COALESCE(x.ThreadKey, x.MessageId) FROM IncomingMails x WHERE ${mysql.format('x.Id = ?', [id])})
                AND ${this.locationExists(readableIds, undefined, 'history')}

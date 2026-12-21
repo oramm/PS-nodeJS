@@ -592,3 +592,12 @@ test('samo DW nie wystarcza do wysłania szkicu odpowiedzi', async () => {
     expect(repo.beginAttempt).not.toHaveBeenCalled();
     expect(smtp).not.toHaveBeenCalled();
 });
+
+test('robocza wysyłka ze wskazaniem pisma nie zmienia jego statusu ani odpowiedzi', async () => {
+    Object.assign(d, { letterId: null, repliesToLetterId: null, regardingLetterId: 7, kind: 'NEW' });
+    approval = 'W przygotowaniu';
+    await service.deliver({ ...d }, actor, ctx);
+    expect(d.state).toBe('SENT');
+    expect(mark).not.toHaveBeenCalled();
+    expect(reply).not.toHaveBeenCalled();
+});

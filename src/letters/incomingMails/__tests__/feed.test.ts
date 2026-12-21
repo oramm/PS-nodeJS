@@ -218,13 +218,14 @@ test('licznik współpracownika używa tylko własnych dostępnych szkiców i ni
         boxes.mockResolvedValueOnce([]).mockResolvedValue([5,6]);
         expect(await feedAccess(user, scope)).toEqual({});
         expect(query).not.toHaveBeenCalled();
-        query.mockResolvedValueOnce([{ myDraftCount: '1' }]).mockResolvedValueOnce([draft(),draft(null, 9, 5)]);
+        query.mockResolvedValueOnce([{ myDraftCount: '1', draftCount: '2' }]).mockResolvedValueOnce([draft(),draft(null, 9, 5)]);
         const result = await feedAccess(user, scope);
-        expect(result).toEqual({ myDraftCount: 1 });
+        expect(result).toEqual({ myDraftCount: 1, draftCount: 2 });
         expect(query).toHaveBeenCalledTimes(1);
         const sql = query.mock.calls[0][0];
         expect(sql).toContain("COUNT(*)");
-        expect(sql).toContain("d.CreatedBy=8 AND d.State='DRAFT'");
+        expect(sql).toContain("COUNT(IF(d.CreatedBy=8");
+        expect(sql).toContain("d.DeletedAt IS NULL AND d.State='DRAFT'");
         expect(sql).toContain('d.MailboxId IN (5)');
         expect(sql).toContain("Projects.OurId IN ('PR')");
         expect(sql).not.toMatch(/999|ORDER BY|UNION|BodyText/);
@@ -234,6 +235,8 @@ test('licznik współpracownika używa tylko własnych dostępnych szkiców i ni
             expect(statement).toContain('JOIN Letters_Entities');
             expect(statement).toContain('d.RepliesToLetterId');
             expect(statement).toContain('d.LetterId');
+            expect(statement).toContain('d.RegardingLetterId');
+            expect(statement).toContain('d.DeletedAt IS NULL');
             expect(statement).toContain('IncomingMailId=d.SourceMailId AND MailboxId=d.MailboxId AND DeletedAt IS NULL');
             expect(statement).toContain('BINARY b.address=BINARY d.FromAddress');
             expect(statement).toContain("b.StatusCode='ACTIVE'");
@@ -250,7 +253,7 @@ test('pismo po ID ma ten sam zakres i kopertę co LETTERS', async () => {
     const scope = { projectOurIds: ['A'] };
     boxes.mockResolvedValue([5]);
     query.mockResolvedValueOnce([letter(), mail()]).mockResolvedValueOnce([]).mockResolvedValueOnce([letter()]);
-    await expect(feedLetter(user, scope, '1')).resolves.toEqual(page([letter(), mail()], 'LETTERS').rows[0]);
+    await expect(feedLetter(user, scope, '1')).resolves.toEqual({ ...page([letter(), mail()], 'LETTERS').rows[0], drafts: [], regardingMails: [] });
     expect(query.mock.calls[0][0]).toContain('WHERE l.Id=1');
     await expect(feedLetter(user, undefined, 2)).rejects.toMatchObject({ status: 404 });
     await expect(feedLetter(user, scope, 2)).rejects.toMatchObject({ status: 404 });
@@ -276,7 +279,10 @@ test('obca koperta i odwołanie ostatniej skrzynki w obu odczytach', async () =>
     query.mockResolvedValue([letter()]);
     const row = await feedLetter(user, scope, 1);
     expect(row).not.toHaveProperty('envelope');
-    expect((await correspondenceFeed(user, scope, { filter: 'LETTERS' })).rows).toEqual([row]);
+    const { drafts, regardingMails, ...summary } = row as typeof row & { drafts?: unknown[]; regardingMails?: unknown[] };
+    expect(regardingMails).toEqual([]);
+    expect(drafts).toEqual([]);
+    expect((await correspondenceFeed(user, scope, { filter: 'LETTERS' })).rows).toEqual([summary]);
     for (const [sql] of query.mock.calls) expect(sql).toContain('mm.MailboxId IN (5)');
     boxes.mockResolvedValue([]);
     expect(await feedAccess(user, scope)).toEqual({});
@@ -287,7 +293,7 @@ test('poza pilotażem oba odczyty pomijają wysyłki', async () => {
     boxes.mockResolvedValue([987654]);
     query.mockResolvedValue([]);
     const user = actor(SystemRoleName.ENVI_EMPLOYEE);
-    expect(await feedAccess(user, undefined)).toEqual({ myDraftCount: 0 });
+    expect(await feedAccess(user, undefined)).toEqual({ myDraftCount: 0, draftCount: 0 });
     expect(await correspondenceFeed(user, undefined, { filter: 'DRAFTS' })).toMatchObject({ rows: [], myDraftCount: 0 });
     expect(query).toHaveBeenCalledTimes(1);
     expect(query.mock.calls[0][0]).not.toContain('FROM MailDispatches d JOIN boxes');
@@ -299,4 +305,28 @@ test('kopia IN w B zachowuje numer próby i skrzynkę wysyłki A', () => {
     expect(page([mail(), send]).rows[0]).toMatchObject({
         mail: { mailboxId: 5, direction: 'IN' }, delivery: { id: 4, attempt: 3, mailboxId: 6 },
     });
+});
+
+test('wspólny szkic roboczy i formalny mają osobne wpisy tylko w Szkicach i szczegółach', () => {
+    const work = draft(null, 9, 6);
+    const rows = [letter(), draft(1), { ...work, data: { ...work.data, regardingLetterId: 1 } }];
+    expect(keys(rows)).toEqual(['letter:1']);
+    expect(page(rows, 'DRAFTS')).toMatchObject({ draftCount: 2, myDraftCount: 1, rows: [{ id: 6 }, { id: 4 }] });
+    expect(feedPage(rows, { filter: 'LETTERS', letterId: 1 }, 8, true).rows)
+        .toMatchObject([{ draftCount: 2, draft: { id: 4 }, drafts: [{ id: 6 }, { id: 4 }] }]);
+    const trash = [{ ...work, data: { ...work.data, regardingLetterId: 1, deletedAt: date, deletedBy: 8 } }];
+    for (const filter of ['DRAFTS','ALL','ATTENTION','MAIL'] as const)
+        expect(page(trash, filter)).toMatchObject({ rows: [], myDraftCount: 0, draftCount: 0 });
+    expect(page([letter(), ...trash], 'LETTERS').rows).toMatchObject([{ draftCount: 0 }]);
+    expect(page(trash, 'TRASH')).toMatchObject({ rows: [{ dispatch: { deletedBy: 8, deletedAt: date } }], draftCount: 0 });
+});
+
+test('mail roboczy jest przy piśmie bez zmiany jego koperty', () => {
+    const work = mail(12);
+    if (work.kind !== 'mail') throw new Error();
+    work.data.regardingLetterId = 1;
+    const rows = [letter(), mail(), work];
+    const page = feedPage(rows, { filter: 'LETTERS', letterId: 1 }, 8, true);
+    expect(page.rows).toMatchObject([{ envelope: { id: 7 }, regardingMails: [{ id: 12 }] }]);
+    expect(keys(rows, 'MAIL')).toEqual(['mail:12']);
 });

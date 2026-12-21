@@ -38,16 +38,21 @@ beforeAll(() => {
 afterAll(() => { delete process.env.AGENT_API_TOKEN; jest.restoreAllMocks(); });
 function request(path: string, userData?: object, headers = {}, method = 'POST', parsedBody = {}) {
     return new Promise<{ status: number; body: any }>(resolve => {
-        const req = { method, parsedBody, url: path, headers, session: { userData, cookie: {} }, body: { bodyText: 'TAJNE', to: 'tajne@test.pl' } };
+        const req = { ip: '127.0.0.1', method, parsedBody, url: path, headers, session: { userData, cookie: {} }, body: { bodyText: 'TAJNE', to: 'tajne@test.pl' } };
         const res = { setHeader: jest.fn(), statusCode: 200, send(body: unknown) { resolve({ status: this.statusCode, body }); } };
         (app as any).handle(req, res);
     });
 }
-test.each(['send', 'resolve'])('prawdziwy router odmawia %s obu agentom', async action => {
+test.each(['send', 'resolve', 'restore'])('prawdziwy router odmawia %s obu agentom', async action => {
     const path = '/mailDispatches/1/' + action;
     expect(findAgentRoute('POST', path)?.access).toBe('zamkniete');
     for (const headers of [{ 'x-envi-agent-token': process.env.AGENT_API_TOKEN }, { 'x-envi-sb-agent-key': 'a'.repeat(43) }])
         expect((await request(path, undefined, headers)).status).toBe(403);
+});
+test.each([['GET', '/mailDispatchBoxes'], ['DELETE', '/mailDispatches/1']])('oba klucze bez dostępu do %s %s', async (method, path) => {
+    expect(findAgentRoute(method, path)?.access).toBe('zamkniete');
+    for (const headers of [{ 'x-envi-agent-token': process.env.AGENT_API_TOKEN }, { 'x-envi-sb-agent-key': 'a'.repeat(43) }])
+        expect((await request(path, undefined, headers, method)).status).toBe(403);
 });
 test('500 bez treści, sesji i adresatów', async () => {
     const spy = jest.spyOn(console, 'error').mockImplementation();

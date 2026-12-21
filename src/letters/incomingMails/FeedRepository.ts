@@ -4,29 +4,38 @@ import ToolsDb from '../../tools/ToolsDb';
 import { makeProjectScopeCondition } from '../../tools/ProjectScope';
 import { ProjectScope, UserData } from '../../types/sessionTypes';
 import { letterListAccess } from '../letterListAccess';
-import { activeLocationSql, deliveryTimeSql, dispatchBoxesSql } from '../mailDispatches/MailDispatchRepository';
+import { activeLocationSql, deliveryTimeSql, dispatchBoxesSql, restorable } from '../mailDispatches/MailDispatchRepository';
 import { escapeLike, hiddenMailSql, mailboxFilters } from './CorrespondenceRepository';
 import { Candidate, FeedRequest } from './feedPage';
 
 const sourceAccess = `(d.SourceMailId IS NULL OR EXISTS (SELECT 1 FROM MailboxMessages
                 WHERE ${activeLocationSql('d.SourceMailId', 'd.MailboxId')}))`;
 
-// Po ustaleniu uprawnień czytamy tylko własne szkice. Sprawdzamy powiązania bez budowania listy.
+function contextAccess(scope?: ProjectScope) {
+    return `((d.CaseId IS NULL AND d.ContractId IS NULL) OR EXISTS (
+        SELECT 1 FROM Contracts dk JOIN Projects dp ON dp.OurId=dk.ProjectOurId
+        WHERE dp.Id=b.projectId AND ${makeProjectScopeCondition('dk.ProjectOurId', scope)}
+        AND (b.contractId IS NULL OR dk.Id=b.contractId) AND (d.ContractId IS NULL OR dk.Id=d.ContractId)
+        AND (d.CaseId IS NULL OR EXISTS (SELECT 1 FROM Cases dc JOIN Milestones dm ON dm.Id=dc.MilestoneId
+            WHERE dc.Id=d.CaseId AND dm.ContractId=dk.Id))))`;
+}
+
+// Oba liczniki mają ten sam zakres, niezależnie od strony i filtrów.
 export async function countDrafts(user: UserData, scope: ProjectScope | undefined, pilot: number[]) {
-    if (!pilot.length) return 0;
+    if (!pilot.length) return { myDraftCount: 0, draftCount: 0 };
     const access = letterListAccess(user, scope, 'CONTRACT');
-    const linked = (field: string, own: number) => `(d.${field} IS NULL OR EXISTS (
+    const linked = (field: string, own?: number) => `(d.${field} IS NULL OR EXISTS (
         SELECT 1 ${access.from}
-        WHERE Letters.Id=d.${field} AND Letters.ProjectId=b.projectId AND Letters.IsOur=${own}
+        WHERE Letters.Id=d.${field} AND Letters.ProjectId=b.projectId ${own == null ? '' : 'AND Letters.IsOur=' + own}
         AND ${access.where} AND (b.contractId IS NULL OR Contracts.Id=b.contractId)))`;
-    const sql = `SELECT COUNT(*) myDraftCount FROM MailDispatches d
-        WHERE d.CreatedBy=${mysql.escape(user.enviId)} AND d.State='DRAFT' AND d.IncomingMailId IS NULL
+    const sql = `SELECT COUNT(*) draftCount, COUNT(IF(d.CreatedBy=${mysql.escape(user.enviId)},1,NULL)) myDraftCount
+        FROM MailDispatches d WHERE d.DeletedAt IS NULL AND d.State='DRAFT' AND d.IncomingMailId IS NULL
         AND ${mysql.format('d.MailboxId IN (?)', [pilot])} AND ${sourceAccess}
         AND EXISTS (SELECT 1 FROM (${mysql.format(dispatchBoxesSql, [pilot])}) b
             WHERE b.id=d.MailboxId AND BINARY b.address=BINARY d.FromAddress
-            AND ${linked('LetterId', 1)} AND ${linked('RepliesToLetterId', 0)})`;
+            AND ${contextAccess(scope)} AND ${linked('RegardingLetterId')} AND ${linked('LetterId', 1)} AND ${linked('RepliesToLetterId', 0)})`;
     const rows = await ToolsDb.getQueryCallbackAsync(sql) as mysql.RowDataPacket[];
-    return Number(rows[0].myDraftCount);
+    return { myDraftCount: Number(rows[0].myDraftCount), draftCount: Number(rows[0].draftCount) };
 }
 
 // Jeden odczyt: potwierdzenie kopii nie może wypaść między odczytem wysyłek i maili.
@@ -67,23 +76,26 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
             FROM MailboxMessages mm JOIN Mailboxes mb ON mb.Id=mm.MailboxId
             LEFT JOIN Projects p ON p.Id=mb.ProjectId LEFT JOIN Contracts k ON k.Id=mb.ContractId
             WHERE ${mysql.format('mm.MailboxId IN (?)', [ids])}
-            ${q.letterId ? mysql.format('AND mm.IncomingMailId IN (SELECT IncomingMailId FROM accessibleLetters WHERE Id=?)', [q.letterId]) : ''}
+            ${q.letterId ? mysql.format(`AND (mm.IncomingMailId IN (SELECT IncomingMailId FROM accessibleLetters WHERE Id=?)
+                OR mm.IncomingMailId IN (SELECT Id FROM IncomingMails WHERE RegardingLetterId=?))`, [q.letterId, q.letterId]) : ''}
         )`);
-        parts.push(`SELECT 'mail', im.Id,(cp.hit OR ac.hit),(${match('im.Subject','im.Body','im.\`From\`')}),
+        parts.push(`SELECT 'mail', im.Id,(cp.hit OR ac.hit),(${match('im.Subject','im.Body','im.\`From\`','work.Number')}),
             NULL,NULL,im.HiddenBy,NULLIF(TRIM(CONCAT_WS(' ',h.Name,h.Surname)),''),IF(im.IsHidden,im.HiddenAt,NULL),NULL,im.Date,COALESCE(im.ThreadKey,im.MessageId),
             (cp.Direction='IN' AND ac.Id IS NULL AND im.Date>=UTC_TIMESTAMP()-INTERVAL 30 DAY),cp.DeletedAt IS NULL,NULL,
-            JSON_OBJECT('subject',im.Subject,'from',im.\`From\`,'snippet',LEFT(im.Body,180),'direction',cp.Direction,'mailboxId',cp.MailboxId)
+            JSON_OBJECT('subject',im.Subject,'from',im.\`From\`,'snippet',LEFT(im.Body,180),'direction',cp.Direction,'mailboxId',cp.MailboxId,
+                'regardingLetterId',work.Id,'regardingLetterNumber',work.Number)
             FROM IncomingMails im LEFT JOIN Persons h ON h.Id=im.HiddenBy JOIN copies cp ON cp.IncomingMailId=im.Id AND cp.rn=1
-            LEFT JOIN accessibleCases ac ON ac.Id=im.CaseId
+            LEFT JOIN accessibleCases ac ON ac.Id=im.CaseId LEFT JOIN accessibleLetters work ON work.Id=im.RegardingLetterId
             WHERE ${q.filter === 'HIDDEN' ? '' : 'NOT '}${hiddenMailSql}`);
     }
     if (pilot.length) {
         ctes.push(`boxes AS (${mysql.format(dispatchBoxesSql, [pilot])})`);
-        const linked = (alias: string, field: string, own: number) => `LEFT JOIN accessibleLetters ${alias}
-            ON ${alias}.Id=d.${field} AND ${alias}.ProjectId=b.projectId AND ${alias}.IsOur=${own}
+        const ref = (field: string) => q.filter === 'TRASH' ? `COALESCE(d.${field},d.Trash${field})` : 'd.' + field;
+        const linked = (alias: string, field: string, own?: number) => `LEFT JOIN accessibleLetters ${alias}
+            ON ${alias}.Id=${ref(field)} AND ${alias}.ProjectId=b.projectId ${own == null ? '' : 'AND ' + alias + '.IsOur=' + own}
             AND (b.contractId IS NULL OR EXISTS (SELECT 1 FROM Letters_Cases lc JOIN accessibleCases ac ON ac.Id=lc.CaseId
                 WHERE lc.LetterId=${alias}.Id AND ac.contractId=b.contractId))`;
-        parts.push(`SELECT 'dispatch',d.Id,(l.hit OR src.hit OR (${boxMatch})),(${match('d.Subject','d.BodyText')}),(${match('l.Number')}),
+        parts.push(`SELECT 'dispatch',d.Id,(l.hit OR work.hit OR assigned.hit OR src.hit OR (${boxMatch})),(${match('d.Subject','d.BodyText')}),(${match('l.Number','work.Number')}),
             ${deliveryTimeSql},NULL,NULL,NULL,NULL,COALESCE(IF(d.State='SENDING',d.ClaimedAt,NULL),d.SentAt,d.UpdatedAt,d.CreatedAt,CAST('1970-01-01' AS DATETIME)),NULL,NULL,NULL,
             COALESCE(d.IncomingMailId, (
                 SELECT MIN(sent.Id) FROM IncomingMails sent
@@ -94,17 +106,30 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
                 HAVING COUNT(*)=1
             )),
             JSON_OBJECT('attempt',d.Attempt,'subject',d.Subject,'mailboxId',d.MailboxId,'state',d.State,'copyState',d.CopyState,
-                'createdBy',d.CreatedBy,'author',CONCAT_WS(' ',u.Name,u.Surname),'letterId',d.LetterId)
+                'createdBy',d.CreatedBy,'author',CONCAT_WS(' ',u.Name,u.Surname),'letterId',l.Id,'letterNumber',l.Number,
+                'regardingLetterId',work.Id,'regardingLetterNumber',work.Number,'caseId',d.CaseId,'contractId',d.ContractId,
+                'kind',d.Kind,'to',JSON_EXTRACT(IF(d.State='DRAFT',d.ToAddresses,'[]'),'$'),
+                'cc',JSON_EXTRACT(IF(d.State='DRAFT',d.CcAddresses,'[]'),'$'),
+                'createdAt',DATE_FORMAT(d.CreatedAt,'%Y-%m-%dT%H:%i:%s.000Z'),
+                'updatedAt',DATE_FORMAT(d.UpdatedAt,'%Y-%m-%dT%H:%i:%s.000Z'),
+                'version',d.Version,'isByAgent',d.IsByAgent,'updatedBy',d.UpdatedBy,'editor',CONCAT_WS(' ',ed.Name,ed.Surname),
+                'deletedBy',d.DeletedBy,'deletedByName',CONCAT_WS(' ',del.Name,del.Surname),
+                'deletedAt',CONCAT(LEFT(DATE_FORMAT(d.DeletedAt,'%Y-%m-%dT%H:%i:%s.%f'),23),'Z'))
             FROM MailDispatches d JOIN boxes b ON b.id=d.MailboxId AND BINARY b.address=BINARY d.FromAddress
             JOIN Mailboxes mb ON mb.Id=b.id LEFT JOIN Projects p ON p.Id=mb.ProjectId LEFT JOIN Contracts k ON k.Id=mb.ContractId
-            LEFT JOIN Persons u ON u.Id=d.CreatedBy
+            LEFT JOIN Persons u ON u.Id=d.CreatedBy LEFT JOIN Persons ed ON ed.Id=d.UpdatedBy
+            LEFT JOIN Persons del ON del.Id=d.DeletedBy LEFT JOIN accessibleCases assigned ON assigned.Id=d.CaseId
+            ${linked('work','RegardingLetterId')}
             ${linked('l','LetterId',1)} ${linked('reply','RepliesToLetterId',0)}
             LEFT JOIN IncomingMails im ON im.Id=d.SourceMailId LEFT JOIN accessibleCases src ON src.Id=im.CaseId
-            WHERE (d.LetterId IS NULL OR l.Id IS NOT NULL)
-            AND (d.State<>'DRAFT' OR d.RepliesToLetterId IS NULL OR reply.Id IS NOT NULL)
+            WHERE ${q.filter === 'TRASH' ? '(d.DeletedAt IS NULL OR d.' + restorable + ')' : 'd.DeletedAt IS NULL'}
+            AND ${contextAccess(scope)}
+            AND (${ref('RegardingLetterId')} IS NULL OR work.Id IS NOT NULL)
+            AND (${ref('LetterId')} IS NULL OR l.Id IS NOT NULL)
+            AND (d.State<>'DRAFT' OR ${ref('RepliesToLetterId')} IS NULL OR reply.Id IS NOT NULL)
             AND ${sourceAccess}
-            ${q.letterId ? mysql.format(`AND (d.LetterId=? OR d.IncomingMailId IN
-                (SELECT IncomingMailId FROM accessibleLetters WHERE Id=?) OR d.CopyState IN ('PENDING','FAILED'))`, [q.letterId, q.letterId]) : ''}`);
+            ${q.letterId ? mysql.format(`AND (d.LetterId=? OR d.RegardingLetterId=? OR d.IncomingMailId IN
+                (SELECT IncomingMailId FROM accessibleLetters WHERE Id=?) OR d.CopyState IN ('PENDING','FAILED'))`, [q.letterId, q.letterId, q.letterId]) : ''}`);
     }
     const sql = 'WITH ' + ctes.join(',\n') + '\n' + parts.join('\nUNION ALL\n');
     const rows = await ToolsDb.getQueryCallbackAsync(sql) as (mysql.RowDataPacket & Candidate)[];

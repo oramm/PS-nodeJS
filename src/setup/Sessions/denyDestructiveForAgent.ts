@@ -65,8 +65,17 @@ export default function denyDestructiveForAgent(
     next: NextFunction,
 ): void {
     const userData = req.session?.userData;
-    if ((userData?.isPersonAgent || userData?.systemEmail === AGENT_SYSTEM_EMAIL) && req.method.toUpperCase() === 'POST') {
+    const agent = userData?.isPersonAgent || userData?.systemEmail === AGENT_SYSTEM_EMAIL;
+    if (agent && /^\/mailDispatchBoxes\/?$/i.test(req.path)) {
+        res.status(403).send({ errorMessage: agentRefusal('wybór nadawcy w aplikacji') });
+        return;
+    }
+    if (agent && req.method.toUpperCase() === 'POST') {
         const visibility = /^\/correspondenceMessages\/[^/]+\/(hide|restore)\/?$/i.test(req.path);
+        if (/^\/mailDispatches\/[^/]+\/restore\/?$/i.test(req.path)) {
+            res.status(403).send({ errorMessage: agentRefusal('szkic przywraca człowiek') });
+            return;
+        }
         if (visibility || /^\/mailDispatches\/[^/]+\/(send|resolve)\/?$/i.test(req.path)) {
             res.status(403).send({ errorMessage: agentRefusal(visibility
                 ? 'widoczność wiadomości zmienia człowiek' : 'wysyłkę uruchamia i rozstrzyga człowiek') });

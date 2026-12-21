@@ -1,3 +1,4 @@
+import { AGENT_SYSTEM_EMAIL } from '../../setup/Sessions/agentSystemIdentity';
 import BaseController from '../../controllers/BaseController';
 import MailboxController from '../../mailboxes/MailboxController';
 import ProjectScopeGuard from '../../persons/projectAssignments/ProjectScopeGuard';
@@ -12,7 +13,9 @@ import MailDispatchRepository from './MailDispatchRepository';
 import Validator from './MailDispatchValidator';
 
 export type Actor = { user: UserData; scope?: ProjectScope };
-export type Context = { box: Box; letter?: Letter; incoming?: Letter; locations: Location[] };
+export type Context = { box: Box; letter?: Letter; regarding?: Letter; caseFolder?: string | null; contractFolder?: string | null; incoming?: Letter; locations: Location[] };
+const folderOf = (ctx: Context, pin: DrivePin) => pin.source === 'CASE' ? ctx.caseFolder :
+    pin.source === 'CONTRACT' ? ctx.contractFolder : (ctx.letter ?? ctx.regarding)?.folder;
 const letterSummary = (letter?: Letter) => letter ? { number: letter.number, description: letter.description } : null;
 const sameLocation = (a: Location, b: Location) => a.sourceMailId === b.sourceMailId && a.mailboxId === b.mailboxId &&
     a.folder === b.folder && a.uidValidity === b.uidValidity && a.uid === b.uid;
@@ -27,12 +30,16 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         const pilot = dispatchMailboxIds();
         return this.repository.boxes(ids.filter(id => pilot.has(String(id))));
     }
+    async senders(actor: Actor) {
+        return (await this.boxes(actor)).map(({ id, address, projectId, project, contractId }) =>
+            ({ id, address, projectId, project, contractId }));
+    }
     private async scoped(id: number, actor: Actor) {
         try { await ProjectScopeGuard.assertLetterInScope(id, actor.scope); }
         catch (e: any) { if (e.status === 403) throw unavailable(); throw e; }
     }
 
-    protected async access(actor: Actor, d: Draft, boxes?: Box[]): Promise<Context> {
+    protected async access(actor: Actor, d: Draft, boxes?: Box[], checkFiles = true): Promise<Context> {
         const box = (boxes ?? await this.boxes(actor)).find(b => b.id === d.mailboxId && b.address === d.fromAddress);
         if (!box) throw unavailable();
         let letter: Letter | undefined;
@@ -40,6 +47,13 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
             await this.scoped(d.letterId, actor);
             letter = await this.repository.letter(d.letterId, box, actor);
             if (!letter?.isOur) throw unavailable();
+        }
+        let regarding: Letter | undefined;
+        if (d.regardingLetterId) {
+            if (letter) throw unavailable();
+            await this.scoped(d.regardingLetterId, actor);
+            regarding = await this.repository.letter(d.regardingLetterId, box, actor);
+            if (!regarding) throw unavailable();
         }
         let incoming: Letter | undefined;
         if (d.repliesToLetterId) {
@@ -59,22 +73,34 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
             if (!('state' in d)) throw new DispatchError('Wiadomość zmieniła się. Odśwież widok.', 409);
             throw unavailable();
         }
+        const ctx: Context = { box, letter, regarding, incoming, locations };
+        if (d.caseId || d.contractId || (box.contractId && d.attachments.some(p => p.kind === 'DRIVE' && p.source === 'CONTRACT'))) {
+            const folders = await this.repository.folders(box, actor, d.caseId, d.contractId);
+            if (!folders) throw unavailable();
+            ctx.caseFolder = folders.caseFolder;
+            ctx.contractFolder = folders.contractFolder;
+        }
         for (const pin of d.attachments) {
             if (pin.kind === 'MAIL') {
                 if (!locations.some(l => sameLocation(l, pin))) throw unavailable();
-            } else if (!('smtpStartedAt' in d && d.smtpStartedAt)) {
-                if (!letter?.folder) throw unavailable();
+            } else if (checkFiles && !('smtpStartedAt' in d && d.smtpStartedAt)) {
+                const folder = folderOf(ctx, pin);
+                if (!folder) throw unavailable();
                 const file = await MailDispatchController.withAuth((_, auth) => ToolsGd.getFileOrFolderMetaDataById(auth, pin.gdFileId));
-                if (file.trashed || !file.parents?.includes(letter.folder)) throw unavailable();
+                if (file.trashed || !file.parents?.includes(folder)) throw unavailable();
             }
         }
-        return { box, letter, incoming, locations };
+        return ctx;
     }
 
-    protected async load(actor: Actor, id: unknown) {
+    protected async load(actor: Actor, id: unknown, mode: 'normal' | 'restore' | 'remove' = 'normal') {
         const [d] = await this.repository.find({ id: Validator.id(id) });
         if (!d) throw unavailable();
-        const ctx = await this.access(actor, d);
+        const ctx = await this.access(actor, d, undefined, !d.deletedAt && mode !== 'remove');
+        if (mode === 'restore') {
+            if (!d.deletedAt) throw conflict();
+            await this.access(actor, d);
+        } else Validator.active(d);
         if (d.state === 'DRAFT') {
             const person = await this.repository.person(actor.user.enviId);
             if (!person) throw unavailable();
@@ -99,7 +125,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         return {
             ...view(d, d.state === 'DRAFT' ? await this.warning(d, ctx) : null),
             repliesToLetterId: ctx.incoming ? d.repliesToLetterId : null,
-            letter: letterSummary(ctx.letter), repliesToLetter: letterSummary(ctx.incoming),
+            regardingLetter: letterSummary(ctx.regarding), letter: letterSummary(ctx.letter), repliesToLetter: letterSummary(ctx.incoming),
         };
     }
 
@@ -108,10 +134,12 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         const letterId = b?.letterId == null ? undefined : Validator.id(b.letterId);
         const result = [];
         for (const d of await this.repository.find({ ids: boxes.map(box => box.id), letterId, summaryFor: actor })) {
-            try { await this.access(actor, d, boxes); }
+            try { await this.access(actor, d, boxes, false); }
             catch (e) { if (e instanceof DispatchError && e.status === 404) continue; throw e; }
             const { id, kind, mailboxId, letterId: linked, subject, state, version, copyState, clarifyReason, sourceMailId } = d;
             result.push({ id, kind, mailboxId, letterId: linked, subject, state, version, copyState, clarifyReason, sourceMailId,
+                ...(state === 'DRAFT' && { caseId: d.caseId, regardingLetterId: d.regardingLetterId,
+                    createdBy: d.createdBy, updatedBy: d.updatedBy, isByAgent: d.isByAgent }),
                 ...(letterId && { sentAt: d.sentAt, to: d.to, cc: d.cc }) });
         }
         return result;
@@ -125,19 +153,23 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         }
         return result;
     }
-    private async driveFiles(letter?: Letter) {
-        if (!letter?.folder) return [];
-        const files = await MailDispatchController.withAuth((_, auth) => ToolsGd.getFilesMetaData(auth, letter.folder!));
-        return files.map(drivePin).filter((p): p is DrivePin => !!p);
+    private async driveFiles(folder?: string | null, source: DrivePin['source'] = 'LETTER') {
+        if (!folder) return [];
+        const files = await MailDispatchController.withAuth((_, auth) => ToolsGd.getFilesMetaData(auth, folder));
+        return files.map(drivePin).filter((p): p is DrivePin => !!p).map(p => ({ ...p, source }));
     }
-    private async available(ctx: Context): Promise<Pin[]> {
-        return [...await this.driveFiles(ctx.letter), ...(ctx.locations.length ? await sourcePins(ctx.box, ctx.locations[0]) : [])];
+    private async available(ctx: Context, actor: Actor): Promise<Pin[]> {
+        if (ctx.box.contractId && ctx.contractFolder === undefined) {
+            ctx.contractFolder = (await this.repository.folders(ctx.box, actor, null, ctx.box.contractId))?.contractFolder;
+        }
+        return [...await this.driveFiles((ctx.letter ?? ctx.regarding)?.folder),
+            ...await this.driveFiles(ctx.caseFolder, 'CASE'), ...await this.driveFiles(ctx.contractFolder, 'CONTRACT'), ...(ctx.locations.length ? await sourcePins(ctx.box, ctx.locations[0]) : [])];
     }
     async files(actor: Actor, id: unknown) {
         const { d, ctx } = await this.load(actor, id);
         const repliesTo = await this.candidates(actor, ctx);
         return {
-            version: d.version, files: (await this.available(ctx)).map(p => ({ ...p, key: key(p) })),
+            version: d.version, files: (await this.available(ctx, actor)).map(p => ({ ...p, key: key(p) })),
             repliesTo, singleReplyWarning: repliesTo.length > 1, hint: 'Pliki Google wymagają eksportu do PDF.'
         };
     }
@@ -162,10 +194,15 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         const person = await this.repository.person(actor.user.enviId);
         if (!person) throw unavailable();
         const d: Draft = {
-            kind, letterId, sourceMailId, mailboxId: box.id, repliesToLetterId: null,
+            kind, letterId, sourceMailId, ...Validator.links(b), mailboxId: box.id,
+            isByAgent: Number(!!actor.user.isPersonAgent || actor.user.systemEmail === AGENT_SYSTEM_EMAIL), repliesToLetterId: null,
             fromAddress: box.address, fromName: fromName(person), footer: makeProjectFooter(person, box.address),
             subject: '', bodyText: '', to: [], cc: [], inReplyTo: null, referencesHeader: null, attachments: [], warnings: [], pdfOlderAck: null
         };
+        if (kind === 'NEW') {
+            const { kind: _kind, mailboxId: _box, sourceMailId: _source, ...fields } = b as Record<string, unknown>;
+            Object.assign(d, Validator.fields(d, fields));
+        }
         const ctx = await this.access(actor, d, boxes);
         const letter = ctx.letter;
         if (letter) {
@@ -175,13 +212,16 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
             d.cc = suggestCc(group('CC'), d.to, d.warnings);
             d.subject = letterSubject(letter.number, letter.description || '');
             d.bodyText = 'Szanowni Państwo,\n\nw załączeniu przesyłam pismo nr ' + letter.number + '.\n\nZ poważaniem';
-            const pdfs = (await this.driveFiles(letter)).filter(p => p.mimeType === 'application/pdf');
+            const pdfs = (await this.driveFiles(letter.folder)).filter(p => p.mimeType === 'application/pdf');
             const pdf = letter.signed ? pdfs.find(p => p.gdFileId === letter.signed) : pdfs.length === 1 ? pdfs[0] : undefined;
             if (pdf) d.attachments = [pdf];
 
             const matches = await this.candidates(actor, ctx);
             if (matches.length === 1) d.repliesToLetterId = matches[0].id;
             else if (letter.related) d.warnings.push(CHOOSE_REPLY);
+        } else if (kind === 'NEW') {
+            const { selection } = b as any;
+            if (selection) d.attachments = await this.selected(d, ctx, actor, selection);
         } else {
             const location = ctx.locations[0];
             // Skrzynka czytelna poza pilotażem też może być adresatem własnej kopii.
@@ -201,35 +241,60 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         return this.get(actor, id);
     }
 
+    private async selected(d: Draft, ctx: Context, actor: Actor, selection?: Parameters<typeof selectPins>[2]) {
+        const pins = selectPins(d.attachments, selection ? await this.available(ctx, actor) : [], selection);
+        for (const pin of pins) if (pin.kind === 'DRIVE') await this.current(pin, ctx);
+        return pins;
+    }
+
     async save(actor: Actor, id: unknown, b: any) {
         const { d } = await this.load(actor, id);
         const next = { ...d, ...Validator.edit(d, b) };
-        if (d.letterId !== next.letterId) {
-            next.attachments = d.attachments.filter(p => p.kind === 'MAIL');
-        }
+        next.attachments = d.attachments.filter(p => {
+            if (p.kind === 'MAIL') return true;
+            if (p.source === 'CASE') return d.caseId === next.caseId;
+            if (p.source === 'CONTRACT') return d.contractId === next.contractId && d.caseId === next.caseId;
+            return d.letterId === next.letterId && (d.regardingLetterId ?? null) === next.regardingLetterId;
+        });
         if (b.repliesToLetterId !== undefined) next.warnings = next.warnings.filter(w => w !== CHOOSE_REPLY);
-        const ctx = await this.access(actor, next);
-        next.attachments = selectPins(next.attachments, b.selection ? await this.available(ctx) : [], b.selection);
+        const ctx = await this.access(actor, next, undefined, false);
+        next.attachments = await this.selected(next, ctx, actor, b.selection);
         const warning = await this.warning(next, ctx);
         if (b.pdfOlderAck && b.pdfOlderAck !== warning) throw conflict();
         next.pdfOlderAck = (b.pdfOlderAck === undefined ? d.pdfOlderAck : b.pdfOlderAck) === warning ? warning : null;
         Validator.storage(next);
         const content = (v: Draft) => JSON.stringify([v.subject, v.bodyText, v.to, v.cc, v.attachments]);
         try {
-            if (await this.repository.updateDraft(next, actor.user.enviId, !d.messageId || content(d) !== content(next)) !== 1) throw conflict();
+            if (await this.repository.updateDraft(next, actor.user.enviId, !d.messageId || content(d) !== content(next)) !== 1) {
+                await this.load(actor, d.id, 'remove');
+                throw conflict();
+            }
         } catch (e: any) { if (e.code === 'ER_DUP_ENTRY') throw conflict(); throw e; }
         return this.get(actor, d.id);
     }
     async remove(actor: Actor, id: unknown, version: unknown) {
-        const { d } = await this.load(actor, id);
+        const { d } = await this.load(actor, id, 'remove');
         Validator.version(d, version);
-        if (d.attempt || await this.repository.removeDraft(d) !== 1) throw conflict();
+        if (await this.repository.removeDraft(d, actor.user.enviId) !== 1) throw conflict();
         return { id: d.id, deleted: true };
+    }
+
+    async restore(actor: Actor, id: unknown, version: unknown) {
+        const { d } = await this.load(actor, id, 'restore');
+        if (d.version !== Validator.id(version) || d.state !== 'DRAFT') throw conflict();
+        try {
+            if (await this.repository.restoreDraft(d) !== 1) throw conflict();
+        } catch (e: any) {
+            if (e.code === 'ER_DUP_ENTRY' || e.code === 'ER_NO_REFERENCED_ROW_2') throw conflict();
+            throw e;
+        }
+        return this.get(actor, d.id);
     }
 
     protected async current(pin: DrivePin, ctx: Context) {
         const meta = await MailDispatchController.withAuth((_, auth) => ToolsGd.getFileOrFolderMetaDataById(auth, pin.gdFileId));
-        if (!ctx.letter?.folder || !meta.parents?.includes(ctx.letter.folder)) throw unavailable();
+        const folder = folderOf(ctx, pin);
+        if (!folder || meta.trashed || !meta.parents?.includes(folder)) throw unavailable();
         checkDrive(pin, drivePin(meta));
     }
     protected async content(pin: Pin, ctx: Context, signal?: AbortSignal): Promise<FileContent> {
