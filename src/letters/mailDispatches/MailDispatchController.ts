@@ -185,11 +185,9 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         } else {
             const location = ctx.locations[0];
             // Skrzynka czytelna poza pilotażem też może być adresatem własnej kopii.
-            const [own, sent] = kind === 'FORWARD' ? [[], []] : await Promise.all([
-                MailboxController.readableMailboxIds(actor.user).then(ids => this.repository.mailboxAddresses(ids)),
-                this.repository.sentMailboxAddresses(location.sourceMailId),
-            ]);
-            Object.assign(d, await fromSource(box, location, kind, d.warnings, own, sent));
+            const own = kind === 'FORWARD' ? []
+                : await this.repository.mailboxAddresses(await MailboxController.readableMailboxIds(actor.user));
+            Object.assign(d, await fromSource(box, location, kind, d.warnings, own));
         }
         Validator.storage(d);
         let id: number;

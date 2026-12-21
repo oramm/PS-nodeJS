@@ -57,36 +57,41 @@ test.each(['REPLY', 'REPLY_ALL', 'FORWARD'])('%s bez aktywnej kopii w wybranej s
     expect(insertDraft).not.toHaveBeenCalled();
 });
 
+// W7: wiadomość jest "nasza" tylko wtedy, gdy nadawca to skrzynka, z której odpowiadamy - folder kopii i historia Wysłanych nie mają znaczenia.
+const OURS = 'PROJEKT', OTHER = 'inne@test.pl';
 test.each([
-    ['OUT', 'REPLY', ['anna@test.pl'], []],
-    ['OUT', 'REPLY_ALL', ['anna@test.pl'], ['dw@test.pl']],
-    ['OUT', 'FORWARD', [], []],
-    ['OUT', 'REPLY_ALL', [], ['dw@test.pl'], true],
-    ['OUT', 'REPLY', [], [], true],
-    ['IN', 'REPLY', ['anna@test.pl'], [], false, 'inne@test.pl', true],
-    ['IN', 'REPLY_ALL', ['anna@test.pl'], ['dw@test.pl'], false, 'inne@test.pl', true],
-    ['IN', 'REPLY', ['anna@test.pl'], [], false, box.address, true],
-    ['IN', 'REPLY', ['anna@test.pl'], [], false, box.address],
-    ['IN', 'REPLY', ['inne@test.pl'], [], false, 'inne@test.pl'],
-    ['IN', 'REPLY', ['klient@test.pl'], [], false, 'klient@test.pl'],
-    ['IN', 'REPLY', ['kontakt@test.pl'], []],
-    ['IN', 'REPLY_ALL', ['kontakt@test.pl'], ['anna@test.pl', 'dw@test.pl']],
-] as const)('szkic %# %s %s zachowuje właściwych adresatów', async (direction, kind, to, cc, ownOnly: boolean = false, sender: string = '', hasSentCopy: boolean = false) => {
-    const other = { ...box, id: 6, address: 'inne@test.pl' };
+    // [folder kopii, rodzaj, nadawca, Reply-To, oczekiwane Do, oczekiwane DW, tylko własne "Do"]
+    ['OUT', 'REPLY', OURS, OURS, ['anna@test.pl'], []],
+    ['OUT', 'REPLY_ALL', OURS, OURS, ['anna@test.pl'], ['dw@test.pl']],
+    ['OUT', 'FORWARD', OURS, OURS, [], []],
+    ['OUT', 'REPLY_ALL', OURS, OURS, [], ['dw@test.pl'], true],
+    ['OUT', 'REPLY', OURS, OURS, [], [], true],
+    // nasza wiadomość, w skrzynce została tylko kopia odebrana (własny adres w DW, Wysłane usunięte albo po resecie)
+    ['IN', 'REPLY', OURS, OURS, ['anna@test.pl'], []],
+    ['IN', 'REPLY_ALL', OURS, OURS, ['anna@test.pl'], ['dw@test.pl']],
+    // wiadomość od innej skrzynki PS: odpowiedź do nadawcy, niezależnie od jego historii Wysłanych (przegląd 5, P1.2)
+    ['IN', 'REPLY', OTHER, OTHER, [OTHER], []],
+    ['IN', 'REPLY_ALL', OTHER, OTHER, [OTHER], ['anna@test.pl', 'dw@test.pl']],
+    ['OUT', 'REPLY', OTHER, OTHER, [OTHER], []],
+    // wiadomość od klienta
+    ['IN', 'REPLY', 'klient@test.pl', '', ['klient@test.pl'], []],
+    ['IN', 'REPLY', 'a@test.pl', 'kontakt@test.pl', ['kontakt@test.pl'], []],
+    ['IN', 'REPLY_ALL', 'a@test.pl', 'kontakt@test.pl', ['kontakt@test.pl'], ['anna@test.pl', 'dw@test.pl']],
+] as const)('szkic %# %s %s od %s zachowuje właściwych adresatów', async (direction, kind, sender, replyTo, to, cc, ownOnly: boolean = false) => {
+    const other = { ...box, id: 6, address: OTHER };
+    const real = (address: string) => (address === OURS ? box.address : address);
     (MailboxController.readableMailboxIds as jest.Mock).mockResolvedValue([5, 6]);
-    const from = sender || (direction === 'OUT' ? box.address : 'a@test.pl');
     (connectMailbox as jest.Mock).mockResolvedValue({
         openReadOnly: async () => ({ uidValidity: '1' }), logout: jest.fn(), downloadRaw: async () => Buffer.from('abc'),
         fetchMeta: async () => [{ uid: 1, bodyStructure: { type: 'text/plain', size: 3 }, envelope: {
-            messageId: '<m@test.pl>', from: [{ address: hasSentCopy ? from.toUpperCase() : from }],
-            replyTo: sender && !hasSentCopy && sender !== box.address ? [] : [{ address: sender || (direction === 'OUT' ? box.address : 'kontakt@test.pl') }],
+            messageId: '<m@test.pl>', from: [{ address: sender === OURS ? box.address.toUpperCase() : sender }],
+            replyTo: replyTo ? [{ address: real(replyTo) }] : [],
             to: ownOnly ? [{ address: box.address }] : [{ address: box.address }, { address: 'anna@test.pl' }],
-            cc: [...(direction === 'OUT' || hasSentCopy ? [{ address: other.address.toUpperCase() }] : []), { address: 'dw@test.pl' }]
+            cc: [...(sender === OURS ? [{ address: other.address.toUpperCase() }] : []), { address: 'dw@test.pl' }]
         } }]
     });
     let saved: any;
     const controller = new Controller({
-        sentMailboxAddresses: async () => hasSentCopy || direction === 'OUT' ? [from] : [],
         boxes: async () => [box], mailboxAddresses: async (ids: number[]) => {
             expect(ids).toEqual([5, 6]);
             return [box.address, other.address];
