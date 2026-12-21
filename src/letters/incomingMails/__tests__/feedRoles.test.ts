@@ -272,6 +272,8 @@ test('czytelnik skrzynki B ze sprawą A widzi pismo i zmienia je dopiero z zakre
     };
     (ToolsDb.getQueryCallbackAsync as jest.Mock).mockReset().mockImplementation(async (sql: string, tx: unknown) => {
         if (sql.startsWith('SELECT t.*')) {
+            // Jedyna kopia to OUT: folder z innym kierunkiem nie może jej znaleźć.
+            if (sql.includes('mm.Direction = ') && !sql.includes("mm.Direction = 'OUT'")) return [];
             if (sql.includes('sl.Number LIKE') && !visible(sql, 'sl')) return [];
             return [mail];
         }
@@ -322,8 +324,10 @@ test('czytelnik skrzynki B ze sprawą A widzi pismo i zmienia je dopiero z zakre
     };
     for (const projects of [a, ab]) {
         const who = await actor('POST', '', projects);
-        const found = await controller.list(who.user, who.scope, { orConditions: [{ folder: 'INBOX', searchText: '7093' }] });
+        const found = await controller.list(who.user, who.scope, { orConditions: [{ folder: 'SENT', searchText: '7093' }] });
         expect(found).toHaveLength(projects === a ? 0 : 1);
+        const inbox = await controller.list(who.user, who.scope, { orConditions: [{ folder: 'INBOX', searchText: '7093' }] });
+        expect(inbox).toHaveLength(0);
     }
     await expect(read(a)).resolves.toMatchObject({ id: 3, _letters: [] });
     await expect(read(ab)).resolves.toMatchObject({ _letters: [{ id: 8, number: '7093' }] });
