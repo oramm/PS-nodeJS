@@ -53,6 +53,19 @@ test('odpowiedź nie użyje innej czytelnej skrzynki niż położenie źródła'
     expect(repo.locations).toHaveBeenCalledWith(7, 5);
 });
 
+test.each(['REPLY', 'REPLY_ALL'])('%s z wysłanej bez aktywnej OUT nie tworzy szkicu', async kind => {
+    const insertDraft = jest.fn();
+    const locations = jest.fn().mockResolvedValueOnce([{ direction: 'IN', mailboxId: 5 }]).mockResolvedValueOnce([]);
+    const controller = new Controller({ boxes: async () => [box], locations, insertDraft,
+        person: async () => ({ name: 'Jan', phone: null }) } as any);
+    for (let i = 0; i < 2; i++) {
+        await expect(controller.createDraft(actor, { kind, sourceMailId: 7, mailboxId: 5, expectedDirection: 'OUT' }))
+            .rejects.toMatchObject({ status: 409, message: expect.stringContaining('Odśwież') });
+    }
+    expect(locations).toHaveBeenCalledWith(7, 5);
+    expect(insertDraft).not.toHaveBeenCalled();
+});
+
 test.each([
     ['OUT', 'REPLY', ['anna@test.pl'], []],
     ['OUT', 'REPLY_ALL', ['anna@test.pl'], ['dw@test.pl']],
@@ -84,9 +97,18 @@ test.each([
             saved = { ...draft, id: 1, state: 'DRAFT', version: 1, attempt: 0 };
             return 1;
         }, find: async () => [saved],
+        updateDraft: async (draft: any) => { saved = { ...draft, version: draft.version + 1 }; return 1; },
     } as any);
-    const draft = await controller.createDraft(actor, { kind, sourceMailId: 7, mailboxId: 5 });
-    if (ownOnly) expect(draft.warnings.join(" ")).toContain("Uzupełnij");
+    const draft = await controller.createDraft(actor, { kind, sourceMailId: 7, mailboxId: 5,
+        expectedDirection: direction === 'OUT' && kind !== 'FORWARD' ? 'OUT' : undefined });
+    if (ownOnly) {
+        expect(draft.warnings.join(' ')).toContain('Uzupełnij');
+        const updated = await controller.save(actor, 1, { version: 1, to: 'anna@test.pl' });
+        expect(updated.warnings.join(' ')).not.toContain('Uzupełnij');
+        expect((await controller.get(actor, 1)).warnings.join(' ')).not.toContain('Uzupełnij');
+        Object.assign(saved, { state: 'SENT', rejectedRecipients: [] });
+        expect((await controller.get(actor, 1)).warnings.join(' ')).not.toContain('Uzupełnij');
+    }
     expect(draft.to.map(a => a.address)).toEqual(to);
     expect(draft.cc.map(a => a.address)).toEqual(cc);
 });

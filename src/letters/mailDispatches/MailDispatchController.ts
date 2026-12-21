@@ -32,7 +32,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         catch (e: any) { if (e.status === 403) throw unavailable(); throw e; }
     }
 
-    protected async access(actor: Actor, d: Draft, boxes?: Box[]): Promise<Context> {
+    protected async access(actor: Actor, d: Draft, boxes?: Box[], expectedDirection?: 'OUT'): Promise<Context> {
         const box = (boxes ?? await this.boxes(actor)).find(b => b.id === d.mailboxId && b.address === d.fromAddress);
         if (!box) throw unavailable();
         let letter: Letter | undefined;
@@ -55,6 +55,8 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
             }
         }
         const locations = d.sourceMailId ? await this.repository.locations(d.sourceMailId, box.id) : [];
+        if (expectedDirection && locations[0]?.direction !== expectedDirection)
+            throw new DispatchError('Brak kopii w Wysłanych. Odśwież widok.', 409);
         if (d.sourceMailId && !locations.length) throw unavailable();
         for (const pin of d.attachments) {
             if (pin.kind === 'MAIL') {
@@ -163,7 +165,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
             fromAddress: box.address, fromName: fromName(person), footer: makeProjectFooter(person, box.address),
             subject: '', bodyText: '', to: [], cc: [], inReplyTo: null, referencesHeader: null, attachments: [], warnings: [], pdfOlderAck: null
         };
-        const ctx = await this.access(actor, d, boxes);
+        const ctx = await this.access(actor, d, boxes, input.expectedDirection);
         const letter = ctx.letter;
         if (letter) {
             const entities = await this.repository.recipients(letter.id);

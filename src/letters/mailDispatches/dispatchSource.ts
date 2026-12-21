@@ -1,6 +1,6 @@
 import { connectMailbox, MailGateway } from '../incomingMails/ImapMailboxGateway';
 import { attachmentsFromBodyStructure, decodeTextPart, decodeTransfer, envelopeAddresses, formatAddresses, htmlToSearchText, normalizeMessageId } from '../incomingMails/mailHeaders';
-import { Box, Draft, Location, MailPin, suggestCc } from './dispatchDraft';
+import { Box, Draft, EMPTY_REPLY_TO, Location, MailPin, suggestCc } from './dispatchDraft';
 import { addresses, DispatchError, quote, references } from './dispatchRules';
 
 const incomplete = () => new DispatchError('Nie można pobrać kompletnej wiadomości źródłowej. Odśwież korespondencję.', 409);
@@ -57,7 +57,7 @@ export async function fromSource(box: Box, loc: Location, kind: Draft['kind'], w
     const cc = kind === 'REPLY_ALL' ? suggestCc(copied.map(address => ({ name: '', address })), to, warnings) : [];
     if (!forward && !to.length) {
         if (!outgoing) throw sourceError(box, loc, false);
-        warnings.push('W polu Do nie było obcych adresów. Uzupełnij je przed wysyłką.');
+        warnings.push(EMPTY_REPLY_TO);
     }
     const subject = ((forward ? 'Fwd: ' : 'Re: ') + (env.subject ?? '')).replace(/[\r\n]/g, ' ').slice(0, 500);
     const block = ['----- Przekazana wiadomość -----', 'Od: ' + formatAddresses(env.from), 'Data: ' + (env.date?.toISOString() ?? ''),

@@ -75,8 +75,12 @@ export function decisionNote(note?: string | null) {
     return note?.replace(/^Pismo źródłowe nr [\s\S]*? \(Id \d+\)\.(?:\r?\n|$)/gm, '') || null;
 }
 
+export const EMPTY_REPLY_TO = 'W polu Do nie było obcych adresów. Uzupełnij je przed wysyłką.';
+
 export function view(d: Dispatch, warning: string | null) {
-    const warnings = d.warnings.map(w => w === CHOOSE_REPLY ? replyPrompt : w);
+    const warnings = d.warnings
+        .filter(w => w !== EMPTY_REPLY_TO || (d.state === 'DRAFT' && !d.to.length))
+        .map(w => w === CHOOSE_REPLY ? replyPrompt : w);
     if (d.state === 'DRAFT' && d.letterId && !d.attachments.some(p => p.kind === 'DRIVE'))
         warnings.push('Wybierz PDF pisma. Jeśli go brakuje, wyeksportuj dokument do PDF.');
     if (d.state === 'SENT' && d.rejectedRecipients.length)
