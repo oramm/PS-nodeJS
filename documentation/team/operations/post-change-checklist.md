@@ -1,5 +1,6 @@
 ## KORESPONDENCJA-3
 
+- 2026-12-21, lokalnie `localhost/envikons_local` (NODE_ENV=development, DB_NAME=envikons_local): po kopii zapasowej 008 zastosowana runnerem (58 ms) i sprawdzona w information_schema; kontrola przed 008 = 0. Produkcja: nie stosowano. Cofnięcie lokalne: odtworzenie kopii sprzed 008 razem z rejestrem.
 - Pierwsze uruchomienie wymaga zakończonej 007, zatrzymanych zapisów i braku obiektów 008. Sprawdzić rejestr migracji oraz SHOW CREATE TABLE dla IncomingMails, MailDispatchAttempts i MailDispatches. Porównać kolumny i indeksy z plikiem 008.
 - Przed 008 na produkcji, przy zatrzymanych zapisach, uruchomić poniższą kontrolę na schemacie 007. Wymagany wynik **0**. Przy wyniku dodatnim lub braku wiarygodnego wyniku wstrzymać wdrożenie i zgłosić właścicielowi. Zapytanie liczy wiadomości z kluczem kolizyjnym bez ochrony po 008. Uwzględnia również usunięte położenia OUT i ostrożnie zalicza wiadomości bez zachowanego położenia. Może objąć wysyłki spoza PS. Nie przypisywać ich automatycznie do prób. Bieżące potwierdzenia uzupełniane przez 008 są już chronione przez MailDispatches.IncomingMailId. Oryginalny Message-ID ponowionej próby pozostaje w próbie pierwotnej dzięki kluczowi obcemu z 007.
 
