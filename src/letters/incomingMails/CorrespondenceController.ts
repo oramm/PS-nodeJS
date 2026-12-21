@@ -173,10 +173,14 @@ export default class CorrespondenceController {
         const replyFrom = (row: MessageRow) => {
             if (!boxes.length) return null;
             const sender = row.from ?? '';
-            const from = (sender.match(/<([^<>]+)>\s*$/)?.[1] ?? sender).trim().toLowerCase();
-            const candidates = boxes.filter(b => locations.some(l =>
-                l.incomingMailId === row.id && l.mailboxId === b.mailboxId && !l.deletedAt));
-            const rank = (b: typeof boxes[number]) => b.address.trim().toLowerCase() === from ? 0 : b.mailboxId === mailboxId ? 1 : 2;
+            // Pole From w bazie bywa obcięte do 255 znaków (W8): adres bez końcowego ">" też się liczy.
+            const from = (sender.match(/<([^<>\s]+)>?\s*$/)?.[1] ?? sender).trim().toLowerCase();
+            const active = (b: typeof boxes[number], direction?: string) => locations.some(l =>
+                l.incomingMailId === row.id && l.mailboxId === b.mailboxId && !l.deletedAt && (!direction || l.direction === direction));
+            const candidates = boxes.filter(b => active(b));
+            // Gdy adresu nadawcy nie da się odczytać, skrzynka z aktywną kopią w Wysłanych jest najlepszym wskazaniem nadawcy.
+            const rank = (b: typeof boxes[number]) => b.address.trim().toLowerCase() === from ? 0
+                : active(b, 'OUT') ? 1 : b.mailboxId === mailboxId ? 2 : 3;
             const [box] = candidates.sort((a, b) => rank(a) - rank(b) || a.mailboxId - b.mailboxId);
             return box ? { mailboxId: box.mailboxId, address: box.address } : null;
         };

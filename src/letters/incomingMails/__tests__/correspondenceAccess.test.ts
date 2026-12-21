@@ -462,6 +462,28 @@ describe('r5 B3: adresaci propozycji z wybranej kopii OUT', () => {
         } finally { env.restore(); }
     });
 
+    test('replyFrom przy From obciętym do 255 znaków nadal wskazuje skrzynkę nadawcy (W8)', async () => {
+        const env = jest.replaceProperty(process, 'env', { ...process.env, MAIL_DISPATCH_MAILBOX_IDS: '1,2,3' });
+        try {
+            const replies = async (from: string, locations: object[]) => {
+                setup(locations, [1, 2, 3]);
+                repo.visibleMessage = jest.fn().mockResolvedValue({ id: 3 });
+                const [row] = await repo.listThreads();
+                repo.threadMessages = jest.fn().mockResolvedValue([{ ...row, from }]);
+                repo.syncableInScope = jest.fn(async ids => [3, 2, 1].filter(id => ids.includes(id)).map(box));
+                return (await controller.thread(u, undefined, 3, 2)).messages[0].replyFrom?.mailboxId;
+            };
+            const withOut = [loc(1, 3, 'OUT', 'k@x'), loc(2, 2, 'IN', 'b@x')];
+            const onlyIn = [loc(1, 3, 'IN', 'k@x'), loc(2, 2, 'IN', 'b@x')];
+            // obcięty końcowy ">": adres nadal odczytany
+            expect(await replies(`${'N'.repeat(246)} <P3@envi>`.slice(0, 255), onlyIn)).toBe(3);
+            // obcięty cały adres: wskazuje skrzynka z kopią w Wysłanych
+            expect(await replies('N'.repeat(255), withOut)).toBe(3);
+            // bez adresu i bez kopii w Wysłanych zostaje skrzynka oglądana
+            expect(await replies('N'.repeat(255), onlyIn)).toBe(2);
+        } finally { env.restore(); }
+    });
+
     /** Propozycja (lista z filtrem Wysłane) -> potwierdzenie z numerem kopii z propozycji; inny numer -> 409. */
     const proposeAndConfirm = async (mailboxId: number | undefined, outLocationId: number, outTo: string, otherLocationId: number) => {
         const [dto] = await controller.list(u, undefined, { orConditions: [{ folder: 'SENT', ...(mailboxId ? { mailboxId } : {}) }] });
