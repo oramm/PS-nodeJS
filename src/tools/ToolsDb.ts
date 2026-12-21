@@ -553,13 +553,16 @@ export default class ToolsDb {
     */
     static async transaction<Type>(
         callback: (conn: mysql.PoolConnection) => Promise<any>,
-        externalConn?: mysql.PoolConnection
+        externalConn?: mysql.PoolConnection,
+        // Blokada nazwana posiada połączenie, ale nie rozpoczęła na nim transakcji.
+        mode: 'join' | 'start' = 'join'
     ) {
         const connection = externalConn || (await this.pool.getConnection());
+        const manageTransaction = !externalConn || mode === 'start';
         let transactionStarted = false;
 
         try {
-            if (!externalConn) {
+            if (manageTransaction) {
                 console.log(
                     'transaction:: connection acquired',
                     connection.threadId
@@ -568,12 +571,12 @@ export default class ToolsDb {
             }
             transactionStarted = true;
             const result = await callback(connection);
-            if (!externalConn) {
+            if (manageTransaction) {
                 await connection.commit();
             }
             return result as Type;
         } catch (err) {
-            if (transactionStarted && !externalConn) {
+            if (transactionStarted && manageTransaction) {
                 await connection.rollback();
             }
             throw err;

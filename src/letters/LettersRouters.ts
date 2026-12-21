@@ -180,6 +180,7 @@ app.post(
             await CorrespondenceController.assertMailLinkAllowed(
                 req.session.userData,
                 initParamsFromClient.incomingMailId,
+                undefined, initParamsFromClient.isOur !== false,
             );
             await pinProjectFromDb(
                 initParamsFromClient._project,

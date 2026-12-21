@@ -376,6 +376,8 @@ export default class CorrespondenceController {
             if (unlink) {
                 // Odpiąć wolno tylko pismo powiązane z TĄ wiadomością.
                 if (!(await repo.unlinkLetter(letterId, id, conn))) throw new CorrespondenceError('To pismo nie jest powiązane z tą wiadomością.', 409);
+            } else if (await repo.forbiddenEnvelope(id, letterId, conn)) {
+                throw new CorrespondenceError('Kopia wysyłki z PS nie może być ręcznie przypisana do pisma wychodzącego.', 409);
             } else if (!(await repo.linkLetter(letterId, id, conn))) {
                 throw new CorrespondenceError('To pismo ma już powiązany inny mail.', 409);
             }
@@ -410,11 +412,11 @@ export default class CorrespondenceController {
                 if (!letter.ProjectId || location.projectDbId !== letter.ProjectId)
                     throw new CorrespondenceError('Ta wiadomość leży w Wysłanych skrzynki innego projektu niż projekt pisma.', 409);
                 if (/anul|cancel/i.test(letter.Status)) throw new CorrespondenceError('Pismo jest anulowane.', 409);
-                if (letter.IncomingMailId === id && letter.Status === 'Wysłany') return { id, letterId, status: 'Wysłany', alreadyConfirmed: true };
                 const mail = await repo.mailForMatch(id, conn);
                 if (!mail) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
                 if (Number(mail.psCopy))
                     throw new CorrespondenceError('Ta wiadomość wyszła z PS. Status pisma zmienia tylko wysyłka pisma z PS, nie mail roboczy.', 409);
+                if (letter.IncomingMailId === id && letter.Status === 'Wysłany') return { id, letterId, status: 'Wysłany', alreadyConfirmed: true };
                 const day = warsawDay(new Date(mail.date));
                 const candidates = await repo.sentCandidates(letter.ProjectId!, day, scope, user, conn);
                 const match = this.matchOne(mail, location.recipientAddresses, candidates);
@@ -435,23 +437,24 @@ export default class CorrespondenceController {
      * Pismo można powiązać z mailem ze skrzynki projektu (`mailProtected`) tylko, gdy wołający czyta któreś jego położenie.
      * Stara koperta skilla (bez położeń i nie z synchronizacji) nie podlega kontroli. Brak zmiany powiązania też.
      */
-    async assertMailLinkAllowed(user: UserData | undefined, mailId: unknown, currentMailId?: number | null): Promise<void> {
+    async assertMailLinkAllowed(user: UserData | undefined, mailId: unknown, currentMailId?: number | null, letterId?: number, outgoing = true): Promise<void> {
         if (mailId === undefined || mailId === null || mailId === '') return;
         const id = CorrespondenceValidator.positiveInt(mailId, 'incomingMailId');
         if (currentMailId === id) return;
         const { repo } = this.deps;
-        if (!(await repo.mailProtected(id))) return;
-        if (isSystemAgent(user)) return;
-        if (!(await repo.mailReadable(id, await this.deps.readableMailboxIds(user)))) throw new CorrespondenceError('Brak uprawnień do tej wiadomości.', 403);
+        if (await repo.mailProtected(id) && !isSystemAgent(user) && !(await repo.mailReadable(id, await this.deps.readableMailboxIds(user))))
+            throw new CorrespondenceError('Brak uprawnień do tej wiadomości.', 403);
+        if (outgoing && await repo.forbiddenEnvelope(id, letterId))
+            throw new CorrespondenceError('Kopia wysyłki z PS nie może być ręcznie przypisana do pisma wychodzącego.', 409);
     }
-    static assertMailLinkAllowed(user: UserData | undefined, mailId: unknown, currentMailId?: number | null) {
-        return this.shared.assertMailLinkAllowed(user, mailId, currentMailId);
+    static assertMailLinkAllowed(user: UserData | undefined, mailId: unknown, currentMailId?: number | null, outgoing = true) {
+        return this.shared.assertMailLinkAllowed(user, mailId, currentMailId, undefined, outgoing);
     }
 
     /** Jak wyżej dla edycji istniejącego pisma: porównuje z powiązaniem zapisanym w bazie. */
     async assertLetterMailLinkAllowed(user: UserData | undefined, letterId: number, mailId: unknown): Promise<void> {
         if (mailId === undefined || mailId === null || mailId === '') return;
-        return this.assertMailLinkAllowed(user, mailId, await this.deps.repo.letterIncomingMailId(letterId));
+        return this.assertMailLinkAllowed(user, mailId, await this.deps.repo.letterIncomingMailId(letterId), letterId);
     }
     static assertLetterMailLinkAllowed(user: UserData | undefined, letterId: number, mailId: unknown) {
         return this.shared.assertLetterMailLinkAllowed(user, letterId, mailId);

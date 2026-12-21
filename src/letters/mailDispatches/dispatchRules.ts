@@ -99,9 +99,12 @@ export function effects(result: Event) {
         copy: result === 'ACCEPTED' || result === 'CONFIRM_SENT' || result === 'PARTIAL',
     };
 }
+export function isLetterFile(p: { kind: string; source?: string }) {
+    return p.kind === 'DRIVE' && (!p.source || p.source === 'LETTER');
+}
 export function ready(d: { subject: string; letterId: number | null; attachments: { kind: string; source?: string }[]; pdfOlderAck: string | null; warnings: string[] }, warning: string | null) {
     if (d.warnings.includes(CHOOSE_REPLY)) throw new DispatchError(replyPrompt);
     if (!d.subject.trim()) throw new DispatchError('Wpisz temat wiadomości.');
-    if (d.letterId && !d.attachments.some(p => p.kind === 'DRIVE' && (!p.source || p.source === 'LETTER'))) throw new DispatchError('Dołącz plik pisma.');
+    if (d.letterId && !d.attachments.some(isLetterFile)) throw new DispatchError('Dołącz plik pisma.');
     if (warning && d.pdfOlderAck !== warning) throw new DispatchError('Dokument zmieniono po utworzeniu PDF. Potwierdź wersję.', 409);
 }

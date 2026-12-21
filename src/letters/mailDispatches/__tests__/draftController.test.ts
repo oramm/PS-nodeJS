@@ -1,3 +1,5 @@
+import NamedLockRepository from '../../../repositories/NamedLockRepository';
+import ToolsDb from '../../../tools/ToolsDb';
 import { connectMailbox } from '../../incomingMails/ImapMailboxGateway';
 import Controller from '../MailDispatchController';
 import MailboxController from '../../../mailboxes/MailboxController';
@@ -11,6 +13,8 @@ jest.mock('../../incomingMails/ImapMailboxGateway');
 const actor = { user: { enviId: 7 } } as any;
 const box = { id: 5, project: 'Projekt', address: 'projekt@test.pl' };
 beforeEach(() => {
+    (ToolsDb.transaction as jest.Mock).mockImplementation(fn => fn({}));
+    jest.spyOn(NamedLockRepository.prototype, 'tryLock').mockResolvedValue({ conn: {} as any, release: jest.fn() });
     process.env.MAIL_DISPATCH_MAILBOX_IDS = '5';
     (MailboxController.readableMailboxIds as jest.Mock).mockResolvedValue([5]);
 });
@@ -28,6 +32,7 @@ test('utworzenie jest idempotentne, wieloznaczna odpowiedź wymaga świadomego w
             saved = { ...draft, id: 1, state: 'DRAFT', version: 1, attempt: 0 };
             return 1;
         }),
+        purgeExpired: jest.fn(),
         removeDraft: jest.fn().mockResolvedValue(1),
         updateDraft: jest.fn(async draft => { saved = { ...draft, version: draft.version + 1 }; return 1; }),
     };
@@ -42,11 +47,11 @@ test('utworzenie jest idempotentne, wieloznaczna odpowiedź wymaga świadomego w
     expect((await controller.save(actor, 1, { version: 1, repliesToLetterId: null })).needsReplyChoice).toBe(false);
     Object.assign(saved, { messageId: '<ps-test@envi.com.pl>', attempt: 2 });
     await controller.save(actor, 1, { version: 2 });
-    expect(repo.updateDraft).toHaveBeenLastCalledWith(expect.anything(), 7, false);
+    expect(repo.updateDraft).toHaveBeenLastCalledWith(expect.anything(), 7, false, expect.anything());
     await controller.save(actor, 1, { version: 3, subject: 'Inny temat' });
-    expect(repo.updateDraft).toHaveBeenLastCalledWith(expect.anything(), 7, true);
+    expect(repo.updateDraft).toHaveBeenLastCalledWith(expect.anything(), 7, true, expect.anything());
     await expect(controller.remove(actor, 1, 4)).resolves.toEqual({ id: 1, deleted: true });
-    expect(repo.removeDraft).toHaveBeenCalledWith(expect.objectContaining({ attempt: 2 }), 7);
+    expect(repo.removeDraft).toHaveBeenCalledWith(expect.objectContaining({ attempt: 2 }), 7, expect.anything());
 });
 test.each(['REPLY', 'REPLY_ALL', 'FORWARD'])('%s bez aktywnej kopii w wybranej skrzynce zwraca 409 bez zapisu', async kind => {
     const insertDraft = jest.fn();
@@ -55,7 +60,7 @@ test.each(['REPLY', 'REPLY_ALL', 'FORWARD'])('%s bez aktywnej kopii w wybranej s
         person: async () => ({ name: 'Jan', phone: null }) } as any);
     await expect(controller.createDraft(actor, { kind, sourceMailId: 7, mailboxId: 5 }))
         .rejects.toMatchObject({ status: 409, message: 'Wiadomość zmieniła się. Odśwież widok.' });
-    expect(locations).toHaveBeenCalledWith(7, 5);
+    expect(locations).toHaveBeenCalledWith(7, 5, undefined);
     expect(insertDraft).not.toHaveBeenCalled();
 });
 

@@ -223,20 +223,25 @@ export default class MailboxController {
      * Role NO_PROJECT_MAIL_ROLES (pracownik wykonawcy, klient) nie czytają Korespondencji nawet z ręcznym
      * wyjątkiem (`levels.mail`), tak jak polityka tras i menu (decyzja do potwierdzenia przy bramce G-1).
      */
-    static async readableMailboxIds(user?: UserData): Promise<number[]> {
+    static async readableMailboxIds(user?: UserData, check?: { conn: import('mysql2/promise').PoolConnection; id: number }): Promise<number[]> {
         if (!user?.enviId) return [];
-        const all = await this.repository.find();
-        if (await SbAccessController.canManage(user)) return all.map(m => m.id!);
-        const account = await new SbAccessRepository().getPersonAccount(user.enviId);
+        const conn = check?.conn;
+        const box = check && await this.repository.get(check.id, conn, true);
+        const all = check ? (box ? [box] : []) : await this.repository.find();
+        if (await SbAccessController.canManage(user, conn)) return all.map(m => m.id!);
+        const account = await new SbAccessRepository().getPersonAccount(user.enviId, conn);
         if (!account?.isActive || NO_PROJECT_MAIL_ROLES.includes(account.systemRoleName as SystemRoleName)) return [];
-        const codes = await this.personCodes(user.enviId, account.systemRoleName);
+        const codes = await this.personCodes(user.enviId, account.systemRoleName, check);
         return all.filter(m => codes.has(m.code)).map(m => m.id!);
     }
 
     /** Kody skrzynek osoby według reguły personMailboxes (przypisania i wyjątki ręczne). */
-    private static async personCodes(personId: number, systemRoleName: string | null | undefined): Promise<Set<string>> {
-        const record = await new SbAccessRepository().getByPersonId(personId);
-        const rows = await this.repository.findWithAssignees(true);
+    private static async personCodes(personId: number, systemRoleName: string | null | undefined,
+        check?: { conn: import('mysql2/promise').PoolConnection; id: number }): Promise<Set<string>> {
+        const access = new SbAccessRepository();
+        const record = check ? await access.getByPersonId(personId, check.conn, true) : await access.getByPersonId(personId);
+        const rows = check ? await this.repository.findWithAssignees(true, { ...check, personId })
+            : await this.repository.findWithAssignees(true);
         return new Set(personMailboxes(personId, rows, record?.levels.mail ?? [], systemRoleName).map(m => m.code));
     }
 

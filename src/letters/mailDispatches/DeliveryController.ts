@@ -69,6 +69,7 @@ export default class DeliveryController extends MailDispatchController {
         return withMutableLetter(d.letterId, () => ToolsDb.transaction<{ claimed: Dispatch; incoming: Context['incoming'] }>(async c => {
             if (d.letterId) {
                 const letter = await this.repository.letter(d.letterId, ctx.box, actor, c);
+                if (letter?.incomingMailId) throw new DispatchError('Pismo ma już powiązaną wiadomość. Sprawdź kopertę przed wysyłką.', 409);
                 if (!letter?.isOur || letter.status !== Setup.OurLetterStatus.APPROVED || letter.folder !== ctx.letter?.folder ||
                     letter.document !== ctx.letter?.document || (d.repliesToLetterId && (!letter.number || letter.number.length > 40))) throw new DispatchError('Wymagane zatwierdzone pismo i aktualne pliki.', 409);
             }

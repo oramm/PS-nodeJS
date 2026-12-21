@@ -231,6 +231,12 @@ export default class MailboxMessageRepository extends NamedLockRepository {
         if (decision.action === 'collision') throw new Error(`Kolizja Message-ID ${message.messageId}: ${MAX_COLLISION_DEPTH} kolejne klucze pochodne zajęte inną treścią.`);
         const current = { ...message, messageId: decision.messageId, threadKey: decision.threadKey };
         const id = decision.action === 'update' ? (await this.fillExisting(conn, decision.id, current, decision.fill), decision.id) : await this.insert(conn, current);
+        // Również przy uzupełnianiu koperty po UID. Klucz kolizji nadal rozdziela treści.
+        if (current.messageId !== message.messageId) {
+            await ToolsDb.getQueryCallbackAsync(
+                'UPDATE IncomingMails SET OriginalMessageId=? WHERE Id=? AND OriginalMessageId IS NULL',
+                conn, [message.messageId, id]);
+        }
         await ToolsDb.getQueryCallbackAsync(
             `INSERT INTO MailboxMessages (MailboxId, Folder, Direction, UidValidity, Uid, IncomingMailId, InternalDate, RecipientAddresses, ToText, CcText)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)

@@ -6,12 +6,15 @@ import { ProjectScope, UserData } from '../../types/sessionTypes';
 import MailboxMessageRepository, { MailboxStatus } from './MailboxMessageRepository';
 
 // Kopia wysyłki z PS (także poprzednich prób po powrocie do szkicu): formalna albo mail roboczy.
+// Dawne kolizje bez nagłówka pozostają chronione do ponownego odczytu.
+const original = 'COALESCE(im.OriginalMessageId,im.MessageId)';
 const dispatchCopySql = `(EXISTS (SELECT 1 FROM MailDispatches d WHERE d.IncomingMailId=im.Id)
     OR EXISTS (SELECT 1 FROM MailDispatchAttempts a WHERE a.IncomingMailId=im.Id)
-    OR EXISTS (SELECT 1 FROM MailDispatchAttempts a WHERE a.MessageId=im.MessageId
-        AND BINARY a.MessageId=BINARY im.MessageId)
-    OR EXISTS (SELECT 1 FROM MailDispatches d WHERE d.MessageId=im.MessageId
-        AND BINARY d.MessageId=BINARY im.MessageId))`;
+    OR EXISTS (SELECT 1 FROM MailDispatchAttempts a WHERE a.MessageId=${original}
+        AND BINARY a.MessageId=BINARY ${original})
+    OR EXISTS (SELECT 1 FROM MailDispatches d WHERE d.MessageId=${original}
+        AND BINARY d.MessageId=BINARY ${original})
+    OR (im.OriginalMessageId IS NULL AND im.MessageId LIKE '%@ps.collision>'))`;
 // Także pisma spoza zakresu czytelnika.
 const unprotected = `NOT EXISTS (SELECT 1 FROM Letters l WHERE l.IncomingMailId=im.Id) AND NOT ${dispatchCopySql}`;
 // Późniejsze powiązanie z pismem lub kopią zawsze ma pierwszeństwo.
@@ -380,6 +383,14 @@ export default class CorrespondenceRepository extends LetterDispatchRepository {
     async unlinkLetter(letterId: number, mailId: number, conn: mysql.PoolConnection): Promise<boolean> {
         const result = (await ToolsDb.getQueryCallbackAsync('UPDATE Letters SET IncomingMailId = NULL WHERE Id = ? AND IncomingMailId = ?', conn, [letterId, mailId])) as any;
         return result.affectedRows === 1;
+    }
+
+    async forbiddenEnvelope(mailId: number, letterId?: number, conn?: mysql.PoolConnection) {
+        const [row] = await ToolsDb.getQueryCallbackAsync(
+            `SELECT ${dispatchCopySql} AS psCopy FROM IncomingMails im
+             WHERE im.Id=? AND (? IS NULL OR EXISTS (SELECT 1 FROM Letters WHERE Id=? AND IsOur=1))`,
+            conn, [mailId, letterId ?? null, letterId ?? null]) as { psCopy: number }[];
+        return !!Number(row?.psCopy);
     }
 
     async letterIncomingMailId(letterId: number): Promise<number | null | undefined> {

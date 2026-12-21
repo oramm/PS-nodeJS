@@ -601,3 +601,11 @@ test('robocza wysyłka ze wskazaniem pisma nie zmienia jego statusu ani odpowied
     expect(mark).not.toHaveBeenCalled();
     expect(reply).not.toHaveBeenCalled();
 });
+
+test('P2.2 zajęta koperta blokuje przejęcie', async () => {
+    d.state = 'DRAFT';
+    const letter = { isOur: true, status: approval, incomingMailId: 71, number: '42' };
+    repo.letter.mockResolvedValueOnce(letter);
+    await expect((service as any).claim(d, actor, { ...ctx, letter })).rejects.toMatchObject({ status: 409 });
+    expect(repo.beginAttempt).not.toHaveBeenCalled();
+});

@@ -1,3 +1,10 @@
+## KORESPONDENCJA-4 — poprawki 1 (010)
+
+- Po 009 zatrzymać procesy PS, zapisy i synchronizację. Sprawdzić docelową bazę, rejestr migracji, brak kolumny OriginalMessageId oraz pełną kopię z rejestrem. Dyspozytor sprawdza listę oczekujących migracji i uruchamia `yarn migrate:apply` najpierw na kopii lokalnej z ustawieniami jak dla 009. Produkcja osobno po zgodzie. Bez nowych zmiennych i zależności.
+- Przed startem potwierdzić wpis 010 i zgodność IncomingMails z `src/letters/migrations/010_mail_original_message_id.sql` (nullable, utf8mb4_bin). Bez kolumny odczyt korespondencji zawiedzie. Przy niepełnym DDL odtworzyć pełną kopię z rejestrem.
+- Sprawdzić ponowny zapis koperty i treści pod kluczem kolizji, brak propozycji, odmowę ukrycia i odpowiedź 409. Dawne kolizje bez oryginału pozostają chronione do ponownego odczytu. Po 30 dniach sprzątanie omija wszystkie zlecenia po próbie. Monitorować rozmiar MailDispatchRaw i MailDispatches.
+- Przy wycofaniu zatrzymać procesy, zabezpieczyć nowe identyfikatory i przywrócić poprzedni kod wraz z kopią bazy i rejestrem. Referencyjny `010_mail_original_message_id_down.sql` usuwa oryginalne identyfikatory kolizji.
+
 ## KORESPONDENCJA-4
 
 - Zatrzymać zapisy, wysyłkę i synchronizację. Sprawdzić docelowy serwer, bazę, rejestr migracji oraz SHOW CREATE TABLE dla MailDispatches, MailDispatchAttempts i IncomingMails. Wymagana kompletna 008, brak obiektów 009. Wykonać i sprawdzić pełną kopię z rejestrem.

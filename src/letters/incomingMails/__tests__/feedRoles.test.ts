@@ -1,4 +1,4 @@
-jest.mock('../../../tools/ToolsDb', () => ({ pool: { query: jest.fn() }, getQueryCallbackAsync: jest.fn() }));
+jest.mock('../../../tools/ToolsDb', () => ({ pool: { query: jest.fn() }, transaction: jest.fn(), getQueryCallbackAsync: jest.fn() }));
 jest.mock('../../../mailboxes/MailboxController', () => ({ readableMailboxIds: jest.fn() }));
 jest.mock('../../../repositories/NamedLockRepository', () => class {
     async tryLock() { return { conn: { query: async () => [[]] }, release: jest.fn() }; }
@@ -52,6 +52,7 @@ describe('widoczność zlecenia po kontroli roli', () => {
     let controller: DeliveryController;
 
     beforeEach(() => {
+        (ToolsDb.transaction as jest.Mock).mockImplementation(fn => fn({ query }));
         controller = new DeliveryController();
         process.env.MAIL_DISPATCH_MAILBOX_IDS = '5';
         (MailboxController.readableMailboxIds as jest.Mock).mockResolvedValue([5]);

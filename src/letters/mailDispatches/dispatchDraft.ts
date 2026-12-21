@@ -4,7 +4,7 @@ import type { drive_v3 } from 'googleapis';
 import type { SyncMailbox } from '../incomingMails/MailboxMessageRepository';
 import { AttachmentMeta } from '../incomingMails/mailHeaders';
 import { Message, sha256 } from './dispatchComposer';
-import { Address, addresses, CHOOSE_REPLY, DispatchError, internal, replyPrompt, Snapshot } from './dispatchRules';
+import { Address, addresses, CHOOSE_REPLY, DispatchError, internal, isLetterFile, replyPrompt, Snapshot } from './dispatchRules';
 
 export type Box = SyncMailbox & { project: string; projectId: number; contractId: number | null };
 export type Letter = {
@@ -49,9 +49,12 @@ export function checkDrive(pin: DrivePin, current: DrivePin | undefined | null, 
     if (!current || current.version !== pin.version || current.md5Checksum !== pin.md5Checksum ||
         (bytes && createHash('md5').update(bytes).digest('hex') !== pin.md5Checksum)) throw changed();
 }
+export function isLetterPdf(p: Pin): p is DrivePin {
+    return p.kind === 'DRIVE' && isLetterFile(p) && p.mimeType === 'application/pdf';
+}
 export function pdfWarning(pins: Pin[], doc?: drive_v3.Schema$File) {
     if (!doc?.id || !doc.version || !doc.modifiedTime) return null;
-    const older = pins.filter((p): p is DrivePin => p.kind === 'DRIVE' && p.mimeType === 'application/pdf' &&
+    const older = pins.filter(isLetterPdf).filter(p =>
         Date.parse(p.modifiedTime) < Date.parse(doc.modifiedTime!));
     return older.length ? sha256(Buffer.from(JSON.stringify([doc.id, doc.version, older.map(p => [p.gdFileId, p.version])]))) : null;
 }
@@ -83,7 +86,7 @@ export function view(d: Dispatch, warning: string | null) {
     const warnings = d.warnings
         .filter(w => w !== EMPTY_REPLY_TO || (d.state === 'DRAFT' && !d.to.length))
         .map(w => w === CHOOSE_REPLY ? replyPrompt : w);
-    if (d.state === 'DRAFT' && d.letterId && !d.attachments.some(p => p.kind === 'DRIVE'))
+    if (d.state === 'DRAFT' && d.letterId && !d.attachments.some(isLetterFile))
         warnings.push('Wybierz PDF pisma. Jeśli go brakuje, wyeksportuj dokument do PDF.');
     if (d.state === 'SENT' && d.rejectedRecipients.length)
         warnings.push('Serwer nie przyjął wszystkich adresatów. Sprawdź odrzucone adresy.');

@@ -11,12 +11,15 @@ import { Candidate, FeedRequest } from './feedPage';
 const sourceAccess = `(d.SourceMailId IS NULL OR EXISTS (SELECT 1 FROM MailboxMessages
                 WHERE ${activeLocationSql('d.SourceMailId', 'd.MailboxId')}))`;
 
+// Brak fizycznego rekordu odpina tylko tę zależność. Istniejący rekord nadal podlega zakresowi.
+const caseRef = '(SELECT Id FROM Cases WHERE Id=d.CaseId)';
+const contractRef = '(SELECT Id FROM Contracts WHERE Id=d.ContractId)';
 function contextAccess(scope?: ProjectScope) {
-    return `((d.CaseId IS NULL AND d.ContractId IS NULL) OR EXISTS (
+    return `((${caseRef} IS NULL AND ${contractRef} IS NULL) OR EXISTS (
         SELECT 1 FROM Contracts dk JOIN Projects dp ON dp.OurId=dk.ProjectOurId
         WHERE dp.Id=b.projectId AND ${makeProjectScopeCondition('dk.ProjectOurId', scope)}
-        AND (b.contractId IS NULL OR dk.Id=b.contractId) AND (d.ContractId IS NULL OR dk.Id=d.ContractId)
-        AND (d.CaseId IS NULL OR EXISTS (SELECT 1 FROM Cases dc JOIN Milestones dm ON dm.Id=dc.MilestoneId
+        AND (b.contractId IS NULL OR dk.Id=b.contractId) AND (${contractRef} IS NULL OR dk.Id=d.ContractId)
+        AND (${caseRef} IS NULL OR EXISTS (SELECT 1 FROM Cases dc JOIN Milestones dm ON dm.Id=dc.MilestoneId
             WHERE dc.Id=d.CaseId AND dm.ContractId=dk.Id))))`;
 }
 
@@ -107,7 +110,7 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
             )),
             JSON_OBJECT('attempt',d.Attempt,'subject',d.Subject,'mailboxId',d.MailboxId,'state',d.State,'copyState',d.CopyState,
                 'createdBy',d.CreatedBy,'author',CONCAT_WS(' ',u.Name,u.Surname),'letterId',l.Id,'letterNumber',l.Number,
-                'regardingLetterId',work.Id,'regardingLetterNumber',work.Number,'caseId',d.CaseId,'contractId',d.ContractId,
+                'regardingLetterId',work.Id,'regardingLetterNumber',work.Number,'caseId',${caseRef},'contractId',${contractRef},
                 'kind',d.Kind,'to',JSON_EXTRACT(IF(d.State='DRAFT',d.ToAddresses,'[]'),'$'),
                 'cc',JSON_EXTRACT(IF(d.State='DRAFT',d.CcAddresses,'[]'),'$'),
                 'createdAt',DATE_FORMAT(d.CreatedAt,'%Y-%m-%dT%H:%i:%s.000Z'),

@@ -1,3 +1,6 @@
+import { withLetterDependencies } from '../../LetterDispatchGuard';
+import NamedLockRepository from '../../../repositories/NamedLockRepository';
+import { view } from '../dispatchDraft';
 import DraftController from '../MailDispatchController';
 import Controller from '../DeliveryController';
 import Repository from '../MailDispatchRepository';
@@ -25,12 +28,15 @@ const repo = {
     find: async ({ letterId }: any) => saved && (!letterId || saved.letterId === letterId) ? [{ ...saved }] : [],
     insertDraft: jest.fn(async d => { saved = { ...d, id: 1, version: 1, state: 'DRAFT', attempt: 0 }; return 1; }),
     updateDraft: jest.fn(async d => { saved = { ...d, version: d.version + 1 }; return 1; }),
+    purgeExpired: jest.fn(),
     removeDraft: jest.fn(async () => { saved.deletedAt = new Date(); saved.version++; return 1; }),
     restoreDraft: jest.fn(async () => { saved.deletedAt = null; saved.version++; return 1; }),
 };
 const service = new Controller(repo as any);
 const meta = ToolsGd.getFileOrFolderMetaDataById as jest.Mock;
 beforeEach(() => {
+    (ToolsDb.transaction as jest.Mock).mockImplementation(fn => fn({}));
+    jest.spyOn(NamedLockRepository.prototype, 'tryLock').mockResolvedValue({ conn: {} as any, release: jest.fn() });
     saved = undefined;
     process.env.MAIL_DISPATCH_MAILBOX_IDS = '5';
     (MailboxController.readableMailboxIds as jest.Mock).mockResolvedValue([5,6]);
@@ -84,20 +90,21 @@ test('kosz zachowuje próby, odrzuca wysłanie i edycję, pozwala przywrócić b
 test('termin przywrócenia jest sprawdzany atomowo także przy wyścigu z upływem 30 dni', async () => {
     const query = jest.fn().mockResolvedValue([{ affectedRows: 0 }]);
     Object.defineProperty(ToolsDb, 'pool', { configurable: true, value: { query } });
-    expect(await new Repository().restoreDraft({ id: 1, version: 7 } as any)).toBe(0);
-    expect(query).toHaveBeenCalledWith(expect.stringContaining('DeletedAt > UTC_TIMESTAMP(3) - INTERVAL 30 DAY'), [1,7]);
+    expect(await new Repository().restoreDraft({ id: 1, version: 7, attempt: 2 } as any, { query } as any)).toBe(0);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('DeletedAt > UTC_TIMESTAMP(3) - INTERVAL 30 DAY'), [1,7,2]);
 });
 
 test('kosz zwalnia wszystkie klucze pisma i oddziela treść od historii prób', async () => {
     const query = jest.fn().mockResolvedValueOnce([{ affectedRows: 1 }]).mockResolvedValueOnce([[{ Id: 41 }]]);
-    (ToolsDb.transaction as jest.Mock).mockImplementation(fn => fn({ query }));
-    expect(await new Repository().removeDraft({ id: 5, attempt: 2, version: 3 } as any, 7)).toBe(1);
+    const repository = new Repository();
+    const conn = { query } as any;
+    expect(await repository.removeDraft({ id: 5, attempt: 2, version: 3 } as any, 7, conn)).toBe(1);
+    await repository.purgeExpired(conn);
     expect(query.mock.calls[0][1]).toEqual([7,5,3,2]);
     expect(query.mock.calls[0][0]).toContain('LetterId=NULL,RepliesToLetterId=NULL,RegardingLetterId=NULL');
     expect(query.mock.calls[1][0]).toContain('INTERVAL 30 DAY');
     expect(query.mock.calls[2][0]).toContain('Attempt=0');
-    expect(query.mock.calls[3][0]).toContain('DELETE r FROM MailDispatchRaw');
-    expect(query.mock.calls[4][0]).toContain("BodyText=''");
+    expect(query).toHaveBeenCalledTimes(3);
 });
 test('robocze powiązanie nie zajmuje formalnego zlecenia', async () => {
     await service.createDraft(actor, { ...input, regardingLetterId: 9 });
@@ -105,4 +112,105 @@ test('robocze powiązanie nie zajmuje formalnego zlecenia', async () => {
     (ToolsGd.getFilesMetaData as jest.Mock).mockResolvedValue([]);
     expect(await service.createDraft(actor, { letterId: 9 })).toMatchObject({ kind: 'LETTER', letterId: 9, regardingLetterId: null });
     expect(repo.insertDraft).toHaveBeenCalledTimes(2);
+});
+
+test('P1.2 kosz pomija próby i ich porcje', async () => {
+    const query = jest.fn().mockResolvedValueOnce([[{ Id: 41 }]]);
+    await (new Repository() as any).purgeExpired({ query });
+    expect(query.mock.calls[0][0]).toContain('Attempt=0');
+    expect(query.mock.calls.flat().join(' ')).not.toMatch(/MailDispatchRaw|BodyText/);
+});
+test('P2.5 kontroler sprząta na połączeniu usunięcia', async () => {
+    const conn = {};
+    (ToolsDb.transaction as jest.Mock).mockImplementation(fn => fn(conn));
+    await service.createDraft(actor, input);
+    await service.remove(actor, 1, 1);
+    expect(repo.purgeExpired).toHaveBeenCalledWith(conn);
+    expect(repo.removeDraft).toHaveBeenCalledWith(expect.anything(), 7, conn);
+});
+test('P1.3 usunięta sprawa pozwala odpiąć plik i zobaczyć próbę', async () => {
+    await service.createDraft(actor, { ...input, caseId: 4 });
+    saved.attachments = [{ ...file, kind: 'DRIVE', source: 'CASE', gdFileId: 'pdf' }];
+    repo.folders.mockResolvedValue(undefined);
+    Object.assign(repo, { missingLinks: async () => ({ missingCase: 1, missingContract: 0 }) });
+    expect(await service.get(actor, 1)).toMatchObject({ caseId: null, warnings: [expect.stringContaining('spraw')] });
+    expect(await service.save(actor, 1, { version: 1, selection: [] })).toMatchObject({ attachments: [], caseId: null });
+    Object.assign(saved, { caseId: 4, state: 'TO_CLARIFY' });
+    expect(await service.get(actor, 1)).toMatchObject({ caseId: null });
+});
+test('P1.4 zajęta blokada pisma wyklucza utworzenie, dopięcie i przywrócenie', async () => {
+    const linked = { ...input, regardingLetterId: 9 };
+    const lock = jest.spyOn(NamedLockRepository.prototype, 'tryLock').mockResolvedValue(null);
+    await expect(service.createDraft(actor, linked)).rejects.toMatchObject({ status: 409 });
+    await service.createDraft(actor, input);
+    await expect(service.save(actor, 1, { version: 1, regardingLetterId: 9 })).rejects.toMatchObject({ status: 409 });
+    Object.assign(saved, { deletedAt: new Date(), regardingLetterId: 9 });
+    await expect(service.restore(actor, 1, 1)).rejects.toMatchObject({ status: 409 });
+    expect(lock).toHaveBeenCalledWith('letter:dispatch:9');
+    expect(repo.restoreDraft).not.toHaveBeenCalled();
+});
+test('P2.1 utrata skrzynki podczas odczytu pliku pozostawia kosz', async () => {
+    await service.createDraft(actor, { ...input, caseId: 4 });
+    Object.assign(saved, { deletedAt: new Date(), attachments: [{ kind: 'DRIVE', source: 'CASE', gdFileId: 'pdf' }] });
+    meta.mockImplementationOnce(async () => {
+        (MailboxController.readableMailboxIds as jest.Mock).mockResolvedValue([]);
+        return { ...file, parents: ['CASE'] };
+    });
+    await expect(service.restore(actor, 1, 1)).rejects.toMatchObject({ status: 404 });
+    expect(repo.restoreDraft).not.toHaveBeenCalled();
+});
+test('P2.4 tylko PDF właściwego pisma, również dotyczy i stare przypięcie', async () => {
+    await service.createDraft(actor, input);
+    const pin = { ...file, kind: 'DRIVE', gdFileId: 'pdf' };
+    const letter = { document: 'doc' };
+    meta.mockResolvedValue({ id: 'doc', modifiedTime: '2026-03-01', version: '3' });
+    const warning = (source: string | undefined, ctx: object) =>
+        (service as any).warning({ attachments: [{ ...pin, source }] }, ctx);
+    expect(await warning('CASE', { letter })).toBeNull();
+    expect(await warning('LETTER', { regarding: letter })).toBeTruthy();
+    expect(await warning(undefined, { letter })).toBeTruthy();
+    expect(view({ ...saved, letterId: 1, attachments: [{ ...pin, source: 'CASE' }] }, null).warnings.join()).toContain('Wybierz PDF');
+});
+
+test('P1.4 blokady w kolejności ID na jednym połączeniu, zwolnienie po błędzie', async () => {
+    const conn = {} as any;
+    const released: string[] = [];
+    const lock = jest.spyOn(NamedLockRepository.prototype, 'tryLock').mockImplementation(async name =>
+        ({ conn, release: async () => { released.push(name); } }));
+    await expect(withLetterDependencies([9, 7, 9], async current => {
+        expect(current).toBe(conn);
+        throw new Error('rollback');
+    })).rejects.toThrow('rollback');
+    expect(lock.mock.calls).toEqual([['letter:dispatch:7'], ['letter:dispatch:9', conn]]);
+    expect(released).toEqual(['letter:dispatch:9', 'letter:dispatch:7']);
+});
+test('P1.3 istniejąca sprawa poza zakresem nadal blokuje odczyt', async () => {
+    await service.createDraft(actor, { ...input, caseId: 4 });
+    repo.folders.mockResolvedValue(undefined);
+    Object.assign(repo, { missingLinks: async () => ({ missingCase: 0, missingContract: 1 }) });
+    await expect(service.get(actor, 1)).rejects.toMatchObject({ status: 404 });
+});
+
+test.each([true, false])('P1.4 transakcja na połączeniu blokady bez zwolnienia do puli, sukces %s', async success => {
+    const db = jest.requireActual('../../../tools/ToolsDb').default;
+    const conn = { beginTransaction: jest.fn(), commit: jest.fn(), rollback: jest.fn(), release: jest.fn() };
+    const run = db.transaction(async (current: unknown) => {
+        expect(current).toBe(conn);
+        if (!success) throw new Error('test');
+        return 42;
+    }, conn, 'start');
+    if (success) await expect(run).resolves.toBe(42);
+    else await expect(run).rejects.toThrow('test');
+    expect(conn.beginTransaction).toHaveBeenCalledTimes(1);
+    expect(conn.commit).toHaveBeenCalledTimes(Number(success));
+    expect(conn.rollback).toHaveBeenCalledTimes(Number(!success));
+    expect(conn.release).not.toHaveBeenCalled();
+});
+test('P1.3 usunięty kontrakt nie blokuje przywrócenia oraz odpięcia', async () => {
+    await service.createDraft(actor, { ...input, contractId: 13 });
+    Object.assign(saved, { deletedAt: new Date(), attachments: [{ kind: 'DRIVE', source: 'CONTRACT', gdFileId: 'pdf' }] });
+    repo.folders.mockResolvedValue(undefined);
+    Object.assign(repo, { missingLinks: async () => ({ missingCase: 0, missingContract: 1 }) });
+    expect(await service.restore(actor, 1, 1)).toMatchObject({ contractId: null, warnings: [expect.stringContaining('kontrakt')] });
+    expect(await service.save(actor, 1, { version: 2, selection: [] })).toMatchObject({ attachments: [], warnings: [] });
 });

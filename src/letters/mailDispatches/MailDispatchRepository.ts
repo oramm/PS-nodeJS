@@ -22,9 +22,9 @@ function columns(d: Draft) {
 const contracts = `SELECT m.ContractId FROM Letters_Cases lc JOIN Cases c ON c.Id=lc.CaseId
     JOIN Milestones m ON m.Id=c.MilestoneId WHERE lc.LetterId=l.Id`;
 
-function visibleLetter(actor: Actor, field: 'l.Id' | 'd.LetterId' | 'd.RepliesToLetterId') {
+function visibleLetter(actor: Actor, field: 'l.Id' | 'd.LetterId' | 'd.RepliesToLetterId', lock = false) {
     const access = letterListAccess(actor.user, actor.scope, 'CONTRACT');
-    return `EXISTS (SELECT 1 ${access.from} WHERE Letters.Id=${field} AND ${access.where})`;
+    return `EXISTS (SELECT 1 ${access.from} WHERE Letters.Id=${field} AND ${access.where}${lock ? ' FOR UPDATE' : ''})`;
 }
 
 export const restorable = 'DeletedAt > UTC_TIMESTAMP(3) - INTERVAL 30 DAY';
@@ -84,10 +84,10 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
         });
     }
 
-    async boxes(ids: number[]) {
+    async boxes(ids: number[], conn?: Conn) {
         if (!ids.length) return [];
         return (await ToolsDb.getQueryCallbackAsync(
-            dispatchBoxesSql + ' ORDER BY b.ContractId DESC,b.Id', undefined, [ids])) as Box[];
+            dispatchBoxesSql + ' ORDER BY b.ContractId DESC,b.Id' + (conn ? ' FOR UPDATE' : ''), conn, [ids])) as Box[];
     }
 
     async letter(id: number, box: Box, actor: Actor | null, conn?: Conn): Promise<Letter | undefined> {
@@ -98,19 +98,26 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
                 l.CreationDate creationDate,l.RegistrationDate registrationDate,
                 (SELECT SignedGdFileId FROM DocumentSignatures WHERE SourceType='LETTER' AND LetterId=l.Id ORDER BY Id DESC LIMIT 1) signed
              FROM Letters l WHERE l.Id=? AND l.ProjectId=? AND (? IS NULL OR ? IN (${contracts}))
-             ${actor ? 'AND ' + visibleLetter(actor, 'l.Id') : ''} ${conn ? 'FOR UPDATE' : ''}`,
+             ${actor ? 'AND ' + visibleLetter(actor, 'l.Id', !!conn) : ''} ${conn ? 'FOR UPDATE' : ''}`,
             conn, [id, box.projectId, box.contractId, box.contractId]);
         return (rows as Letter[])[0];
     }
-    async folders(box: Box, actor: Actor, caseId?: number | null, contractId?: number | null) {
+    async missingLinks(d: Draft, conn?: Conn) {
+        const [row] = await ToolsDb.getQueryCallbackAsync(
+            `SELECT NOT EXISTS (SELECT 1 FROM Cases WHERE Id=?) missingCase,
+                NOT EXISTS (SELECT 1 FROM Contracts WHERE Id=?) missingContract`,
+            conn, [d.caseId ?? null, d.contractId ?? null]) as { missingCase: number; missingContract: number }[];
+        return row;
+    }
+    async folders(box: Box, actor: Actor, caseId?: number | null, contractId?: number | null, conn?: Conn) {
         const [row] = await ToolsDb.getQueryCallbackAsync(
             `SELECT k.Id contractId,k.GdFolderId contractFolder,c.GdFolderId caseFolder
              FROM Contracts k JOIN Projects p ON p.OurId=k.ProjectOurId
              LEFT JOIN Milestones m ON m.ContractId=k.Id AND ? IS NOT NULL
              LEFT JOIN Cases c ON c.MilestoneId=m.Id AND c.Id=?
              WHERE p.Id=? AND (? IS NULL OR k.Id=?) AND (? IS NULL OR k.Id=?) AND (? IS NULL OR c.Id IS NOT NULL)
-             AND ${makeProjectScopeCondition('k.ProjectOurId', actor.scope)} LIMIT 1`,
-            undefined, [caseId ?? null, caseId ?? null, box.projectId, box.contractId, box.contractId,
+             AND ${makeProjectScopeCondition('k.ProjectOurId', actor.scope)} LIMIT 1 ${conn ? 'FOR UPDATE' : ''}`,
+            conn, [caseId ?? null, caseId ?? null, box.projectId, box.contractId, box.contractId,
                 contractId ?? null, contractId ?? null, caseId ?? null]) as {
                     contractId: number; contractFolder: string | null; caseFolder: string | null
                 }[];
@@ -134,62 +141,51 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
         return rows.map(row => String(row.Address));
     }
 
-    async locations(source: number, mailbox: number) {
+    async locations(source: number, mailbox: number, conn?: Conn) {
         return (await ToolsDb.getQueryCallbackAsync(
             `SELECT Direction direction,IncomingMailId sourceMailId,MailboxId mailboxId,Folder folder,CAST(UidValidity AS CHAR) uidValidity,Uid uid
-             FROM MailboxMessages WHERE ${activeLocationSql('?', '?')} ORDER BY (Direction='OUT') DESC,Id`,
-            undefined, [source, mailbox])) as Location[];
+             FROM MailboxMessages WHERE ${activeLocationSql('?', '?')} ORDER BY (Direction='OUT') DESC,Id ${conn ? 'FOR UPDATE' : ''}`,
+            conn, [source, mailbox])) as Location[];
     }
     async person(id: number) {
         const [row] = await ToolsDb.getQueryCallbackAsync("SELECT CONCAT_WS(' ',Name,Surname) name, Cellphone phone FROM Persons WHERE Id=?", undefined, [id]) as any[];
         return row as Sender | undefined;
     }
-    async insertDraft(d: Draft, editor: number) {
-        const [result] = await ToolsDb.pool.query<mysql.ResultSetHeader>('INSERT INTO MailDispatches SET ?',
+    async insertDraft(d: Draft, editor: number, conn: Conn) {
+        const [result] = await conn.query<mysql.ResultSetHeader>('INSERT INTO MailDispatches SET ?',
             [{ ...columns(d), IsByAgent: d.isByAgent ?? 0, CreatedBy: editor, UpdatedBy: editor }]);
         return result.insertId;
     }
-    async updateDraft(d: Dispatch, editor: number, changed: boolean) {
-        const [result] = await ToolsDb.pool.query<mysql.ResultSetHeader>(
+    async updateDraft(d: Dispatch, editor: number, changed: boolean, conn: Conn) {
+        const [result] = await conn.query<mysql.ResultSetHeader>(
             "UPDATE MailDispatches SET ?,Version=Version+1 WHERE Id=? AND State='DRAFT' AND DeletedAt IS NULL AND Version=? AND Attempt=?",
             [{ ...columns(d), UpdatedBy: editor, ...(changed ? { MessageId: null, RawSha256: null, RawSize: null, DateHeader: null } : {}) }, d.id, d.version, d.attempt]);
         return result.affectedRows;
     }
-    async removeDraft(d: Dispatch, person: number) {
-        return ToolsDb.transaction<number>(async conn => {
-            const [result] = await conn.query<mysql.ResultSetHeader>(
-                `UPDATE MailDispatches SET TrashLetterId=LetterId,TrashRepliesToLetterId=RepliesToLetterId,
-                    TrashRegardingLetterId=RegardingLetterId,LetterId=NULL,RepliesToLetterId=NULL,RegardingLetterId=NULL,
-                    DeletedAt=UTC_TIMESTAMP(3),DeletedBy=?,Version=Version+1
-                 WHERE Id=? AND State='DRAFT' AND DeletedAt IS NULL AND Version=? AND Attempt=?`,
-                [person, d.id, d.version, d.attempt]);
-            if (result.affectedRows) await this.purgeExpired(conn);
-            return result.affectedRows;
-        });
+    async removeDraft(d: Dispatch, person: number, conn: Conn) {
+        const [result] = await conn.query<mysql.ResultSetHeader>(
+            `UPDATE MailDispatches SET TrashLetterId=LetterId,TrashRepliesToLetterId=RepliesToLetterId,
+                TrashRegardingLetterId=RegardingLetterId,LetterId=NULL,RepliesToLetterId=NULL,RegardingLetterId=NULL,
+                DeletedAt=UTC_TIMESTAMP(3),DeletedBy=?,Version=Version+1
+             WHERE Id=? AND State='DRAFT' AND DeletedAt IS NULL AND Version=? AND Attempt=?`,
+            [person, d.id, d.version, d.attempt]);
+        return result.affectedRows;
     }
 
-    // Po próbie zostaje minimalny rekord nadrzędny dla audytu i ochrony historycznych kopii.
-    private async purgeExpired(conn: Conn) {
+    // Retencja dowodów wszystkich prób (w tym ReusedMessageId) jest niezależna od kosza.
+    async purgeExpired(conn: Conn) {
         const [rows] = await conn.query<mysql.RowDataPacket[]>(
-            `SELECT Id FROM MailDispatches WHERE State='DRAFT' AND DeletedAt IS NOT NULL AND NOT (${restorable})
+            `SELECT Id FROM MailDispatches WHERE State='DRAFT' AND Attempt=0 AND DeletedAt IS NOT NULL AND NOT (${restorable})
                 AND DeletedBy IS NOT NULL ORDER BY DeletedAt LIMIT 50 FOR UPDATE`);
-        if (!rows.length) return;
-        const ids = rows.map(r => r.Id);
-        await conn.query('DELETE FROM MailDispatches WHERE Id IN (?) AND Attempt=0', [ids]);
-        await conn.query(`DELETE r FROM MailDispatchRaw r JOIN MailDispatchAttempts a ON a.MessageId=r.MessageId
-            WHERE a.DispatchId IN (?)`, [ids]);
-        await conn.query(`UPDATE MailDispatches SET DeletedBy=NULL,TrashLetterId=NULL,TrashRepliesToLetterId=NULL,
-            TrashRegardingLetterId=NULL,CaseId=NULL,ContractId=NULL,SourceMailId=NULL,Subject='',BodyText='',Footer='',
-            ToAddresses='[]',CcAddresses='[]',Attachments='[]',Warnings='[]',InReplyTo=NULL,ReferencesHeader=NULL,
-            PdfOlderAck=NULL,RawSize=NULL,RawSha256=NULL WHERE Id IN (?)`, [ids]);
+        if (rows.length) await conn.query('DELETE FROM MailDispatches WHERE Id IN (?) AND Attempt=0', [rows.map(r => r.Id)]);
     }
 
-    async restoreDraft(d: Dispatch) {
-        const [result] = await ToolsDb.pool.query<mysql.ResultSetHeader>(
+    async restoreDraft(d: Dispatch, conn: Conn) {
+        const [result] = await conn.query<mysql.ResultSetHeader>(
             `UPDATE MailDispatches SET LetterId=TrashLetterId,RepliesToLetterId=TrashRepliesToLetterId,
                 RegardingLetterId=TrashRegardingLetterId,TrashLetterId=NULL,TrashRepliesToLetterId=NULL,
                 TrashRegardingLetterId=NULL,DeletedAt=NULL,DeletedBy=NULL,Version=Version+1
-             WHERE Id=? AND State='DRAFT' AND Version=? AND ${restorable}`, [d.id, d.version]);
+             WHERE Id=? AND State='DRAFT' AND Version=? AND Attempt=? AND ${restorable}`, [d.id, d.version, d.attempt]);
         return result.affectedRows;
     }
     async change(conn: Conn, d: Dispatch, next: NonNullable<ReturnType<typeof transition>>, fields: object) {
@@ -288,8 +284,8 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
         if (result.affectedRows !== 1) return false;
         await this.attempt(d, { IncomingMailId: mailId }, conn);
         if (d.caseId || d.regardingLetterId) {
-            await conn.query(`UPDATE IncomingMails SET CaseId=COALESCE(?,CaseId),
-                RegardingLetterId=COALESCE(?,RegardingLetterId) WHERE Id=?`,
+            await conn.query(`UPDATE IncomingMails SET CaseId=COALESCE(CaseId,(SELECT Id FROM Cases WHERE Id=?)),
+                RegardingLetterId=COALESCE(RegardingLetterId,(SELECT Id FROM Letters WHERE Id=?)) WHERE Id=?`,
                 [d.caseId ?? null, d.regardingLetterId ?? null, mailId]);
         }
         await conn.query(`UPDATE Letters l JOIN MailDispatches d ON d.LetterId=l.Id

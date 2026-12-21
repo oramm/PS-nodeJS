@@ -83,3 +83,13 @@ test('potwierdzenie kopii zapisuje sprawę i powiązanie robocze w tej samej tra
     expect(await new MailDispatchRepository().confirmCopy({ query } as any, d, 'Sent', '10', 7, 71)).toBe(true);
     expect(query).toHaveBeenCalledWith(expect.stringContaining('UPDATE IncomingMails SET CaseId'), [31, 88, 71]);
 });
+
+test('P1.1 ochrona obejmuje pierwotny identyfikator przy kluczu pochodnym', () => {
+    expect(hiddenMailSql).toContain('im.OriginalMessageId');
+});
+test('P2.3 późna kopia uzupełnia wyłącznie puste pola', async () => {
+    const query = jest.fn().mockResolvedValueOnce([[{ IncomingMailId: 71 }]]).mockResolvedValue([{ affectedRows: 1 }]);
+    await new MailDispatchRepository().confirmCopy({ query } as any, { caseId: 4, regardingLetterId: 9 } as any, 'Sent', '2', 1, 71);
+    expect(query.mock.calls[3][0]).toContain('COALESCE(CaseId,');
+    expect(query.mock.calls[3][0]).toContain('COALESCE(RegardingLetterId,');
+});
