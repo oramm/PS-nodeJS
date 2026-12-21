@@ -5,14 +5,15 @@ import { letterListAccess } from '../letterListAccess';
 import { ProjectScope, UserData } from '../../types/sessionTypes';
 import MailboxMessageRepository, { MailboxStatus } from './MailboxMessageRepository';
 
-// Także pisma spoza zakresu czytelnika i kopie poprzednich prób po powrocie do szkicu.
-const unprotected = `NOT EXISTS (SELECT 1 FROM Letters l WHERE l.IncomingMailId=im.Id)
-    AND NOT EXISTS (SELECT 1 FROM MailDispatches d WHERE d.IncomingMailId=im.Id)
-    AND NOT EXISTS (SELECT 1 FROM MailDispatchAttempts a WHERE a.IncomingMailId=im.Id)
-    AND NOT EXISTS (SELECT 1 FROM MailDispatchAttempts a WHERE a.MessageId=im.MessageId
+// Kopia wysyłki z PS (także poprzednich prób po powrocie do szkicu): formalna albo mail roboczy.
+const dispatchCopySql = `(EXISTS (SELECT 1 FROM MailDispatches d WHERE d.IncomingMailId=im.Id)
+    OR EXISTS (SELECT 1 FROM MailDispatchAttempts a WHERE a.IncomingMailId=im.Id)
+    OR EXISTS (SELECT 1 FROM MailDispatchAttempts a WHERE a.MessageId=im.MessageId
         AND BINARY a.MessageId=BINARY im.MessageId)
-    AND NOT EXISTS (SELECT 1 FROM MailDispatches d WHERE d.MessageId=im.MessageId
-        AND BINARY d.MessageId=BINARY im.MessageId)`;
+    OR EXISTS (SELECT 1 FROM MailDispatches d WHERE d.MessageId=im.MessageId
+        AND BINARY d.MessageId=BINARY im.MessageId))`;
+// Także pisma spoza zakresu czytelnika.
+const unprotected = `NOT EXISTS (SELECT 1 FROM Letters l WHERE l.IncomingMailId=im.Id) AND NOT ${dispatchCopySql}`;
 // Późniejsze powiązanie z pismem lub kopią zawsze ma pierwszeństwo.
 export const hiddenMailSql = `(im.IsHidden=1 AND ${unprotected})`;
 
@@ -32,6 +33,8 @@ export type ListCriteria = {
 
 export type MessageRow = {
     id: number;
+    /** 1 = kopia wysyłki z PS (formalnej albo maila roboczego): status pisma zmienia tylko sama wysyłka. */
+    psCopy?: number;
     messageId: string;
     subject: string;
     from: string;
@@ -103,7 +106,7 @@ const THREAD = 'COALESCE(im.ThreadKey, im.MessageId)';
 
 // Bez Do i DW: wspólne pola wiadomości niosą adresatów pierwszej zapisanej kopii, także z cudzej skrzynki (LocationRow.toText).
 const MESSAGE_COLUMNS = `im.Id AS id, im.MessageId AS messageId, im.Subject AS subject, im.\`From\` AS \`from\`,
-    im.Date AS date, im.InReplyTo AS inReplyTo, im.CaseId AS caseId, im.Attachments AS attachments`;
+    im.Date AS date, im.InReplyTo AS inReplyTo, im.CaseId AS caseId, im.Attachments AS attachments, ${dispatchCopySql} AS psCopy`;
 
 /** Filtry skrzynki `mb` (z `p` = projekt skrzynki, `k` = kontrakt skrzynki): kontrakt = skrzynka kontraktu + skrzynka jego projektu. */
 export function mailboxFilters(c?: MailboxScope): string[] {
@@ -432,10 +435,11 @@ export default class CorrespondenceRepository extends LetterDispatchRepository {
 
     async mailForMatch(mailId: number, conn?: mysql.PoolConnection) {
         const rows = (await ToolsDb.getQueryCallbackAsync(
-            'SELECT Id AS id, Date AS date, Subject AS subject, Attachments AS attachments FROM IncomingMails WHERE Id = ?',
+            `SELECT im.Id AS id, im.Date AS date, im.Subject AS subject, im.Attachments AS attachments, ${dispatchCopySql} AS psCopy
+             FROM IncomingMails im WHERE im.Id = ?`,
             conn,
             [mailId],
         )) as any[];
-        return rows[0] as { id: number; date: Date; subject: string; attachments: string | null } | undefined;
+        return rows[0] as { id: number; date: Date; subject: string; attachments: string | null; psCopy?: number } | undefined;
     }
 }

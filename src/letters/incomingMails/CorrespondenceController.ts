@@ -270,6 +270,8 @@ export default class CorrespondenceController {
         const result = new Map<number, SentMatch & { copy: LocationRow }>();
         const byProject = new Map<number, { rows: { row: MessageRow; loc: LocationRow }[]; minDay: string }>();
         for (const row of rows) {
+            // Kopia wysyłki z PS nie jest propozycją: formalna ustawiła status sama, robocza (D1) nie może go ustawić.
+            if (Number(row.psCopy)) continue;
             const loc = pickOutLocation(locations.filter((l) => l.incomingMailId === row.id), mailboxId);
             const projectDbId = loc && mailboxes.get(loc.mailboxId)?.projectDbId;
             if (!loc || !projectDbId) continue;
@@ -411,6 +413,8 @@ export default class CorrespondenceController {
                 if (letter.IncomingMailId === id && letter.Status === 'Wysłany') return { id, letterId, status: 'Wysłany', alreadyConfirmed: true };
                 const mail = await repo.mailForMatch(id, conn);
                 if (!mail) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
+                if (Number(mail.psCopy))
+                    throw new CorrespondenceError('Ta wiadomość wyszła z PS. Status pisma zmienia tylko wysyłka pisma z PS, nie mail roboczy.', 409);
                 const day = warsawDay(new Date(mail.date));
                 const candidates = await repo.sentCandidates(letter.ProjectId!, day, scope, user, conn);
                 const match = this.matchOne(mail, location.recipientAddresses, candidates);

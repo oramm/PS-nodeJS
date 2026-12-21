@@ -327,6 +327,26 @@ describe('CorrespondenceController', () => {
         expect((await controller.thread(u, undefined, 3)).messages[0]._sentMatch).toBeUndefined();
         expect((await controller.thread(u, undefined, 3, '2')).messages[0]._sentMatch).toMatchObject({ level: 'HIGH', letterId: 9, mailboxId: 2 });
         await expect(controller.thread(u, undefined, 3, 'x')).rejects.toThrow();
+        // K4: kopia wysyłki z PS (np. mail roboczy z plikiem pisma, D1) nie dostaje propozycji "Potwierdź wysłanie"
+        repo.listThreads.mockResolvedValue([{ id: 3, subject: 'Pismo 7093', from: 'p@envi', to: '', cc: null, date: new Date('2026-12-10T10:00:00Z'), caseId: null, attachments: null, psCopy: 1 }]);
+        [dto] = await controller.list(u, undefined, { orConditions: [{ folder: 'SENT', mailboxId: 2 }] });
+        expect(dto._sentMatch).toBeUndefined();
+        expect((await controller.thread(u, undefined, 3, '2')).messages[0]._sentMatch).toBeUndefined();
+    });
+
+    test('K4: confirmSent odmawia dla kopii wysylki z PS (mail roboczy nie ustawia statusu pisma)', async () => {
+        Object.assign(repo, {
+            lockLetter: jest.fn().mockResolvedValue({ Id: 8, IsOur: 1, Status: 'Utworzony', IncomingMailId: null, ProjectId: 50, CreationDay: '2026-12-05' }),
+            visibleOutLocations: jest.fn().mockResolvedValue([outLoc(1, 'klient@gmina.pl')]),
+            mailForMatch: jest.fn().mockResolvedValue({ id: 3, date: new Date('2026-12-10T10:00:00Z'), subject: 'Pismo 7093', attachments: null, psCopy: 1 }),
+            sentCandidates: jest.fn().mockResolvedValue([{ id: 8, number: '7093', creationDay: '2026-12-05', status: 'Utworzony', incomingMailId: null, entityEmails: ['klient@gmina.pl'] }]),
+            markSent: jest.fn(),
+        });
+        await expect(controller.confirmSent(u, undefined, 3, { letterId: 8, locationId: 10 })).rejects.toMatchObject({ status: 409 });
+        expect(repo.markSent).not.toHaveBeenCalled();
+        // ten sam mail spoza PS (np. z Outlooka) dalej daje się potwierdzić
+        repo.mailForMatch.mockResolvedValue({ id: 3, date: new Date('2026-12-10T10:00:00Z'), subject: 'Pismo 7093', attachments: null });
+        expect(await controller.confirmSent(u, undefined, 3, { letterId: 8, locationId: 10 })).toMatchObject({ status: 'Wysłany' });
     });
 
     test('r3 pkt 3: potwierdzenie przy kilku kopiach w projekcie pisma wymaga wskazania skrzynki i bierze adresatow tej kopii', async () => {
@@ -609,8 +629,10 @@ test('ukrycie i przywrócenie sprawdzają skrzynkę oraz powiązania przy zapisi
     expect(sql).toContain('HiddenBy=?, HiddenAt=UTC_TIMESTAMP');
     expect(query.mock.calls[0][2]).toEqual([1, 7, 3, 1]);
     expect(query.mock.calls[1][0]).toContain('RestoredBy=?, RestoredAt=UTC_TIMESTAMP');
+    expect(sql).toContain('NOT EXISTS (SELECT 1 FROM Letters');
+    expect(sql).toContain('AND NOT (EXISTS (SELECT 1 FROM MailDispatches'); // kopie wysyłek z PS: NOT (... OR ...)
     for (const relation of ['Letters', 'MailDispatches', 'MailDispatchAttempts']) {
-        expect(sql).toContain('NOT EXISTS (SELECT 1 FROM ' + relation);
+        expect(sql).toContain('SELECT 1 FROM ' + relation);
         query.mockResolvedValueOnce({ affectedRows: 0 }).mockResolvedValueOnce([{ id: 3 }]);
         await expect(service.setHidden(reader, 3, true)).rejects.toMatchObject({ status: 409 });
     }
