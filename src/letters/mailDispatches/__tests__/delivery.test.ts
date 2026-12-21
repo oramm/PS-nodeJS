@@ -18,7 +18,7 @@ const smtp = SmtpDispatchGateway.send as jest.Mock;
 const actor = { user: { enviId: 3 } } as any;
 const box = { id: 1, address: 'box@test.pl', project: 'P' };
 const incoming = { isOur: false, number: '42', status: 'Przyjęte', folder: 'folder', lastUpdated: new Date(0) };
-const ctx = { box, incoming } as any;
+const ctx = { box, incoming, get letter() { return { isOur: true, number: '42', status: approval, folder: 'folder' }; } } as any;
 const raw = Buffer.from('raw');
 const accepted = { result: 'ACCEPTED', accepted: ['a@test.pl'], rejected: [], response: '250 OK' };
 let d: Dispatch;
@@ -608,7 +608,49 @@ test('robocza wysyłka ze wskazaniem pisma nie zmienia jego statusu ani odpowied
 test('P2.2 zajęta koperta blokuje przejęcie', async () => {
     d.state = 'DRAFT';
     const letter = { isOur: true, status: approval, incomingMailId: 71, number: '42' };
-    repo.letter.mockResolvedValueOnce(letter);
+    (service as any).access.mockResolvedValueOnce({ ...ctx, letter });
     await expect((service as any).claim(d, actor, { ...ctx, letter })).rejects.toMatchObject({ status: 409 });
     expect(repo.beginAttempt).not.toHaveBeenCalled();
 });
+
+test.each([['claim', 'NEW'], ['smtp', 'NEW'], ['claim', 'REPLY'], ['smtp', 'REPLY']])(
+    'W9: utrata projektu przed %s przy zachowanej skrzynce (%s)', async (stage, kind) => {
+        const scoped = { ...actor, scope: { projectOurIds: ['P'] } };
+        let allowed = true;
+        (service as any).access.mockRestore();
+        jest.spyOn(require('../../../sbAccess/SbAccessRepository').default.prototype, 'getPersonAccount')
+            .mockResolvedValue({ isActive: true, systemRoleName: 'ENVI_COOPERATOR' });
+        (ToolsDb.getQueryCallbackAsync as jest.Mock).mockImplementation(async () => allowed ? [{ ProjectOurId: 'P' }] : []);
+        repo.folders = jest.fn(async (_box, a) => a.scope.projectOurIds.includes('P') ? { caseFolder: 'CASE' } : undefined);
+        repo.missingLinks = jest.fn().mockResolvedValue({});
+        repo.locations = jest.fn().mockResolvedValue([{ sourceMailId: 12, mailboxId: 1 }]);
+        Object.assign(d, { state: 'DRAFT', attempt: 0, letterId: null, repliesToLetterId: null, caseId: 5,
+            kind, sourceMailId: kind === 'REPLY' ? 12 : null,
+            attachments: [{ kind: 'DRIVE', source: 'CASE' }] });
+        jest.spyOn(service as any, 'prepare').mockResolvedValue(raw);
+        (service as any).current.mockImplementation(async () => { if (stage === 'claim') allowed = false; });
+        const work: (() => void)[] = [];
+        jest.spyOn(global, 'setImmediate').mockImplementation(((f: () => void) => work.push(f)) as any);
+        const deliver = jest.spyOn(service, 'deliver');
+        const result = await service.send(scoped, 9, { version: 1 }).catch(e => e);
+        if (work.length) {
+            allowed = false;
+            work[0]();
+            await deliver.mock.results[0].value;
+        }
+        const connection = (ToolsDb.getQueryCallbackAsync as jest.Mock).mock.calls.at(-1)[1];
+        expect(connection).toBeDefined();
+        expect(repo.folders.mock.calls.at(-1)[4]).toBe(connection);
+        expect(repo.boxes.mock.calls.at(-1)[1]).toBe(connection);
+        expect(smtp).not.toHaveBeenCalled();
+        expect(repo.startSmtp).not.toHaveBeenCalled();
+        expect(d.state).toBe('DRAFT');
+        if (stage === 'claim') {
+            expect(result.status).toBe(404);
+            expect(d.version).toBe(1);
+            expect(repo.beginAttempt).not.toHaveBeenCalled();
+        } else {
+            expect(result.state).toBe('SENDING');
+            expect(repo.attempt).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ Outcome: 'PRE_FAILURE' }), {});
+        }
+    });

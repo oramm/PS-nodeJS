@@ -218,10 +218,10 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         };
     }
 
-    private async writeActor(actor: Actor, conn: Conn): Promise<Actor> {
+    private async writeActor(actor: Actor, conn: Conn, route: string): Promise<Actor> {
         const account = await new SbAccessRepository().getPersonAccount(actor.user.enviId, conn);
         const role = account?.systemRoleName as SystemRoleName;
-        if (!account?.isActive || !roleReachesRoute(role, 'POST', '/mailDispatch')) throw unavailable();
+        if (!account?.isActive || !roleReachesRoute(role, 'POST', route)) throw unavailable();
         let scope = actor.scope;
         if (PROJECT_SCOPED_ROLES.includes(role)) {
             const rows = await ToolsDb.getQueryCallbackAsync(
@@ -233,21 +233,26 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
     }
 
     // Dopiero po operacjach na Dysku. Kontrole SQL i zapis używają tego samego połączenia.
+    protected async writeAccess(actor: Actor, d: Draft, ctx: Context, conn: Conn, route: string, previous?: Dispatch) {
+        actor = await this.writeActor(actor, conn, route);
+        const ids = await MailboxController.readableMailboxIds(actor.user, { conn, id: d.mailboxId });
+        if (!ids.includes(d.mailboxId) || !dispatchMailboxIds().has(String(d.mailboxId))) throw unavailable();
+        const boxes = await this.repository.boxes([d.mailboxId], conn);
+        if (previous) await this.access(actor, previous, boxes, false, conn);
+        const now = await this.access(actor, d, boxes, false, conn, false);
+        if (now.box.projectId !== ctx.box.projectId || now.box.contractId !== ctx.box.contractId ||
+            now.letter?.folder !== ctx.letter?.folder || now.regarding?.folder !== ctx.regarding?.folder ||
+            now.caseFolder !== ctx.caseFolder ||
+            (d.attachments.some(p => p.kind === 'DRIVE' && p.source === 'CONTRACT') && now.contractFolder !== ctx.contractFolder)) throw conflict();
+        return { current: actor, now };
+    }
+
     private writeDraft<T>(actor: Actor, d: Draft, ctx: Context, write: (conn: Conn, current: Actor) => Promise<T>, previous?: Dispatch) {
         return withLetterDependencies([d.letterId, d.regardingLetterId, d.repliesToLetterId], async lockConn => {
             return ToolsDb.transaction<T>(async conn => {
-                actor = await this.writeActor(actor, conn);
-                const ids = await MailboxController.readableMailboxIds(actor.user, { conn, id: d.mailboxId });
-                if (!ids.includes(d.mailboxId) || !dispatchMailboxIds().has(String(d.mailboxId))) throw unavailable();
-                const boxes = await this.repository.boxes([d.mailboxId], conn);
-                if (previous) await this.access(actor, previous, boxes, false, conn);
-                const now = await this.access(actor, d, boxes, false, conn, false);
-                if (now.box.projectId !== ctx.box.projectId || now.box.contractId !== ctx.box.contractId ||
-                    now.letter?.folder !== ctx.letter?.folder || now.regarding?.folder !== ctx.regarding?.folder ||
-                    now.caseFolder !== ctx.caseFolder ||
-                    (d.attachments.some(p => p.kind === 'DRIVE' && p.source === 'CONTRACT') && now.contractFolder !== ctx.contractFolder)) throw conflict();
+                const { current, now } = await this.writeAccess(actor, d, ctx, conn, '/mailDispatch', previous);
                 Object.assign(ctx, now);
-                return write(conn, actor);
+                return write(conn, current);
             }, lockConn, 'start');
         });
     }

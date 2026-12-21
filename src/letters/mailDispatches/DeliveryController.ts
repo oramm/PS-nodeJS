@@ -65,16 +65,21 @@ export default class DeliveryController extends MailDispatchController {
         if (!current) throw conflict();
         return current;
     }
+    private async sendAccess(actor: Actor, d: Dispatch, ctx: Context, c: Conn) {
+        const { now } = await this.writeAccess(actor, d, ctx, c, '/mailDispatches/' + d.id + '/send');
+        const { letter, incoming } = now;
+        if (d.letterId) {
+            if (letter?.incomingMailId) throw new DispatchError('Pismo ma już powiązaną wiadomość. Sprawdź kopertę przed wysyłką.', 409);
+            if (!letter?.isOur || letter.status !== Setup.OurLetterStatus.APPROVED || letter.folder !== ctx.letter?.folder ||
+                letter.document !== ctx.letter?.document || (d.repliesToLetterId && (!letter.number || letter.number.length > 40))) throw new DispatchError('Wymagane zatwierdzone pismo i aktualne pliki.', 409);
+        }
+        if (d.repliesToLetterId && (!incoming || incoming.isOur)) throw conflict();
+        return now;
+    }
+
     private async claim(d: Dispatch, actor: Actor, ctx: Context) {
         return withMutableLetter(d.letterId, lock => ToolsDb.transaction<{ claimed: Dispatch; incoming: Context['incoming'] }>(async c => {
-            if (d.letterId) {
-                const letter = await this.repository.letter(d.letterId, ctx.box, actor, c);
-                if (letter?.incomingMailId) throw new DispatchError('Pismo ma już powiązaną wiadomość. Sprawdź kopertę przed wysyłką.', 409);
-                if (!letter?.isOur || letter.status !== Setup.OurLetterStatus.APPROVED || letter.folder !== ctx.letter?.folder ||
-                    letter.document !== ctx.letter?.document || (d.repliesToLetterId && (!letter.number || letter.number.length > 40))) throw new DispatchError('Wymagane zatwierdzone pismo i aktualne pliki.', 409);
-            }
-            const incoming = d.repliesToLetterId ? await this.repository.letter(d.repliesToLetterId, ctx.box, actor, c) : undefined;
-            if (d.repliesToLetterId && (!incoming || incoming.isOur)) throw conflict();
+            const { incoming } = await this.sendAccess(actor, d, ctx, c);
             const current = await this.locked(c, d);
             Validator.active(current);
             const next = transition(current, 'CLAIM', d.attempt);
@@ -177,13 +182,25 @@ export default class DeliveryController extends MailDispatchController {
 
         // Po utracie odpowiedzi COMMIT nie wysyłamy. Przegląd zawieszonych sprawdzi SmtpStartedAt.
         signal.throwIfAborted();
-        const owns = await ToolsDb.transaction<boolean>(async c => {
-            signal.throwIfAborted();
-            if (await this.repository.startSmtp(c, d) !== 1) return false;
-            await this.repository.attempt(d, { SmtpStartedAt: new Date(), RawSha256: d.rawSha256 }, c);
-            signal.throwIfAborted();
-            return true;
-        });
+        let checked = false, owns: boolean;
+        try {
+            owns = await ToolsDb.transaction<boolean>(async c => {
+                signal.throwIfAborted();
+                ctx = await this.sendAccess(actor, d, ctx, c);
+                checked = true;
+                signal.throwIfAborted();
+                if (await this.repository.startSmtp(c, d) !== 1) return false;
+                await this.repository.attempt(d, { SmtpStartedAt: new Date(), RawSha256: d.rawSha256 }, c);
+                signal.throwIfAborted();
+                return true;
+            });
+        } catch (error) {
+            if (checked) throw error;
+            if (!signal.aborted) await this.finish(d, atClaim, 'PRE_FAILURE', {
+                LastError: 'Nie udało się potwierdzić dostępu do wysyłki lub powiązań. Sprawdź szkic i uprawnienia.',
+            });
+            return;
+        }
         if (!owns || signal.aborted) return;
         job.stage = 'SMTP';
         const outcome = await SmtpDispatchGateway.send(ctx.box, d, raw).catch(() => unknown);
