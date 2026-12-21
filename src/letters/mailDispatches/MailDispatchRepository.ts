@@ -20,6 +20,11 @@ function columns(d: Draft) {
 const contracts = `SELECT m.ContractId FROM Letters_Cases lc JOIN Cases c ON c.Id=lc.CaseId
     JOIN Milestones m ON m.Id=c.MilestoneId WHERE lc.LetterId=l.Id`;
 
+function visibleLetter(actor: Actor, field: 'l.Id' | 'd.LetterId' | 'd.RepliesToLetterId') {
+    const access = letterListAccess(actor.user, actor.scope, 'CONTRACT');
+    return `EXISTS (SELECT 1 ${access.from} WHERE Letters.Id=${field} AND ${access.where})`;
+}
+
 export const activeLocationSql = (mail: string, box: string) =>
     `IncomingMailId=${mail} AND MailboxId=${box} AND DeletedAt IS NULL`;
 
@@ -53,12 +58,8 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
         // Wewnętrzne wyszukiwanie istniejącego szkicu musi nadal wykrywać konflikty unikalności.
         let visibility = '';
         if (letterId && filter.summaryFor) {
-            const { user, scope } = filter.summaryFor;
-            const access = letterListAccess(user, scope, 'CONTRACT');
-            const visible = (field: 'LetterId' | 'RepliesToLetterId') =>
-                `EXISTS (SELECT 1 ${access.from} WHERE Letters.Id=d.${field} AND ${access.where})`;
-            visibility = ` AND ${visible('LetterId')}
-                AND (d.State<>'DRAFT' OR d.RepliesToLetterId IS NULL OR ${visible('RepliesToLetterId')})`;
+            visibility = ` AND ${visibleLetter(filter.summaryFor, 'd.LetterId')}
+                AND (d.State<>'DRAFT' OR d.RepliesToLetterId IS NULL OR ${visibleLetter(filter.summaryFor, 'd.RepliesToLetterId')})`;
         }
         const where = id ? 'Id=?' : letterId ? 'LetterId=?' : "MailboxId IN (?) AND (State <> 'SENT' OR CopyState <> 'OK')";
         const [rows] = await (conn ?? ToolsDb.pool).query<mysql.RowDataPacket[]>(
@@ -78,14 +79,15 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
             dispatchBoxesSql + ' ORDER BY b.ContractId DESC,b.Id', undefined, [ids])) as Box[];
     }
 
-    async letter(id: number, box: Box, conn?: Conn): Promise<Letter | undefined> {
+    async letter(id: number, box: Box, actor: Actor | null, conn?: Conn): Promise<Letter | undefined> {
         const rows = await ToolsDb.getQueryCallbackAsync(
             `SELECT l.Id id,l.IsOur isOur,l.Number number,l.Description description,l.Status status,l.GdFolderId folder,
                 l.GdDocumentId document,l.RelatedLetterNumber related,l.LastUpdated lastUpdated,
                 l.IncomingMailId incomingMailId,l.ResponseIKNumber responseNumber,l.ResponseDueDate responseDueDate,
                 l.CreationDate creationDate,l.RegistrationDate registrationDate,
                 (SELECT SignedGdFileId FROM DocumentSignatures WHERE SourceType='LETTER' AND LetterId=l.Id ORDER BY Id DESC LIMIT 1) signed
-             FROM Letters l WHERE l.Id=? AND l.ProjectId=? AND (? IS NULL OR ? IN (${contracts})) ${conn ? 'FOR UPDATE' : ''}`,
+             FROM Letters l WHERE l.Id=? AND l.ProjectId=? AND (? IS NULL OR ? IN (${contracts}))
+             ${actor ? 'AND ' + visibleLetter(actor, 'l.Id') : ''} ${conn ? 'FOR UPDATE' : ''}`,
             conn, [id, box.projectId, box.contractId, box.contractId]);
         return (rows as Letter[])[0];
     }
@@ -94,10 +96,11 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
             `SELECT le.LetterRole role, e.Email email FROM Letters_Entities le JOIN Entities e ON e.Id=le.EntityId
              WHERE le.LetterId=? AND e.Email IS NOT NULL AND e.Email<>''`, undefined, [id])) as { role: string; email: string }[];
     }
-    async candidates(box: Box, related: string | null, source: number | null) {
+    async candidates(box: Box, related: string | null, source: number | null, actor: Actor) {
         return (await ToolsDb.getQueryCallbackAsync(
             `SELECT l.Id id,l.Number number,l.Description description FROM Letters l WHERE l.IsOur=0 AND l.ProjectId=?
-             AND (l.Number=? OR l.IncomingMailId=?) AND (? IS NULL OR ? IN (${contracts}))`,
+             AND (l.Number=? OR l.IncomingMailId=?) AND (? IS NULL OR ? IN (${contracts}))
+             AND ${visibleLetter(actor, 'l.Id')}`,
             undefined, [box.projectId, related, source, box.contractId, box.contractId])) as Pick<Letter, 'id' | 'number' | 'description'>[];
     }
     async locations(source: number, mailbox: number) {

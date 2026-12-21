@@ -1,6 +1,23 @@
 ## KORESPONDENCJA-3
 
 - Pierwsze uruchomienie wymaga zakończonej 007, zatrzymanych zapisów i braku obiektów 008. Sprawdzić rejestr migracji oraz SHOW CREATE TABLE dla IncomingMails, MailDispatchAttempts i MailDispatches. Porównać kolumny i indeksy z plikiem 008.
+- Przed 008 na produkcji, przy zatrzymanych zapisach, uruchomić poniższą kontrolę na schemacie 007. Wymagany wynik **0**. Przy wyniku dodatnim lub braku wiarygodnego wyniku wstrzymać wdrożenie i zgłosić właścicielowi. Zapytanie liczy wiadomości z kluczem kolizyjnym bez ochrony po 008. Uwzględnia również usunięte położenia OUT i ostrożnie zalicza wiadomości bez zachowanego położenia. Może objąć wysyłki spoza PS. Nie przypisywać ich automatycznie do prób. Bieżące potwierdzenia uzupełniane przez 008 są już chronione przez MailDispatches.IncomingMailId. Oryginalny Message-ID ponowionej próby pozostaje w próbie pierwotnej dzięki kluczowi obcemu z 007.
+
+```sql
+SELECT COUNT(*) AS unprotected_out
+FROM IncomingMails im
+WHERE im.MessageId LIKE '%@ps.collision>'
+  AND (EXISTS (SELECT 1 FROM MailboxMessages mm
+               WHERE mm.IncomingMailId = im.Id AND mm.Direction = 'OUT')
+       OR NOT EXISTS (SELECT 1 FROM MailboxMessages mm WHERE mm.IncomingMailId = im.Id))
+  AND NOT EXISTS (SELECT 1 FROM Letters l WHERE l.IncomingMailId = im.Id)
+  AND NOT EXISTS (SELECT 1 FROM MailDispatches d WHERE d.IncomingMailId = im.Id)
+  AND NOT EXISTS (SELECT 1 FROM MailDispatches d
+                  WHERE d.MessageId = im.MessageId AND BINARY d.MessageId = BINARY im.MessageId)
+  AND NOT EXISTS (SELECT 1 FROM MailDispatchAttempts a
+                  WHERE a.MessageId = im.MessageId AND BINARY a.MessageId = BINARY im.MessageId);
+```
+
 - Po przerwaniu DDL bez wpisu 008 zachować kopię stanu, ustalić wykonane instrukcje i przy nadal zatrzymanych zapisach odtworzyć pełną kopię sprzed 008 wraz z rejestrem. Zweryfikować ponownie stan po 007 i uruchomić cały plik przez runner. Nie ponawiać częściowego ALTER ani nie stosować pełnego down do niepełnego schematu. Przy nowych zapisach po awarii wstrzymać odtworzenie do uzgodnienia odzyskania danych.
 - Po kopii zapasowej zastosować src/letters/migrations/008_mail_visibility.sql przez yarn migrate:apply przed uruchomieniem serwera. Bez nowych zmiennych i zależności.
 - Lokalnie sprawdzić EXPLAIN licznika, dostęp współpracownika, ukrycie i przywrócenie oraz odmowę dla koperty i kopii. Front musi obsłużyć potwierdzenie ryzyka duplikatu.

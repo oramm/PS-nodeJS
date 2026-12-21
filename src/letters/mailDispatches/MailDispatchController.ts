@@ -38,7 +38,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         let letter: Letter | undefined;
         if (d.letterId) {
             await this.scoped(d.letterId, actor);
-            letter = await this.repository.letter(d.letterId, box);
+            letter = await this.repository.letter(d.letterId, box, actor);
             if (!letter?.isOur) throw unavailable();
         }
         let incoming: Letter | undefined;
@@ -46,7 +46,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
             if (!letter) throw unavailable();
             try {
                 await this.scoped(d.repliesToLetterId, actor);
-                const source = await this.repository.letter(d.repliesToLetterId, box);
+                const source = await this.repository.letter(d.repliesToLetterId, box, actor);
                 if (!source || source.isOur) throw unavailable();
                 incoming = source;
             } catch (e) {
@@ -116,7 +116,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
 
     private async candidates(actor: Actor, ctx: Context) {
         const result = [];
-        for (const l of await this.repository.candidates(ctx.box, ctx.letter?.related || null, ctx.locations[0]?.sourceMailId ?? null)) {
+        for (const l of await this.repository.candidates(ctx.box, ctx.letter?.related || null, ctx.locations[0]?.sourceMailId ?? null, actor)) {
             try { await this.scoped(l.id, actor); result.push(l); }
             catch (e) { if (!(e instanceof DispatchError && e.status === 404)) throw e; }
         }
@@ -151,7 +151,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         let box: Box | undefined;
         for (const candidate of boxes) {
             if (input.mailboxId && input.mailboxId !== candidate.id) continue;
-            if (letterId && !(await this.repository.letter(letterId, candidate))?.isOur) continue;
+            if (letterId && !(await this.repository.letter(letterId, candidate, actor))?.isOur) continue;
             box = candidate;
             break;
         }

@@ -68,11 +68,11 @@ export default class DeliveryController extends MailDispatchController {
     private async claim(d: Dispatch, actor: Actor, ctx: Context) {
         return withMutableLetter(d.letterId, () => ToolsDb.transaction<{ claimed: Dispatch; incoming: Context['incoming'] }>(async c => {
             if (d.letterId) {
-                const letter = await this.repository.letter(d.letterId, ctx.box, c);
+                const letter = await this.repository.letter(d.letterId, ctx.box, actor, c);
                 if (!letter?.isOur || letter.status !== Setup.OurLetterStatus.APPROVED || letter.folder !== ctx.letter?.folder ||
                     letter.document !== ctx.letter?.document || (d.repliesToLetterId && (!letter.number || letter.number.length > 40))) throw new DispatchError('Wymagane zatwierdzone pismo i aktualne pliki.', 409);
             }
-            const incoming = d.repliesToLetterId ? await this.repository.letter(d.repliesToLetterId, ctx.box, c) : undefined;
+            const incoming = d.repliesToLetterId ? await this.repository.letter(d.repliesToLetterId, ctx.box, actor, c) : undefined;
             if (d.repliesToLetterId && (!incoming || incoming.isOur)) throw conflict();
             const current = await this.locked(c, d);
             const next = transition(current, 'CLAIM', d.attempt);
@@ -214,7 +214,7 @@ export default class DeliveryController extends MailDispatchController {
     private async finish(d: Dispatch, { box, incoming }: Context, event: Event, fields: object, at = new Date(),
         manual?: { person: number; note: string | null; confirmed?: boolean }, recovery = false) {
         await ToolsDb.transaction(async c => {
-            const letter = d.letterId ? await this.repository.letter(d.letterId, box, c) : undefined;
+            const letter = d.letterId ? await this.repository.letter(d.letterId, box, null, c) : undefined;
             const current = await this.locked(c, d);
             if (recovery && stalled(current, Date.now()) !== event) return;
             if (recovery) {
@@ -246,7 +246,7 @@ export default class DeliveryController extends MailDispatchController {
             const effect = effects(event);
             const editor = manual?.person ?? current.claimedBy;
             const sourceId = current.repliesToLetterId;
-            const source = sourceId && incoming ? await this.repository.letter(sourceId, box, c) : undefined;
+            const source = sourceId && incoming ? await this.repository.letter(sourceId, box, null, c) : undefined;
             // Szkic znów wymaga dostępnego źródła. Odłącz tylko niedostępne powiązanie.
             const stale = sourceId && (next.state === 'DRAFT' ? !source || source.isOur
                 : !sameReplySource(incoming, source, current.claimedAt));
