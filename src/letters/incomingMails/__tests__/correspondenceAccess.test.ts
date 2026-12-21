@@ -475,12 +475,18 @@ describe('r5 B3: adresaci propozycji z wybranej kopii OUT', () => {
             };
             const withOut = [loc(1, 3, 'OUT', 'k@x'), loc(2, 2, 'IN', 'b@x')];
             const onlyIn = [loc(1, 3, 'IN', 'k@x'), loc(2, 2, 'IN', 'b@x')];
-            // obcięty końcowy ">": adres nadal odczytany
-            expect(await replies(`${'N'.repeat(246)} <P3@envi>`.slice(0, 255), onlyIn)).toBe(3);
-            // obcięty cały adres: wskazuje skrzynka z kopią w Wysłanych
+            const cut = (from: string) => from.slice(0, 255);
+            // pełne pole: wygrywa adres nadawcy, nawet bez kopii w Wysłanych
+            expect(await replies(`${'N'.repeat(200)} <P3@envi>`, onlyIn)).toBe(3);
+            // obcięte pole (bez ">" albo bez adresu): wskazuje skrzynka z kopią w Wysłanych
+            expect(await replies(cut(`${'N'.repeat(246)} <P3@envi>`), withOut)).toBe(3);
             expect(await replies('N'.repeat(255), withOut)).toBe(3);
-            // bez adresu i bez kopii w Wysłanych zostaje skrzynka oglądana
-            expect(await replies('N'.repeat(255), onlyIn)).toBe(2);
+            // obcięta nazwa zawierająca adres innej skrzynki nie może jej wybrać (przegląd 7)
+            const fake = cut(`${'N'.repeat(246)} <${box(2).address}> Test <P3@envi>`);
+            expect(fake.endsWith(`<${box(2).address}`)).toBe(true);
+            expect(await replies(fake, withOut)).toBe(3);
+            // obcięte pole bez kopii w Wysłanych: zostaje skrzynka oglądana
+            expect(await replies(cut(`${'N'.repeat(246)} <P3@envi>`), onlyIn)).toBe(2);
         } finally { env.restore(); }
     });
 

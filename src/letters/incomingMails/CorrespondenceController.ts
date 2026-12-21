@@ -173,8 +173,9 @@ export default class CorrespondenceController {
         const replyFrom = (row: MessageRow) => {
             if (!boxes.length) return null;
             const sender = row.from ?? '';
-            // Pole From w bazie bywa obcięte do 255 znaków (W8): adres bez końcowego ">" też się liczy.
-            const from = (sender.match(/<([^<>\s]+)>?\s*$/)?.[1] ?? sender).trim().toLowerCase();
+            // Synchronizacja obcina From do 255 znaków (MailSyncController, clip). Obciętemu nie ufamy (W8):
+            // fragment nazwy wyświetlanej może wyglądać jak adres innej skrzynki.
+            const from = sender.length >= 255 ? '' : (sender.match(/<([^<>]+)>\s*$/)?.[1] ?? sender).trim().toLowerCase();
             const active = (b: typeof boxes[number], direction?: string) => locations.some(l =>
                 l.incomingMailId === row.id && l.mailboxId === b.mailboxId && !l.deletedAt && (!direction || l.direction === direction));
             const candidates = boxes.filter(b => active(b));
