@@ -4,6 +4,10 @@
 - Najpierw wydanie zgodnego API FIDmana, potem PS przez WYDA. Na Heroku pozostawić FIDMAN_WORKSPACE_READ=0 do odrębnej zgody na aktywację. Zweryfikować adres FIDMAN_SYNC_BASE_URL i obecność FIDMAN_SYNC_TOKEN bez wyświetlania jego wartości.
 - Po zgodzie ustawić FIDMAN_WORKSPACE_READ=1, odświeżyć mapy SB, sprawdzić dozwolony kontrakt i przetarg oraz odmowę osobie bez aktywnego konta lub roli. Wyłączenie przez 0 i odświeżenie map. Pilot i Nysa mają oddzielne przełączniki.
 
+## KORESPONDENCJA-7 — ulubione projekty
+
+- Migracja `persons/projectAssignments/migrations/004` przed wydaniem serwera; zastosowana na produkcji 2026-12-22. Bez nowych zmiennych i zależności. Serwer wydać przed stroną (nowe trasy `/v2/favorite-projects`). Przy wycofaniu cofnąć kod, tabelę zostawić.
+
 ## KORESPONDENCJA — wydanie 2026-12-22
 
 - Migracje 008–011 zastosowane i sprawdzone na produkcji envi-konsulting.kylos.pl/envikons_myEnvi, kod 6fb4705. Dowód, kopia i wycofanie: `db-migration-memory/production-kylos.md`. Wpisy KORESPONDENCJA-3 i -4 poniżej opisują przygotowanie.

@@ -2,6 +2,9 @@
 
 Live schema is the source of truth; this is a dated verification record.
 
+- 2026-12-22 (KORESPONDENCJA-7, Claude, zgoda wlasciciela w czacie): oczekiwala dokladnie 1 migracja `src/persons/projectAssignments/migrations/004_create_person_favorite_projects.sql`. Runner apply 18:34:54 UTC, 105 ms, `verify` PASS (repo 122, pending 0, drift 0). Odczyt information_schema: PersonFavoriteProjects, 4 kolumny, ProjectOurId utf8_polish_ci, 2 klucze obce z ON DELETE CASCADE, 0 wierszy. SHA256 837b6a3ec64f301da087934aac448b698a1ca7263211ecee808e30808a7b0ea2.
+- Backup: C:/systems-dev/ps-envi/backups/pre-k7-ulubione-004_20261222.sql (pelna baza, Dump completed; odtworzenia nie probowano). Rollback: najpierw stary kod; tabela jest addytywna, zostawic.
+
 - 2026-12-22 (KORESPONDENCJA, Claude, zgoda wlasciciela w czacie): oczekiwaly dokladnie 4 migracje `src/letters/migrations/`: 008_mail_visibility, 009_mail_drafts, 010_mail_original_message_id, 011_mail_decisions. Przed: proces web zatrzymany, zapytanie kontrolne 008 = 0. Runner apply 10:10 (3381, 6383, 432, 512 ms), `verify` PASS (repo 121, pending 0, drift 0). Odczyt information_schema: wszystkie nowe kolumny, indeksy idx_attempt_incoming_mail, idx_dispatch_author_state_box, idx_dispatch_trash, klucze fk_dispatch_regarding i fk_mail_regarding, CHECK chk_dispatch_trash. Liczby wierszy bez zmian. Release source 6fb4705.
 - Backup: C:/systems-dev/ps-envi/backups/pre-korespondencja-008-011_20261222.sql (pelna baza z rejestrem, odtworzona probnie). Rollback: stary kod razem z odtworzona kopia; w pierwszej kolejnosci poprawka na nowej wersji.
 
