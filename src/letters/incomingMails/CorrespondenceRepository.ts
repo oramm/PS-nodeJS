@@ -283,10 +283,11 @@ export default class CorrespondenceRepository extends LetterDispatchRepository {
             "mb.StatusCode = 'ACTIVE' AND mb.PasswordVersion IS NOT NULL AND (mb.ProjectId IS NOT NULL OR mb.ContractId IS NOT NULL)",
             ...mailboxFilters(scope),
         ];
+        // Skrzynka kontraktu przed skrzynką projektu: ekran bierze nadawcę w tej kolejności, tak jak wysyłka pisma.
         return (await ToolsDb.getQueryCallbackAsync(
             `SELECT mb.Id AS mailboxId, mb.Address AS address, COALESCE(p.OurId, k.ProjectOurId) AS projectOurId
              FROM Mailboxes mb LEFT JOIN Projects p ON p.Id = mb.ProjectId
-             LEFT JOIN Contracts k ON k.Id = mb.ContractId WHERE ${where.join(' AND ')} ORDER BY mb.Address`,
+             LEFT JOIN Contracts k ON k.Id = mb.ContractId WHERE ${where.join(' AND ')} ORDER BY mb.ContractId IS NULL, mb.Address`,
         )) as any[];
     }
 
