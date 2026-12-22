@@ -10,6 +10,10 @@
 - Najpierw wydanie zgodnego API FIDmana, potem PS przez WYDA. Na Heroku pozostawić FIDMAN_WORKSPACE_READ=0 do odrębnej zgody na aktywację. Zweryfikować adres FIDMAN_SYNC_BASE_URL i obecność FIDMAN_SYNC_TOKEN bez wyświetlania jego wartości.
 - Po zgodzie ustawić FIDMAN_WORKSPACE_READ=1, odświeżyć mapy SB, sprawdzić dozwolony kontrakt i przetarg oraz odmowę osobie bez aktywnego konta lub roli. Wyłączenie przez 0 i odświeżenie map. Pilot i Nysa mają oddzielne przełączniki.
 
+## KORESPONDENCJA-8 — podgląd skrzynek pobieranych harmonogramem
+
+- Bez migracji i zależności. `MAIL_SYNC_MAILBOX_IDS` (CSV Id) wskazuje skrzynki dla `node build/scripts/mail-sync.js`; pusta lista oznacza teraz **żadną**, wcześniej wszystkie. Na produkcji ustawione `6`, zadanie Heroku Scheduler co 10 minut (Eco) od 2026-12-22. `POST /correspondence/status` zwraca `autoSync`. Serwer wydać przed stroną.
+
 ## KORESPONDENCJA-7 — ulubione projekty
 
 - Migracja `persons/projectAssignments/migrations/004` przed wydaniem serwera; zastosowana na produkcji 2026-12-22. Bez nowych zmiennych i zależności. Serwer wydać przed stroną (nowe trasy `/v2/favorite-projects`). Przy wycofaniu cofnąć kod, tabelę zostawić.

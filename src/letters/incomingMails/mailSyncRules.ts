@@ -4,6 +4,10 @@
  * Repozytorium tylko wykonuje decyzję, więc te same reguły sprawdzają testy jednostkowe.
  */
 
+/** Skrzynki pobierane harmonogramem (MAIL_SYNC_MAILBOX_IDS, numery po przecinku). Pusta lista = żadna. */
+export const autoSyncMailboxIds = () =>
+    (process.env.MAIL_SYNC_MAILBOX_IDS ?? '').split(',').map((v) => Number(v.trim())).filter((n) => Number.isSafeInteger(n) && n > 0);
+
 type SyncStatus = 'COMPLETE' | 'PARTIAL';
 type MailText = { body: string; subject: string; from: string; date: Date };
 

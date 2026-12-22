@@ -1,4 +1,4 @@
-import { decideCollision, decideStore, planFill, safeCursor, SYNC_WRITTEN_ON_INSERT, validDate } from '../mailSyncRules';
+import { autoSyncMailboxIds, decideCollision, decideStore, planFill, safeCursor, SYNC_WRITTEN_ON_INSERT, validDate } from '../mailSyncRules';
 
 const content = { body: ' ALFA\r\n test ', subject: 'Temat', from: 'a@x.pl', date: new Date('2026-12-16T12:00Z') };
 const row = (o: Partial<Parameters<typeof decideStore>[1] & object> = {}) =>
@@ -103,4 +103,17 @@ test('r5 B4: wstawienie oznacza tresc i koperte; koperta wyczyszczona przez cofn
     expect(plan).toMatchObject({ refillEnvelope: true, syncWritten: ['Body', 'To', 'Subject', 'From', 'Account', 'Date'] });
     // wiersz skilla z wlasnym tematem i skrzynka: synchronizacja ich nie nadpisuje ani nie oznacza
     expect(planFill({ syncStatus: null, bodyEmpty: false, toEmpty: false, envelopeCleared: false }, { status: 'COMPLETE' }, false)).toMatchObject({ refillEnvelope: false, syncWritten: [] });
+});
+
+test('harmonogram bierze tylko wskazane skrzynki, a pusta lista to żadna', () => {
+    const before = process.env.MAIL_SYNC_MAILBOX_IDS;
+    try {
+        process.env.MAIL_SYNC_MAILBOX_IDS = ' 6, 5,x,0,';
+        expect(autoSyncMailboxIds()).toEqual([6, 5]);
+        delete process.env.MAIL_SYNC_MAILBOX_IDS;
+        expect(autoSyncMailboxIds()).toEqual([]);
+    } finally {
+        if (before === undefined) delete process.env.MAIL_SYNC_MAILBOX_IDS;
+        else process.env.MAIL_SYNC_MAILBOX_IDS = before;
+    }
 });

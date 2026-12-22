@@ -15,6 +15,7 @@ import CorrespondenceValidator from './CorrespondenceValidator';
 import { connectMailbox, MailGateway, MailGatewayFactory } from './ImapMailboxGateway';
 import { AttachmentMeta } from './mailHeaders';
 import MailSyncController from './MailSyncController';
+import { autoSyncMailboxIds } from './mailSyncRules';
 import { matchSentLetter, pickOutLocation, pickRecipientCopy, SentMatch, warsawDay } from './matchSentLetter';
 
 /** Budżet synchronizacji z ekranu: limit żądania Heroku to 30 s. */
@@ -109,11 +110,12 @@ export default class CorrespondenceController {
         const boxes = await this.deps.repo.syncableInScope(await this.deps.readableMailboxIds(user), scope);
         const states = new Map((await this.deps.repo.syncStates(boxes.map((b) => b.mailboxId))).map((s) => [s.mailboxId, s]));
         const pilot = dispatchMailboxIds();
+        const auto = new Set(autoSyncMailboxIds());
         return {
             mailboxes: boxes.map((b) => {
                 const state = states.get(b.mailboxId);
                 return { id: b.mailboxId, address: b.address, projectOurId: b.projectOurId, canDispatch: pilot.has(String(b.mailboxId)),
-                    ...syncTimes(state), error: state?.error ?? null };
+                    autoSync: auto.has(b.mailboxId), ...syncTimes(state), error: state?.error ?? null };
             }),
         };
     }
