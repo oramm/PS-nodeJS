@@ -20,6 +20,7 @@ import agentTokenAuth, {
     reportAgentTokenConfig,
 } from './setup/Sessions/agentTokenAuth';
 import denyDestructiveForAgent from './setup/Sessions/denyDestructiveForAgent';
+import { checkEagAccess } from './sbAccess/eagAccess';
 import sbAgentKeyAuth from './sbAccess/sbAgentKeyAuth';
 import requireSession from './setup/Sessions/requireSession';
 import requirePrivacyAcknowledgement from './setup/Sessions/requirePrivacyAcknowledgement';
@@ -349,6 +350,11 @@ const corsOptions = {
     optionsSuccessStatus: 200, // For legacy browser support
     credentials: true,
 };
+// Server-to-server only. No CORS, cookies, PS session or agent identity.
+app.post('/eagAccess/check', express.json({ limit: '1kb' }), checkEagAccess,
+    (_error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+        res.status(400).end();
+    });
 app.use(cors(corsOptions));
 
 app.set('trust proxy', resolveTrustProxySetting());

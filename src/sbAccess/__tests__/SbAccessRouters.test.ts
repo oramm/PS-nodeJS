@@ -80,6 +80,8 @@ describe('SbAccessRouters - bramka i trasy', () => {
         expect(route('get', '/sbAccess/me/secrets').order).toBeLessThan(guardOrder);
         expect(route('get', '/sbAccess/me/mailboxes').order).toBeLessThan(guardOrder);
         for (const [method, path] of [
+            ['get', '/sbAccess/eag'],
+            ['put', '/sbAccess/eag/:personId'],
             ['get', '/sbAccess/entries'],
             ['get', '/sbAccess/candidates'],
             ['get', '/sbAccess/mailboxes'],

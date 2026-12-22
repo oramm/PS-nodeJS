@@ -1,3 +1,5 @@
+import EagAccessRepository from './EagAccessRepository';
+import { changeInput, eagEntry } from './eagAccess';
 import ToolsDb from '../tools/ToolsDb';
 import ToolsMail from '../tools/ToolsMail';
 import PersonRepository from '../persons/PersonRepository';
@@ -669,6 +671,18 @@ export default class SbAccessController {
         const account = await this.repository.getPersonAccount(personId);
         if (!account?.isActive || account.systemRoleName !== 'ADMIN')
             throw new SbAccessError(403, 'Tylko administrator SB może rozstrzygać konflikty.');
+    }
+
+    static async listEag() {
+        return (await EagAccessRepository.accounts()).map(eagEntry);
+    }
+
+    static async changeEag(user: UserData, personId: number, body: unknown) {
+        const change = changeInput(body);
+        await ToolsDb.transaction<void>(async (conn) => {
+            if (!(await this.canManage(user, conn))) throw new SbAccessError(403, 'Brak uprawnień do zmiany EAG.');
+            await EagAccessRepository.append(conn, personId, user.enviId, change);
+        });
     }
 
     /**

@@ -1,3 +1,4 @@
+import { AGENT_SYSTEM_EMAIL } from '../setup/Sessions/agentSystemIdentity';
 import { NextFunction, Request, Response } from 'express';
 import { app } from '../index';
 import SbAccessController from './SbAccessController';
@@ -213,6 +214,34 @@ app.post('/sbAccess/me/conflicts', async (req, res, next) => {
 });
 
 app.use('/sbAccess', sbAccessManagementGuard);
+
+function requireEagManager(req: Request) {
+    const user = req.session?.userData;
+    if (!user || user.isPersonAgent || user.systemEmail === AGENT_SYSTEM_EMAIL)
+        throw new SbAccessError(403, 'Zarządzanie EAG wymaga sesji użytkownika PS.');
+    return user;
+}
+
+app.get('/sbAccess/eag', async (req, res, next) => {
+    try {
+        requireEagManager(req);
+        res.set('Cache-Control', 'no-store');
+        res.send(await SbAccessController.listEag());
+    } catch (error) {
+        handleError(error, res, next);
+    }
+});
+
+app.put('/sbAccess/eag/:personId', async (req, res, next) => {
+    try {
+        const user = requireEagManager(req);
+        const personId = SbAccessValidator.requirePersonId(req.params.personId);
+        await SbAccessController.changeEag(user, personId, req.body);
+        res.send({ ok: true });
+    } catch (error) {
+        handleError(error, res, next);
+    }
+});
 
 app.get('/sbAccess/conflicts', async (req, res, next) => {
     try {

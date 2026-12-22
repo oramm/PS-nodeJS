@@ -1,3 +1,9 @@
+## 2026-12-22 – EAG_PS-1 – dostęp do EAG
+
+- Przed aktywacją sprawdzić kopię bazy i rejestr migracji. Przećwiczyć na kopii lokalnej migrację `src/sbAccess/migrations/009_eag_access.sql`. Po odrębnej zgodzie na bazę wykonać ją przez runner i sprawdzić klucz złożony tabeli EagAccessEvents, powiązania oraz zapis w rejestrze.
+- Wygenerować niezależne, losowe wartości `EAG_FIDMAN_TOKEN` i `EAG_FIN_TOKEN` (32–512 drukowalnych znaków ASCII bez spacji). Przekazać je wyłącznie na serwer PS i odpowiedni serwer aplikacji. Nie umieszczać w kliencie, historii poleceń ani w logach. Zmiana przez WYDA po zatwierdzeniu SHA. Najpierw serwer PS, potem klient PS i aplikacje.
+- Potwierdzić odmowę dla agenta, użytkownika bez zarządzania SB oraz konta bez znacznika aplikacji. Sprawdzić nadanie, wyłączenie, przywrócenie reguły i konflikt wersji na koncie testowym. W razie błędu zatrzymać korzystanie z EAG w aplikacjach, wycofać klienta i serwer przez WYDA. Zachować rejestr zmian i nie przywracać dostępu przez pominięcie kontroli.
+
 ## 2026-12-21 – ODBIORY – odczyt kontraktów i przetargów
 
 - Bez migracji PS, zmiany zależności i klienta PS. Lokalnie yarn typecheck i yarn test fidmanWorkspace fidmanPilot agentRouteTable agentAccessMap --runInBand.
