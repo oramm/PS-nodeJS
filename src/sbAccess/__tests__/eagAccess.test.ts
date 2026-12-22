@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
+import express from 'express';
+import { once } from 'events';
+import type { RowDataPacket } from 'mysql2';
 import type { Request, Response } from 'express';
 import { SystemRoleName } from '../../types/sessionTypes';
 import EagAccessRepository, { EagAccount } from '../EagAccessRepository';
@@ -45,10 +48,11 @@ describe('EAG – reguła PS i wyjątki', () => {
         const query = jest.mocked(ToolsDb.getQueryCallbackAsync);
         const conn = {} as never;
         const change = { mode: 'deny' as const, revision: 1, reason: 'Wniosek' };
-        query.mockResolvedValueOnce([{ id: 33 }]).mockResolvedValueOnce([{ revision: 2 }]);
+        const rows = (row: Record<string, number>): RowDataPacket[] => [{ ...row, constructor: { name: 'RowDataPacket' } }];
+        query.mockResolvedValueOnce(rows({ id: 33 })).mockResolvedValueOnce(rows({ revision: 2 }));
         await expect(EagAccessRepository.append(conn, 12, 8, change)).rejects.toMatchObject({ status: 409 });
         expect(query).toHaveBeenCalledTimes(2);
-        query.mockResolvedValueOnce([{ id: 33 }]).mockResolvedValueOnce([{ revision: 1 }]);
+        query.mockResolvedValueOnce(rows({ id: 33 })).mockResolvedValueOnce(rows({ revision: 1 }));
         await EagAccessRepository.append(conn, 12, 8, change);
         expect(query).toHaveBeenNthCalledWith(1, expect.stringContaining('FOR UPDATE'), conn, [12]);
         expect(query).toHaveBeenLastCalledWith(expect.stringContaining('INSERT INTO EagAccessEvents'), conn,
@@ -75,10 +79,33 @@ describe('EAG – sprawdzenie przez aplikację', () => {
         expect((await check(fid)).status).toHaveBeenCalledWith(401);
         process.env.EAG_FIN_TOKEN = 'short';
         expect((await check('short')).status).toHaveBeenCalledWith(401);
-        for (const key of ['origin', 'sec-fetch-mode', 'cookie', 'x-envi-sb-agent-key', 'x-envi-agent-token'])
+        for (const key of ['origin', 'referer', 'sec-fetch-site', 'sec-fetch-dest', 'cookie', 'x-envi-sb-agent-key', 'x-envi-agent-token'])
             expect((await check(fid, { [key]: 'test' })).status).toHaveBeenCalledWith(401);
         expect((await check(fid, {}, { personId: '12' })).status).toHaveBeenCalledWith(400);
         expect(read).not.toHaveBeenCalled();
+    });
+
+    it('obsługuje natywny fetch Node, odrzuca ten sam POST z Origin', async () => {
+        process.env.EAG_FIDMAN_TOKEN = fid;
+        process.env.EAG_FIN_TOKEN = fin;
+        const read = jest.spyOn(EagAccessRepository, 'accounts').mockResolvedValue([person]);
+        const app = express();
+        app.post('/eagAccess/check', express.json({ limit: '1kb' }), checkEagAccess);
+        const server = app.listen(0, '127.0.0.1');
+        try {
+            await once(server, 'listening');
+            const port = (server.address() as { port: number }).port;
+            const url = 'http://127.0.0.1:' + port + '/eagAccess/check';
+            const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + fid };
+            const init = { method: 'POST', body: JSON.stringify({ personId: 12 }) };
+            const result = await fetch(url, { ...init, headers });
+            expect(result.status).toBe(200);
+            expect(await result.json()).toEqual({ allowed: true, staff: true });
+            expect((await fetch(url, { ...init, headers: { ...headers, Origin: 'https://example.org' } })).status).toBe(401);
+            expect(read).toHaveBeenCalledTimes(1);
+        } finally {
+            server.close();
+        }
     });
 
     it('wymaga właściwego znacznika aplikacji, nie ujawnia przyczyn ani danych osoby', async () => {

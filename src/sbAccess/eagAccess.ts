@@ -44,7 +44,9 @@ function authenticate(header?: string): 'fidman' | 'fin' | null {
 export async function checkEagAccess(req: Request, res: Response): Promise<void> {
     res.set('Cache-Control', 'no-store');
     const app = authenticate(req.headers.authorization);
-    if (!app || ['origin', 'cookie', 'sec-fetch-mode', 'referer', 'x-envi-sb-device-token',
+    // Node's native fetch also sends Sec-Fetch-Mode: cors. Browser-only signals
+    // and ambient credentials are still rejected, even with a valid token.
+    if (!app || ['origin', 'cookie', 'sec-fetch-site', 'sec-fetch-dest', 'referer', 'x-envi-sb-device-token',
         'x-envi-agent-token', 'x-envi-sb-agent-key'].some(k => k in req.headers)) {
         res.status(401).end();
         return;
