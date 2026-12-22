@@ -1,5 +1,6 @@
 jest.mock('../../../tools/ToolsDb', () => ({ getQueryCallbackAsync: jest.fn(), makeOrGroupsConditions: () => '1' }));
 jest.mock('../../../mailboxes/MailboxController', () => ({ readableMailboxIds: jest.fn() }));
+jest.mock('../feedContext', () => ({ withContext: async (rows: unknown[]) => rows }));
 import LetterRepository from '../../LetterRepository';
 import MailboxController from '../../../mailboxes/MailboxController';
 import ToolsDb from '../../../tools/ToolsDb';
@@ -33,7 +34,7 @@ test('jedna koperta na każdym z widocznych pism, bez osobnego maila', () => {
 });
 test('pismo poza zakresem nie występuje w zbiorze widocznym, mail pozostaje bez numeru', () => {
     const row = page([mail()]).rows[0];
-    expect(row).toEqual({ kind: 'mail', key: 'mail:7', id: 7, date, mail: mail().data, messagesInThread: 1 });
+    expect(row).toEqual({ kind: 'mail', key: 'mail:7', id: 7, date, mail: mail().data, attention: true, messagesInThread: 1 });
 });
 test('kopię potwierdzoną pokazuje mail, przed potwierdzeniem wysyłka', () => {
     const d = draft();
@@ -51,7 +52,7 @@ test('szkic formalny jest znacznikiem, Szkice pokazują wszystkie, licznik tylko
 });
 test('bez poczty nie ma znacznika, daty maila, koperty ani licznika', () => {
     expect(feedPage([letter(),mail(),draft(1)], { filter: 'ALL' }, 8, false)).toEqual({
-        rows: [{ kind: 'letter', id: 1, key: 'letter:1', date: '2026-07-01T21:59:59.999Z', letter: letter().data }], nextCursor: null,
+        rows: [{ kind: 'letter', id: 1, key: 'letter:1', date: '2026-07-01T21:59:59.999Z', letter: letter().data }], nextCursor: null, total: 1,
     });
 });
 test('tylko aktywne maile bez widocznego pisma tworzą wątek', () => {
@@ -87,7 +88,7 @@ test('współpracownik: zapytanie obejmuje tylko czytelne kopie i część wspó
         expect(sql).not.toContain('999');
         expect(sql).toContain("Contracts.ProjectOurId IN ('PR')");
         expect(sql).toContain('JOIN accessibleLetters l');
-        expect(sql).toMatch(/d\.Subject LIKE [^)]+ OR d\.BodyText LIKE [^)]+\),\(l\.Number LIKE /);
+        expect(sql).toMatch(/d\.Subject LIKE [^)]+ OR d\.BodyText LIKE [^)]+\)\),\(\(l\.Number LIKE /);
         expect(sql).toContain('COALESCE(d.IncomingMailId');
         expect(sql).toContain('BINARY sent.MessageId=BINARY d.MessageId');
         expect(sql).toContain("IncomingMailId=sent.Id AND MailboxId=d.MailboxId AND DeletedAt IS NULL AND Direction='OUT'");
@@ -307,10 +308,10 @@ test('kopia IN w B zachowuje numer próby i skrzynkę wysyłki A', () => {
     });
 });
 
-test('wspólny szkic roboczy i formalny mają osobne wpisy tylko w Szkicach i szczegółach', () => {
+test('szkic maila o piśmie ma własny wiersz, szkic wysyłki pisma jest znacznikiem poza Szkicami i szczegółami', () => {
     const work = draft(null, 9, 6);
     const rows = [letter(), draft(1), { ...work, data: { ...work.data, regardingLetterId: 1 } }];
-    expect(keys(rows)).toEqual(['letter:1']);
+    expect(keys(rows)).toEqual(['letter:1','dispatch:6']);
     expect(page(rows, 'DRAFTS')).toMatchObject({ draftCount: 2, myDraftCount: 1, rows: [{ id: 6 }, { id: 4 }] });
     expect(feedPage(rows, { filter: 'LETTERS', letterId: 1 }, 8, true).rows)
         .toMatchObject([{ draftCount: 2, draft: { id: 4 }, drafts: [{ id: 6 }, { id: 4 }] }]);

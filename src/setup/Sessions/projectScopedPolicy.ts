@@ -58,6 +58,10 @@ const BASE_ROUTES: RoutePattern[] = [
     { method: 'POST', path: '/contractsWithChildren' },
     { method: 'POST', path: '/contractsSettlementData' },
     { method: 'POST', path: '/projects' },
+    // Skróty osoby do projektów z jej zakresu (osoba z sesji).
+    { method: 'GET', path: '/v2/favorite-projects' },
+    { method: 'PUT', path: '/v2/favorite-projects/:projectOurId' },
+    { method: 'DELETE', path: '/v2/favorite-projects/:projectOurId' },
     { method: 'POST', path: '/milestones' },
     { method: 'POST', path: '/cases' },
     { method: 'POST', path: '/tasks' },

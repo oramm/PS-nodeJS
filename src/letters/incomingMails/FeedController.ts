@@ -6,14 +6,42 @@ import { dispatchMailboxIds } from '../mailDispatches/dispatchRules';
 import CorrespondenceValidator from './CorrespondenceValidator';
 import { countDrafts, feedCandidates, letterDraftCounts } from './FeedRepository';
 import { feedPage, FeedRequest } from './feedPage';
+import { withContext } from './feedContext';
 
 export function feedRequest(body: unknown): FeedRequest {
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw new BadRequestError('Podaj kryteria listy.');
     const raw = body as Record<string, any>;
     const filter = raw.filter ?? 'ALL';
     if (!['ALL','LETTERS','MAIL','DRAFTS','ATTENTION','HIDDEN','TRASH'].includes(filter)) throw new BadRequestError('Nieprawidłowy filtr.');
-    const { contractId, projectOurId, caseId, searchText } = CorrespondenceValidator.searchCriteria(raw);
-    const result: FeedRequest = { filter, contractId, projectOurId, caseId, searchText };
+    let result: FeedRequest = { filter: 'ALL' };
+    if (raw.related != null) {
+        const { kind, id, mode } = raw.related;
+        if (!['letter','mail','dispatch'].includes(kind) || !['CASE','DIRECT'].includes(mode)) throw new BadRequestError('Nieprawidłowe powiązanie.');
+        result.related = { kind, mode, id: CorrespondenceValidator.positiveInt(id, 'related.id') };
+    } else {
+        const { contractId, projectOurId, caseId, searchText } = CorrespondenceValidator.searchCriteria(raw);
+        result = { filter, contractId, projectOurId, caseId, searchText };
+        const has = (value: unknown) => value !== undefined && value !== null && value !== '';
+        const oneOf = <T extends string>(name: string, allowed: T[]): T | undefined => {
+            if (!has(raw[name])) return undefined;
+            if (!allowed.includes(raw[name])) throw new BadRequestError(`Nieprawidłowa wartość: ${name}.`);
+            return raw[name];
+        };
+        const list = <T>(name: string, item: (value: unknown) => T): T[] | undefined => {
+            if (!has(raw[name])) return undefined;
+            if (!Array.isArray(raw[name]) || raw[name].length > 50) throw new BadRequestError(`${name} ma być listą do 50 pozycji.`);
+            return raw[name].length ? raw[name].map(item) : undefined;
+        };
+        result.direction = oneOf('direction', ['IN','OUT']);
+        result.documentation = oneOf('documentation', ['APPROVED','REMAINING']);
+        for (const key of ['dateFrom','dateTo'] as const) if (has(raw[key])) result[key] = CorrespondenceValidator.day(raw[key], key);
+        result.withoutLetter = raw.withoutLetter === true || undefined;
+        result.entityIds = list('entityIds', id => CorrespondenceValidator.positiveInt(id, 'entityIds'));
+        result.statuses = list('statuses', status => {
+            if (typeof status !== 'string' || !status || status.length > 30) throw new BadRequestError('Nieprawidłowy status.');
+            return status;
+        });
+    }
     if (raw.cursor != null) {
         const { date, kind, id } = raw.cursor;
         if (!['letter','mail','dispatch'].includes(kind) || typeof date !== 'string' || date.length !== 24 ||
@@ -56,7 +84,11 @@ export async function feedLetter(user: UserData, scope: ProjectScope | undefined
 async function readFeed(user: UserData, scope: ProjectScope | undefined, q: FeedRequest) {
     const { ids, pilot } = await permissions(user, scope);
     const rows = await feedCandidates(user, scope, ids, pilot, q);
-    return feedPage(rows, q, user.enviId, ids.length > 0);
+    const hasMail = ids.length > 0;
+    const page = feedPage(rows, q, user.enviId, hasMail);
+    return { ...page, rows: await withContext(page.rows, user, scope),
+        ...(hasMail && !q.cursor && !q.related && !q.letterId &&
+            { attentionCount: feedPage(rows, { ...q, filter: 'ATTENTION' }, user.enviId, true).total }) };
 }
 
 export async function withDraftCounts<T extends { id?: number }>(rows: T[], user: UserData, scope?: ProjectScope) {

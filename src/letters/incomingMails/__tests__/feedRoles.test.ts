@@ -1,3 +1,4 @@
+jest.mock('../feedContext', () => ({ withContext: async (rows: unknown[]) => rows }));
 jest.mock('../../../tools/ToolsDb', () => ({ pool: { query: jest.fn() }, transaction: jest.fn(), getQueryCallbackAsync: jest.fn() }));
 jest.mock('../../../mailboxes/MailboxController', () => ({ readableMailboxIds: jest.fn() }));
 jest.mock('../../../repositories/NamedLockRepository', () => class {

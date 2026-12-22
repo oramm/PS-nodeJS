@@ -1,3 +1,4 @@
+jest.mock('../feedContext', () => ({ withContext: async (rows: unknown[]) => rows }));
 jest.mock('../../../index', () => ({ app: require('express')() }));
 jest.mock('../../../tools/ToolsDb', () => ({ getQueryCallbackAsync: jest.fn() }));
 jest.mock('../IncomingMail', () => ({}));
@@ -34,7 +35,7 @@ test.each(['1201', 'null'])('POST JSON zachowuje tekst %s po wspólnym parserze'
         });
         expect(response.status).toBe(200);
         expect(await response.json()).toMatchObject({ rows: [] });
-        expect(query.mock.calls[0][0]).toContain(`l.Number LIKE '%${searchText}%'`);
+        expect(query.mock.calls[0][0]).toContain(`Letters.Number LIKE '%${searchText}%'`);
     } finally {
         server.close();
     }

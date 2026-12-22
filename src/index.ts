@@ -684,6 +684,7 @@ require('./persons/experiences/ExperienceRouters');
 
 require('./persons/projectRoles/RolesRouters');
 require('./persons/projectAssignments/ProjectAssignmentsRouters');
+require('./persons/favoriteProjects/FavoriteProjectsRouters');
 require('./persons/accessOverview/AccessOverviewRouters');
 require('./persons/educations/EducationRouters');
 require('./persons/skills/SkillsDictionaryRouters');

@@ -123,6 +123,7 @@ export default class LetterCaseRepository extends BaseRepository<LetterCase> {
                 Contracts.Id AS ContractId,
                 Contracts.Number AS ContractNumber,
                 Contracts.Name AS ContractName,
+                Contracts.Alias AS ContractAlias,
                 Contracts.LettersShortcutsInSubfolder AS ContractLettersShortcutsInSubfolder,
                 Contracts.ApprovedDocumentation AS ContractApprovedDocumentation,
                 ContractContractors.ContractorsJSON AS ContractContractorsJSON,
@@ -228,6 +229,7 @@ export default class LetterCaseRepository extends BaseRepository<LetterCase> {
             ourId: row.ContractOurId,
             number: row.ContractNumber,
             name: ToolsDb.sqlToString(row.ContractName),
+            alias: ToolsDb.sqlToString(row.ContractAlias ?? ''),
             lettersShortcutsInSubfolder:
                 !!row.ContractLettersShortcutsInSubfolder,
             approvedDocumentation: !!row.ContractApprovedDocumentation,

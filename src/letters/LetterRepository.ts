@@ -1,6 +1,7 @@
 import { assertMutable } from './LetterDispatchGuard';
 import mysql from 'mysql2/promise';
 import { milestoneVisibilitySql } from '../contracts/milestones/sharing/milestoneVisibilitySql';
+import { escapeLike } from './incomingMails/CorrespondenceRepository';
 import ToolsDate from '../tools/ToolsDate';
 import ToolsDb from '../tools/ToolsDb';
 import { ProjectScope, UserData } from '../types/sessionTypes';
@@ -32,6 +33,7 @@ export type LetterApprovalResult = {
 };
 
 export type LetterSearchParams = {
+    ids?: number[];
     projectId?: string;
     _project?: ProjectData;
     _contract?: ContractData;
@@ -678,40 +680,59 @@ export default class LetterRepository extends BaseRepository<Letter> {
     }
 
     /**
-     * Tworzy warunek wyszukiwania po tekście
+     * Szuka każdego słowa w tym, co rejestr pokazuje w wierszu: piśmie, sprawie, kontrakcie,
+     * podmiotach i mieście. Podmioty idą przez EXISTS, bo złączenie daje po jednym odbiorcy
+     * na wiersz i dwa słowa z różnych odbiorców nigdy by się nie spotkały.
      */
     private makeSearchTextCondition(searchText: string | undefined): string {
-        if (!searchText) return '1';
-        const words = searchText.split(' ');
-        const conditions = words.map((word) =>
-            mysql.format(
-                `(Letters.Description LIKE ?
-                    OR Letters.Number LIKE ?
-                    OR Cases.Name LIKE ?
-                    OR CaseTypes.Name LIKE ?
-                    OR Offers.Alias LIKE ?
-                    OR Offers.Description LIKE ?
-                    OR Entities.Name LIKE ?)`,
-                [
-                    `%${word}%`,
-                    `%${word}%`,
-                    `%${word}%`,
-                    `%${word}%`,
-                    `%${word}%`,
-                    `%${word}%`,
-                    `%${word}%`,
-                ]
-            )
-        );
-
-        const searchTextCondition = conditions.join(' AND ');
-        return searchTextCondition;
+        const words = searchText?.split(/\s+/).filter(Boolean) ?? [];
+        if (!words.length) return '1';
+        return words
+            .map((word) => {
+                const like = 'LIKE ' + mysql.escape(`%${escapeLike(word)}%`);
+                const any = (...columns: string[]) =>
+                    columns.map((column) => `${column} ${like}`).join(' OR ');
+                const entity = any('e_s.Name', 'e_s.ShortName', 'e_s.Address');
+                return `(${any(
+                    'Letters.Description',
+                    'Letters.Number',
+                    'Letters.RelatedLetterNumber',
+                    'Letters.ResponseIKNumber',
+                    'Letters.Status',
+                    'Cases.Name',
+                    'CaseTypes.Name',
+                    'Milestones.Name',
+                    'Projects.OurId',
+                    'Contracts.Number',
+                    'Contracts.Alias',
+                    'Contracts.Name',
+                    'Contracts.OurIdRelated',
+                    'Offers.Alias',
+                    'Offers.Description',
+                    'LastEventEditor.Name',
+                    'LastEventEditor.Surname'
+                )}
+                    OR EXISTS (SELECT 1 FROM Letters_Entities le_s JOIN Entities e_s ON e_s.Id = le_s.EntityId
+                        WHERE le_s.LetterId = Letters.Id AND (${entity}))
+                    OR EXISTS (SELECT 1 FROM Contracts_Entities ce_s JOIN Entities e_s ON e_s.Id = ce_s.EntityId
+                        WHERE ce_s.ContractId = Contracts.Id AND (${entity}))
+                    OR EXISTS (SELECT 1 FROM MilestoneTypes mt_s WHERE mt_s.Id = Milestones.TypeId AND ${any('mt_s.Name')})
+                    OR EXISTS (SELECT 1 FROM ContractTypes ct_s WHERE ct_s.Id = Contracts.TypeId AND ${any('ct_s.Name')})
+                    OR EXISTS (SELECT 1 FROM OurContractsData oc_s LEFT JOIN Cities c_s ON c_s.Id = oc_s.CityId
+                        WHERE (oc_s.Id = Contracts.Id OR oc_s.OurId = Contracts.OurIdRelated) AND (${any('oc_s.OurId', 'c_s.Name')})))`;
+            })
+            .join(' AND ');
     }
 
     /**
      * Tworzy warunki AND dla pojedynczej grupy parametrów wyszukiwania
      */
-    private makeAndConditions(searchParams: LetterSearchParams): string {
+    makeAndConditions(searchParams: LetterSearchParams): string {
+        const idsCondition = searchParams.ids
+            ? searchParams.ids.length
+                ? mysql.format('Letters.Id IN (?)', [searchParams.ids])
+                : '0'
+            : '1';
         const projectOurId =
             searchParams._project?.ourId || searchParams.projectId;
         const contractId =
@@ -770,7 +791,8 @@ export default class LetterRepository extends BaseRepository<Letter> {
                 ? '(Contracts.ApprovedDocumentation = 1 AND Letters.AddedToApprovedDocumentation = 0)'
                 : '1';
 
-        const conditions = `${projectCondition}
+        const conditions = `${idsCondition}
+            AND ${projectCondition}
             AND ${contractCondition}
             AND ${milestoneCondition}
             AND ${caseCondition}

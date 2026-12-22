@@ -6,19 +6,29 @@ export type FeedFilter = 'ALL' | 'LETTERS' | 'MAIL' | 'DRAFTS' | 'ATTENTION' | '
 export type FeedRequest = {
     filter: FeedFilter; letterId?: number; contractId?: number; projectOurId?: string; caseId?: number;
     searchText?: string; cursor?: Cursor;
+    direction?: 'IN' | 'OUT'; dateFrom?: string; dateTo?: string; withoutLetter?: boolean;
+    /** Filtry, które mają sens tylko dla pism: ustawione wykluczają maile i wysyłki. */
+    statuses?: string[]; entityIds?: number[]; documentation?: 'APPROVED' | 'REMAINING';
+    /** Pozycje tej samej sprawy albo powiązane bezpośrednio, od najstarszej, bez pozostałych filtrów. */
+    related?: { kind: FeedKind; id: number; mode: 'CASE' | 'DIRECT' };
 };
 
 type Letter = { number: string | null; description: string | null; status: string | null; isOur: number;
     registrationDate: string | null; creationDate: string | null };
-type Mail = { regardingLetterId?: number | null; regardingLetterNumber?: string | null; subject: string; from: string; snippet: string; direction: 'IN' | 'OUT'; mailboxId: number };
-type Dispatch = { fromAddress?: string; caseName?: string | null; caseNumber?: number | string | null;
+/** Kontrakt i sprawa pozycji bez pisma; szczegóły dociąga feedContext tylko dla zwracanej strony. */
+type ContextIds = { contextContractId?: number | null; contextCaseId?: number | null; projectOurId?: string | null };
+type Mail = ContextIds & { to?: string | null; cc?: string | null; regardingLetterId?: number | null; regardingLetterNumber?: string | null; subject: string; from: string; snippet: string; direction: 'IN' | 'OUT'; mailboxId: number };
+type Dispatch = ContextIds & { fromAddress?: string; caseName?: string | null; caseNumber?: number | string | null;
     contractNumber?: string | null; contractName?: string | null; letterDescription?: string | null; regardingLetterDescription?: string | null;
     kind?: string; to?: Address[]; cc?: Address[]; createdAt?: string; updatedAt?: string;
     regardingLetterId?: number | null; regardingLetterNumber?: string | null; letterNumber?: string | null;
     caseId?: number | null; contractId?: number | null; version?: number; isByAgent?: number; updatedBy?: number;
     editor?: string; deletedBy?: number; deletedByName?: string; deletedAt?: string | null; attempt?: number; subject: string; mailboxId: number; state: State; copyState: Snapshot['copyState'];
     createdBy: number | null; author: string | null; letterId: number | null };
-type Source = { id: number; inScope: number; textMatch: number };
+/** Pola łączące pozycje, odczytywane tylko dla „Pokaż powiązane”. */
+export type Links = { cases?: string | number | null; project?: number; related?: string | null; response?: string | null;
+    letter?: number | null; regarding?: number | null; replies?: number | null; source?: number | null };
+type Source = { id: number; inScope: number; textMatch: number; links?: Links | null };
 export type Candidate = Source & (
     | { kind: 'letter'; mailId: number | null; data: Letter }
     | { kind: 'mail'; date: string; thread: string; hiddenBy?: number; hiddenByName?: string; hiddenAt?: string; attention: number; active: number; data: Mail }
@@ -29,9 +39,9 @@ type Envelope = Mail & { id: number; date: string };
 type Marker = Dispatch & { id: number; date: string };
 type Delivery = Pick<Marker, 'mailboxId' | 'attempt' | 'id' | 'state' | 'copyState'> & { sentAt: string | null };
 const needsAction = (d?: Delivery) => d?.state === 'TO_CLARIFY' || d?.copyState === 'FAILED';
-type Row = Cursor & { key: string; delivery?: Delivery } & (
+export type Row = Cursor & { key: string; delivery?: Delivery } & (
     | { kind: 'letter'; letter: Letter; envelope?: Envelope; draft?: Marker; drafts?: Marker[]; regardingMails?: Envelope[]; draftCount?: number }
-    | { kind: 'mail'; mail: Mail; hiddenBy?: number; hiddenByName?: string; hiddenAt?: string; messagesInThread: number }
+    | { kind: 'mail'; mail: Mail; attention?: true; hiddenBy?: number; hiddenByName?: string; hiddenAt?: string; messagesInThread: number }
     | { kind: 'dispatch'; dispatch: Dispatch }
 );
 
@@ -47,8 +57,53 @@ function compare(a: Cursor, b: Cursor) {
     return b.date.localeCompare(a.date) || b.kind.localeCompare(a.kind) || b.id - a.id;
 }
 
+const warsawDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Warsaw' });
+
+const mailOf = (r: Candidate) => r.kind === 'mail' ? r.id : r.kind === 'letter' ? r.mailId : r.copyId;
+/** Pismo z kopertą, kopią wysyłki i drugim pismem z tej samej koperty to jedno zdarzenie. */
+const sameEvent = (a: Candidate, b: Candidate) => a === b || (mailOf(a) != null && mailOf(a) === mailOf(b));
+const letterIds = (r: Candidate) => [r.links?.letter, r.links?.regarding, r.links?.replies];
+function pointsTo(a: Candidate, b: Candidate) {
+    if (b.kind === 'letter') {
+        if (a.kind !== 'letter') return letterIds(a).some(id => id === b.id);
+        const number = String(b.data.number ?? '').trim();
+        return !!number && a.links?.project === b.links?.project && [a.links?.related, ...(a.links?.response ?? '').split(/[,;]/)]
+            .some(reference => reference?.trim() === number);
+    }
+    return b.kind === 'mail' && (a.kind === 'mail' ? a.thread === b.thread : a.links?.source === b.id);
+}
+
+export function relatedKeys(input: Candidate[], { kind, id }: Pick<Cursor, 'kind' | 'id'>) {
+    const key = (r: Candidate) => r.kind + ':' + r.id;
+    const anchor = input.find(r => r.kind === kind && r.id === id);
+    if (!anchor) return { DIRECT: new Set<string>(), CASE: new Set<string>() };
+    const events = (rows: Candidate[]) => {
+        const mails = new Set(rows.map(mailOf));
+        const members = new Set(rows);
+        return input.filter(r => members.has(r) || (mailOf(r) != null && mails.has(mailOf(r))));
+    };
+    const group = events([anchor]);
+    const direct = events(input.filter(r => group.some(g => sameEvent(g, r) || pointsTo(g, r) || pointsTo(r, g))));
+    const cases = (r: Candidate) => String(r.links?.cases ?? '').split(',').filter(Boolean);
+    const letters = new Map(input.flatMap(r => r.kind === 'letter' ? [[r.id, r] as const] : []));
+    // Mail i szkic bez własnej sprawy należą do sprawy swojego pisma.
+    const effective = (r: Candidate) => cases(r).length || r.kind === 'letter' ? cases(r)
+        : letterIds(r).flatMap(letter => letter && letters.has(letter) ? cases(letters.get(letter)!) : []);
+    const own = new Set(group.flatMap(effective));
+    return { DIRECT: new Set(direct.map(key)),
+        CASE: new Set([...direct, ...events(input.filter(r => effective(r).some(item => own.has(item))))].map(key)) };
+}
+
 export function feedPage(input: Candidate[], request: FeedRequest, personId: number, hasMail: boolean) {
-    const { filter, cursor } = request;
+    const { filter, cursor, direction, dateFrom, dateTo, withoutLetter, related } = request;
+    const letterOnly = !!(request.statuses?.length || request.entityIds?.length || request.documentation);
+    // Kryteria pism (daty, status, odbiorca) sprawdza SQL rejestru; tu to samo dla maili i wysyłek.
+    function fits(rowDirection: 'IN' | 'OUT' | undefined, date: string, linkedLetter: unknown) {
+        const day = (dateFrom || dateTo) && warsawDay.format(new Date(date));
+        return !letterOnly && !(withoutLetter && linkedLetter) && (!direction || rowDirection === direction)
+            && !(day && ((dateFrom && day < dateFrom) || (dateTo && day > dateTo)));
+    }
+    const newestFirst = (a: Cursor, b: Cursor) => related ? compare(b, a) : compare(a, b);
     const rows: Row[] = [];
     const letters = input.filter((r): r is Extract<Candidate, { kind: 'letter' }> => r.kind === 'letter');
     const carried = new Set(letters.map(l => l.mailId));
@@ -61,7 +116,7 @@ export function feedPage(input: Candidate[], request: FeedRequest, personId: num
     let myDraftCount = 0, draftCount = 0;
     for (const r of input) if (hasMail && r.kind === 'mail') {
         if (r.hiddenAt) {
-            if (filter === 'HIDDEN' && r.active && r.inScope && r.textMatch)
+            if (filter === 'HIDDEN' && r.active && r.inScope && r.textMatch && fits(r.data.direction, r.date, r.data.regardingLetterId))
                 rows.push({ kind: 'mail', id: r.id, key: 'mail:' + r.id, date: r.date, mail: r.data,
                     hiddenAt: r.hiddenAt, hiddenBy: r.hiddenBy, hiddenByName: r.hiddenByName, messagesInThread: 1 });
         } else mail.set(r.id, r);
@@ -70,7 +125,7 @@ export function feedPage(input: Candidate[], request: FeedRequest, personId: num
         if (!hasMail || r.kind !== 'dispatch') continue;
         const d = r.data;
         if (d.deletedAt) {
-            if (filter === 'TRASH' && d.state === 'DRAFT' && r.inScope && (r.textMatch || r.numberMatch))
+            if (filter === 'TRASH' && d.state === 'DRAFT' && r.inScope && (r.textMatch || r.numberMatch) && fits(undefined, d.deletedAt, d.regardingLetterId))
                 rows.push({ kind: 'dispatch', id: r.id, key: 'dispatch:' + r.id, date: d.deletedAt, dispatch: d });
             continue;
         }
@@ -91,16 +146,18 @@ export function feedPage(input: Candidate[], request: FeedRequest, personId: num
                 if (!drafts.has(linked)) drafts.set(linked, []);
                 drafts.get(linked)!.push(r);
             }
-            if (filter !== 'DRAFTS' && !(filter === 'ALL' && !linked)) continue;
+            // Szkic wysyłki samego pisma jest znacznikiem w wierszu pisma, mail o piśmie ma własny wiersz.
+            if (filter !== 'DRAFTS' && !(filter === 'ALL' && !d.letterId)) continue;
         } else if (filter === 'ATTENTION') {
             if (!needsAction(delivery(r))) continue;
         } else if (filter !== 'ALL' && filter !== 'MAIL') continue;
-        if (r.inScope && (r.textMatch || r.numberMatch))
+        if (r.inScope && (r.textMatch || r.numberMatch) && fits(d.state === 'DRAFT' ? undefined : 'OUT', r.date, d.letterId ?? d.regardingLetterId))
             rows.push({ kind: 'dispatch', id: r.id, key: 'dispatch:' + r.id, date: r.date, dispatch: d,
                 ...(d.state !== 'DRAFT' && { delivery: delivery(r) }) });
     }
 
     if (filter === 'ALL' || filter === 'LETTERS' || filter === 'ATTENTION') for (const l of letters) {
+        if (withoutLetter || (direction && direction !== (l.data.isOur ? 'OUT' : 'IN'))) continue;
         const m = l.mailId ? mail.get(l.mailId) : undefined;
         const linked = drafts.get(l.id) ?? [];
         const d = linked.find(item => item.data.letterId === l.id);
@@ -127,15 +184,17 @@ export function feedPage(input: Candidate[], request: FeedRequest, personId: num
         const threads = new Map<string, Extract<Row, { kind: 'mail' }>>();
         for (const m of mail.values()) {
             const send = copies.get(m.id);
-            if (carried.has(m.id) || !m.active || !(m.inScope || send?.inScope) || !(m.textMatch || send?.textMatch || send?.numberMatch)) continue;
+            if (carried.has(m.id) || !m.active || !(m.inScope || send?.inScope) || !(m.textMatch || send?.textMatch || send?.numberMatch)
+                || !fits(m.data.direction, m.date, m.data.regardingLetterId)) continue;
             const status = send && delivery(send);
             const action = needsAction(status);
             if (filter === 'ATTENTION' && !m.attention && !action) continue;
             // Każda nierozstrzygnięta wysyłka musi mieć własną akcję, nawet w starszej wiadomości.
             const prev = threads.get(m.thread);
             const next = { kind: 'mail' as const, id: m.id, key: 'mail:' + m.id, date: m.date,
-                mail: m.data, ...(status && { delivery: status }), messagesInThread: 1 };
-            if (filter === 'ATTENTION' && action) {
+                mail: m.data, ...(status && { delivery: status }), ...(m.attention && { attention: true as const }), messagesInThread: 1 };
+            // W powiązanych każda wiadomość stoi we własnym miejscu na osi czasu.
+            if (related || (filter === 'ATTENTION' && action)) {
                 rows.push(next);
                 continue;
             }
@@ -146,8 +205,12 @@ export function feedPage(input: Candidate[], request: FeedRequest, personId: num
         rows.push(...threads.values());
     }
 
-    const page = rows.filter(r => !cursor || compare(r, cursor) > 0).sort(compare);
+    const keys = related && relatedKeys(input, related);
+    const found = keys ? rows.filter(r => keys[related.mode].has(r.key)) : rows;
+    const page = found.filter(r => !cursor || newestFirst(r, cursor) > 0).sort(newestFirst);
     const last = page[49];
     return { rows: page.slice(0, 50), nextCursor: page.length > 50 ? { date: last.date, kind: last.kind, id: last.id } : null,
+        total: found.length,
+        ...(keys && { relatedCounts: { CASE: rows.filter(r => keys.CASE.has(r.key)).length, DIRECT: rows.filter(r => keys.DIRECT.has(r.key)).length } }),
         ...(hasMail && { myDraftCount, draftCount }) };
 }
