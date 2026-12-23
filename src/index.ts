@@ -733,6 +733,8 @@ require('./documentTemplates/DocumentTemplatesRouters');
 require('./letters/LettersRouters');
 require('./letters/incomingMails/IncomingMailsRouters');
 require('./letters/mailDispatches/MailDispatchRouters');
+// Sprawy projektów (tablica, sprawy, kroki).
+require('./topics/TopicRouters');
 require('./signing/jobs/SigningJobsRouters');
 require('./ai/AiRouters');
 

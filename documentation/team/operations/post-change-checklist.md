@@ -1979,3 +1979,10 @@ Copy the block below for each new change:
   `SELECT SyncStatus, COUNT(*) FROM IncomingMails WHERE OriginalMessageId IS NULL AND MessageId LIKE '%@ps.collision>' GROUP BY SyncStatus`
 - [ ] Sprawdź liczbę wiadomości i położeń. Pozostałe kolizje są chronione, aktywne UID wracają w ograniczonej kolejce ponowień. Brak położenia wymaga weryfikacji źródła. Nie odtwarzaj historycznych decyzji o odpięciu z samego NULL.
 - [ ] Na klonie sprawdź ręczne B → brak i spóźnioną kopię A. Przed 011_down zabezpiecz CaseManuallySet, wycofaj kod zależny od kolumny. Oryginały pozostają w kolumnie 010.
+
+## 2026-12-23 — SPRAWY_PS-1: serwer ekranu „Sprawy projektów” (tylko lokalnie)
+
+- Migracja `src/topics/migrations/001_topics.sql` (+ `_down.sql`): nowe tabele `Topics`, `Topics_Cases`, `Topics_Letters`, `TopicRelations`, `TopicSteps`, `TopicEvents`; istniejące tabele bez zmian. Sprawdzona up/down/up na `localhost/envikons_local`, bez wpisu w `SchemaMigrations`. Produkcji nie ruszano.
+- Wpływ kluczy obcych: usunięcie umowy kasuje jej sprawy, kroki i historię; osoby lub podmiotu użytego w kroku albo historii nie da się usunąć.
+- [ ] Przed wydaniem serwera wykonać migrację na produkcji (za zgodą właściciela). Bez nowych zmiennych środowiska.
+- Trasy `/v2/topics*` i `/v2/topic-steps*`: role zakresowe 403, wpisy w `agentRouteTable.ts`. Front jeszcze ich nie używa.

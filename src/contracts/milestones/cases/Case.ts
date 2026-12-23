@@ -7,6 +7,7 @@ import Tools from '../../../tools/Tools';
 import ToolsGd from '../../../tools/ToolsGd';
 import ToolsSheets from '../../../tools/ToolsSheets';
 import { CaseData, MilestoneData } from '../../../types/types';
+import { caseDisplayNumber } from './caseDisplayNumber';
 import CaseType from './caseTypes/CaseType';
 import TaskTemplatesController from './tasks/taskTemplates/TaskTemplatesController';
 
@@ -91,24 +92,12 @@ export default class Case extends BusinessObject implements CaseData {
     }
 
     setDisplayNumber() {
-        if (this.parentCaseId) {
-            const parentNum = this._parentCaseNumber ?? 0;
-            const parentStr =
-                parentNum < 10 ? '0' + parentNum : String(parentNum);
-            const subCaseNumber = this.subCaseNumber ?? this.number;
-            const subStr = !subCaseNumber
-                ? '00'
-                : subCaseNumber < 10
-                  ? '0' + subCaseNumber
-                  : String(subCaseNumber);
-            this._displayNumber = `S${parentStr}.${subStr}`;
-        } else {
-            let _displayNumber: string | number;
-            if (!this.number) _displayNumber = '00';
-            else if (this.number < 10) _displayNumber = '0' + this.number;
-            else _displayNumber = this.number;
-            this._displayNumber = 'S' + _displayNumber;
-        }
+        this._displayNumber = caseDisplayNumber({
+            number: this.number,
+            subCaseNumber: this.subCaseNumber,
+            parentCaseId: this.parentCaseId,
+            parentNumber: this._parentCaseNumber,
+        });
         this.gdFolderName();
         if (this._type) {
             this._typeFolderNumber_TypeName_Number_Name = `${this._type.folderNumber} ${this._type.name}`;
