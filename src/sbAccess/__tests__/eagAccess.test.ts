@@ -5,7 +5,7 @@ import type { RowDataPacket } from 'mysql2';
 import type { Request, Response } from 'express';
 import { SystemRoleName } from '../../types/sessionTypes';
 import EagAccessRepository, { EagAccount } from '../EagAccessRepository';
-import { changeInput, checkEagAccess, eagEntry } from '../eagAccess';
+import { changeInput, checkEagAccess, eagEntry, eagFidmanAccount } from '../eagAccess';
 import ToolsDb from '../../tools/ToolsDb';
 
 jest.mock('../../tools/ToolsDb', () => ({ getQueryCallbackAsync: jest.fn() }));
@@ -68,6 +68,18 @@ async function check(token: string, extra = {}, body: unknown = { personId: 12 }
     await checkEagAccess(req as unknown as Request, res as unknown as Response);
     return res;
 }
+
+it('Start umowy w FIDmanie: odebrane EAG i brak konta FIDmana zamykają trasę', async () => {
+    const read = jest.spyOn(EagAccessRepository, 'accounts');
+    for (const [rows, expected] of [
+        [[person], true], [[{ ...person, mode: 'deny' as const }], false],
+        [[{ ...person, fidman: 0 }], false], [[{ ...person, active: 0 }], false], [[], false],
+    ] as [EagAccount[], boolean][]) {
+        read.mockResolvedValueOnce(rows);
+        expect(await eagFidmanAccount(12)).toBe(expected);
+    }
+    expect(read).toHaveBeenCalledWith(12);
+});
 
 describe('EAG – sprawdzenie przez aplikację', () => {
     it('odrzuca zły sekret, współdzielony sekret, sesję, agenta i przeglądarkę przed zapytaniem do bazy', async () => {

@@ -24,6 +24,12 @@ export function eagEntry(account: EagAccount) {
     return { personId, label, mode, allowed, defaultAllowed, revision, reason, updatedAt, updatedBy };
 }
 
+/** Czynne konto FIDmana, któremu nie odebrano EAG. Rolę sprawdza trasa. */
+export async function eagFidmanAccount(personId: number): Promise<boolean> {
+    const [account] = await EagAccessRepository.accounts(personId);
+    return account?.fidman === 1 && eagEntry(account).allowed;
+}
+
 function digest(value: string) {
     return createHash('sha256').update(value, 'utf8').digest();
 }

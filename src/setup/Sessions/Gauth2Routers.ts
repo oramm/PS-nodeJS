@@ -1,5 +1,6 @@
 import { fidmanWorkspace, workspaceRoleEnabled } from '../../sbAccess/fidmanWorkspace';
 import { fidmanProcedure, procedureRoleEnabled } from '../../sbAccess/fidmanProcedure';
+import { eagFidmanAccount } from '../../sbAccess/eagAccess';
 import { fidmanStart, nysaStartMode } from '../../sbAccess/fidmanStart';
 import { nysaContractLinked } from '../../sbAccess/FidmanStartRepository';
 import PersonRepository from '../../persons/PersonRepository';
@@ -58,7 +59,7 @@ app.get('/fidmanWorkspace/:kind/:id/:section/:offset', fidmanWorkspace({
 }));
 
 const procedure = fidmanProcedure({
-    enabled: activeFidmanAccount, target: () => Setup.FidmanSync, send: (...args) => fetch(...args),
+    enabled: eagFidmanAccount, target: () => Setup.FidmanSync, send: (...args) => fetch(...args),
 });
 app.get('/fidmanProcedure/:contractId/start', procedure);
 app.get('/fidmanProcedure/:contractId/documents/list/:offset', procedure);
