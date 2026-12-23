@@ -16,7 +16,7 @@ const party = { personId: null, partyName: 'Wodrem' };
 const letter = (id: number, extra: Partial<ProjectLetter> = {}): ProjectLetter => ({
     id, isOur: false, number: `PW ${id}/2026`, description: 'Pismo', status: 'Wymaga odpowiedzi', registrationDate: '2026-12-15',
     creationDate: '2026-12-15', lastUpdated: '2026-12-15', lastEventDate: null, responseIKNumber: null, relatedLetterNumber: null,
-    contractId: 1, projectOurId: 'P', caseIds: [100], responseDueDate: null, sentAt: null, gdDocumentId: null, gdFolderId: null, ...extra,
+    contractId: 1, projectOurId: 'P', caseIds: [100], responseDueDate: null, sentAt: null, documentUrl: `dok-${id}`, folderUrl: null, ...extra,
 });
 const ours = (id: number, status: string, extra: Partial<ProjectLetter> = {}) =>
     letter(id, { isOur: true, number: String(id), status, ...extra });
@@ -77,6 +77,9 @@ test('okna 180 i 60 dni, powiadomienie, projekt odpowiedzi niewysłany ponad 14 
         ],
     });
     expect(board.replyLetters.map((l) => [l.id, l.hasDraft])).toEqual([[3, false], [5, true]]);
+    // Ekran otwiera pismo wprost z tablicy; uwaga o projekcie prowadzi do projektu, nie do pisma przychodzącego.
+    expect(board.replyLetters[0].documentUrl).toBe('dok-3');
+    expect(board.notices.find((n) => n.kind === 'stale-draft')).toMatchObject({ letterId: 50, documentUrl: 'dok-50' });
     expect(board.notices.map((n) => n.kind).sort()).toEqual(['old-letters', 'stale-draft']);
     expect(board.notices.find((n) => n.kind === 'old-letters')!.message).toContain('2.');
 });

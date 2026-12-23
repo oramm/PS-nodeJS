@@ -304,7 +304,7 @@ export default class TopicRepository {
 
         // Pismo z kilkoma sprawami przychodzi w kilku wierszach; umową pisma jest pierwsza z nich.
         const byLetter = new Map<string, ProjectLetter>();
-        for (const { caseId, ...row } of letters) {
+        for (const { caseId, gdDocumentId, gdFolderId, ...row } of letters) {
             const key = `${row.projectOurId}|${row.id}`;
             const known = byLetter.get(key);
             if (known) known.caseIds.push(caseId);
@@ -313,6 +313,8 @@ export default class TopicRepository {
                 isOur: Boolean(row.isOur),
                 description: ToolsDb.sqlToString(row.description),
                 status: row.status || '',
+                documentUrl: (gdDocumentId && ToolsGd.createDocumentOpenUrl(gdDocumentId)) || null,
+                folderUrl: gdFolderId ? ToolsGd.createGdFolderUrl(gdFolderId) : null,
                 caseIds: [caseId],
             });
         }

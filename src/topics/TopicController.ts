@@ -1,6 +1,5 @@
 import { createHash } from 'crypto';
 import ToolsDb from '../tools/ToolsDb';
-import ToolsGd from '../tools/ToolsGd';
 import { Board, buildBoard, letterOwners, ProjectLetter, replyStates, warsawDay } from './boardRules';
 import TopicRepository, { Conn, TopicEvent } from './TopicRepository';
 import { Relation, Step, TopicError, TopicRecord } from './topicTypes';
@@ -71,8 +70,8 @@ export default class TopicController {
                     responseIKNumber: p.responseIKNumber || null,
                     needsReply: states.get(p.id)!.needsReply,
                     replyToLetterId: answered.get(p.id) ?? null,
-                    documentUrl: (p.gdDocumentId && ToolsGd.createDocumentOpenUrl(p.gdDocumentId)) || null,
-                    folderUrl: p.gdFolderId ? ToolsGd.createGdFolderUrl(p.gdFolderId) : null,
+                    documentUrl: p.documentUrl,
+                    folderUrl: p.folderUrl,
                 })),
             cases,
             relations: topic.relations.map((r) => ({

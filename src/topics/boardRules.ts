@@ -36,8 +36,8 @@ export type ProjectLetter = ReplyLetter & {
     caseIds: number[];
     responseDueDate: string | null;
     sentAt: string | null;
-    gdDocumentId: string | null;
-    gdFolderId: string | null;
+    documentUrl: string | null;
+    folderUrl: string | null;
 };
 export type BoardTask = { id: number; contractId: number; caseId: number; name: string; deadline: string | null; ownerId: number | null; ownerName: string | null };
 export type RelationRow = { fromTopicId: number; toTopicId: number; kind: Relation['kind']; fromTitle: string; toTitle: string };
@@ -74,6 +74,8 @@ export type BoardLetter = {
     registrationDate: string | null;
     responseDueDate: string | null;
     hasDraft: boolean;
+    documentUrl: string | null;
+    folderUrl: string | null;
     /** Pusta lista = kolejka "jeszcze nie na tablicy". */
     topicIds: number[];
 };
@@ -83,6 +85,8 @@ export type Notice = {
     topicId: number | null;
     letterId: number | null;
     stepId: number | null;
+    /** Dokument pisma, którego dotyczy uwaga. */
+    documentUrl: string | null;
     message: string;
 };
 export type Urgency = { count: number; date: string; label: string; topicId: number | null };
@@ -157,7 +161,7 @@ export function buildBoard(data: BoardData, today: string, allClosed = false): B
     const states = replyStates(data.letters, today);
     const notices: Notice[] = [];
     const notice = (kind: Notice['kind'], contractId: number, message: string, ids: Partial<Notice> = {}) =>
-        notices.push({ kind, contractId, message, topicId: null, letterId: null, stepId: null, ...ids });
+        notices.push({ kind, contractId, message, topicId: null, letterId: null, stepId: null, documentUrl: null, ...ids });
     const deadlines: { contractId: number; date: string; label: string; topicId: number | null }[] = [];
     const deadline = (contractId: number, date: string | null, label: string, topicId: number | null) => {
         if (date) deadlines.push({ contractId, date, label, topicId });
@@ -170,10 +174,10 @@ export function buildBoard(data: BoardData, today: string, allClosed = false): B
     for (const p of data.letters) {
         const state = states.get(p.id)!;
         const owners = letterOwners(p, openIds, data.topicLetters, data.topicCases);
-        const ids = { letterId: p.id, topicId: owners[0] ?? null };
+        const ids = { letterId: p.id, topicId: owners[0] ?? null, documentUrl: p.documentUrl };
         for (const id of owners) letterCount.set(id, (letterCount.get(id) || 0) + 1);
         if (state.staleDraft)
-            notice('stale-draft', p.contractId, `Niewysłany projekt odpowiedzi na pismo ${letterName(p)}.`, { ...ids, letterId: state.staleDraft.id });
+            notice('stale-draft', p.contractId, `Niewysłany projekt odpowiedzi na pismo ${letterName(p)}.`, { ...ids, letterId: state.staleDraft.id, documentUrl: state.staleDraft.documentUrl });
         if (state.missingReply)
             notice('missing-reply', p.contractId, `Pismo ${letterName(p)}: PS podaje „Odpowiedź wysłana”, a w rejestrze brakuje naszej odpowiedzi.`, ids);
         if (state.old) old.set(p.contractId, [...(old.get(p.contractId) || []), p]);
@@ -188,6 +192,8 @@ export function buildBoard(data: BoardData, today: string, allClosed = false): B
             registrationDate: p.registrationDate,
             responseDueDate: p.responseDueDate,
             hasDraft: state.replies.some((r) => r.isOur),
+            documentUrl: p.documentUrl,
+            folderUrl: p.folderUrl,
             topicIds: owners,
         });
         deadline(p.contractId, p.responseDueDate, `odpowiedź na pismo ${letterName(p)}`, owners[0] ?? null);
