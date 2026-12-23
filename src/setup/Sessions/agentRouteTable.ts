@@ -145,6 +145,8 @@ export const AGENT_ROUTE_TABLE: readonly AgentRouteRow[] = [
     ['POST', '/v2/topics/:id/reopen', 'zapis', 'Otwiera zamkniętą sprawę. Tylko za zgodą osoby.'],
     ['POST', '/v2/topic-steps', 'zapis', 'Dodaje krok (kto ma ruch, termin). 409 = taki krok z tego pisma już jest.'],
     ['PUT', '/v2/topic-steps/:id', 'zapis', 'Zmienia, wykonuje, unieważnia albo cofa wykonanie kroku (version wymagane).'],
+    ['GET', '/v2/planning', 'odczyt', 'Planowanie w tym tygodniu: projekty z umowami w trakcie, co omówiono i kiedy ostatnio.'],
+    ['PUT', '/v2/planning', 'zapis', 'Oznacza umowy (contractIds) na planowaniu: state discussed, later (z note) albo null. Tylko na polecenie osoby.'],
     ['GET', '/v2/access-overview', 'zamkniete', 'Przegląd, kto ma jakie uprawnienia.'],
     ['POST', '/v2/access-overview/preview', 'zamkniete', 'Podgląd skutków zmiany roli i uprawnień przed zapisem.'],
     ['GET', '/v2/access-overview/:personId', 'zamkniete', 'Przegląd uprawnień jednej osoby.'],

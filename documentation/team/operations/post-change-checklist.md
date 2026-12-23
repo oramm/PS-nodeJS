@@ -1986,3 +1986,9 @@ Copy the block below for each new change:
 - Wpływ kluczy obcych: usunięcie umowy kasuje jej sprawy, kroki i historię; osoby lub podmiotu użytego w kroku albo historii nie da się usunąć.
 - [ ] Przed wydaniem serwera wykonać migrację na produkcji (za zgodą właściciela). Bez nowych zmiennych środowiska.
 - Trasy `/v2/topics*` i `/v2/topic-steps*`: role zakresowe 403, wpisy w `agentRouteTable.ts`. Front jeszcze ich nie używa.
+
+## 2026-12-23 — SPRAWY_PS-3: tryb planowania (tylko lokalnie)
+
+- Migracja `src/scrumboard/migrations/006_planning_reviews.sql` (+ `_down.sql`): nowa tabela `PlanningReviews`. Zastępuje `ScrumboardContractStatuses` (stara zostaje nieużywana, do osobnego usunięcia). Sprawdzona up/down/up na `localhost/envikons_local`.
+- [ ] Na produkcji migracja przed wydaniem serwera (za zgodą właściciela): bez tabeli nie działa też znacznik „Omówiony na planowaniu” w Scrumboardzie i raport godzin.
+- Znacznik w Scrumboardzie dotyczy odtąd bieżącego tygodnia i w poniedziałek zaczyna się od zera. Bez nowych zmiennych środowiska.

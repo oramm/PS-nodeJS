@@ -13,6 +13,18 @@ function body(value: unknown, allowed: string[]): Body {
     return value as Body;
 }
 
+/** Omówienie umów na planowaniu: `state` null cofa oznaczenie. */
+export function planningReview(value: unknown): { contractIds: number[]; state: 'discussed' | 'later' | null; note: string | null } {
+    const b = body(value, ['contractIds', 'state', 'note']);
+    if (!Array.isArray(b.contractIds) || !b.contractIds.length || b.contractIds.length > MAX_LINKS) throw fail('Wskaż umowy.');
+    if (b.state !== null && b.state !== 'discussed' && b.state !== 'later') throw fail('Nieprawidłowe pole state.');
+    return {
+        contractIds: Array.from(new Set(b.contractIds.map((item) => id(item, 'contractIds')))),
+        state: b.state,
+        note: b.state === 'later' ? text(b.note ?? null, 'note', 255) : null,
+    };
+}
+
 export function id(value: unknown, name = 'id'): number {
     const n = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
     if (typeof n !== 'number' || !Number.isInteger(n) || n <= 0 || n > 2147483647) throw fail(`Nieprawidłowe pole ${name}.`);

@@ -3,7 +3,9 @@ import ToolsDb from '../tools/ToolsDb';
 import { Board, buildBoard, letterOwners, ProjectLetter, replyStates, warsawDay } from './boardRules';
 import TopicRepository, { Conn, TopicEvent } from './TopicRepository';
 import { Relation, Step, TopicError, TopicRecord } from './topicTypes';
-import TopicValidator, { TopicData } from './TopicValidator';
+import TopicValidator, { planningReview, TopicData } from './TopicValidator';
+import PlanningRepository, { Planning } from './PlanningRepository';
+import ScrumboardEvents from '../scrumboard/ScrumboardEvents';
 
 export type Actor = { personId: number; isByAgent: boolean };
 
@@ -27,6 +29,17 @@ export default class TopicController {
         const missing = ourIds.filter((id) => !data.projects.some((p) => p.ourId.toLowerCase() === id.toLowerCase()));
         if (missing.length) throw new TopicError(404, `Nie ma projektu: ${missing.join(', ')}.`);
         return buildBoard(data, warsawDay(), allClosed);
+    }
+
+    /** Oznacza umowy na bieżącym planowaniu i oddaje cały jego stan. Otwarty Scrumboard dostaje zmianę od razu. */
+    static async review(actor: Actor, input: unknown): Promise<Planning> {
+        const { contractIds, state, note } = planningReview(input);
+        const now = new Set((await PlanningRepository.load()).projects.flatMap((p) => p.contracts.map((c) => c.id)));
+        if (contractIds.some((id) => !now.has(id))) throw new TopicError(409, 'Umowa nie jest już w trakcie. Odśwież planowanie.');
+        await PlanningRepository.save(contractIds, state, note, actor.personId);
+        for (const contractId of contractIds)
+            ScrumboardEvents.broadcast('contract-discussed-changed', { contractId, discussed: state === 'discussed', byPersonId: actor.personId });
+        return PlanningRepository.load();
     }
 
     static async details(topicId: number) {

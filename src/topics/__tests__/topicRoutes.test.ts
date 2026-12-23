@@ -1,6 +1,7 @@
 jest.mock('../../index', () => ({ app: require('express')() }));
 jest.mock('../../tools/ToolsDb', () => ({ transaction: (run: any) => run({}), sqlToString: (v: unknown) => v, getQueryCallbackAsync: jest.fn() }));
 jest.mock('../TopicRepository');
+jest.mock('../PlanningRepository');
 jest.mock('../../persons/projectAssignments/ProjectAssignmentRepository');
 import express from 'express';
 import { once } from 'events';
@@ -8,6 +9,7 @@ import { AddressInfo } from 'net';
 import { app } from '../../index';
 import projectScopedPolicy from '../../setup/Sessions/projectScopedPolicy';
 import { SystemRoleName } from '../../types/sessionTypes';
+import PlanningRepository from '../PlanningRepository';
 import TopicRepository from '../TopicRepository';
 
 let session: any;
@@ -52,10 +54,23 @@ test.each([SystemRoleName.CONTRACT_WORKER, SystemRoleName.CLIENT, SystemRoleName
     'rola zewnętrzna %s dostaje 403 na każdej trasie', async (role) => {
         session.userData.systemRoleName = role;
         for (const [method, path] of [['GET', '/v2/topics/board?projects=P'], ['GET', '/v2/topics/1'], ['POST', '/v2/topics'],
-            ['PUT', '/v2/topics/1'], ['POST', '/v2/topics/1/close'], ['POST', '/v2/topics/1/reopen'], ['POST', '/v2/topic-steps'], ['PUT', '/v2/topic-steps/1']])
+            ['PUT', '/v2/topics/1'], ['POST', '/v2/topics/1/close'], ['POST', '/v2/topics/1/reopen'], ['POST', '/v2/topic-steps'], ['PUT', '/v2/topic-steps/1'], ['GET', '/v2/planning'], ['PUT', '/v2/planning']])
             expect((await call(method, path, method === 'GET' ? undefined : {})).status).toBe(403);
         expect(repo.loadBoard).not.toHaveBeenCalled();
     });
+
+test('planowanie zapisuje tylko umowy w trakcie, a powód tylko przy odłożeniu', async () => {
+    const planning = jest.mocked(PlanningRepository);
+    planning.load.mockResolvedValue({ day: '2026-12-21', projects: [{ ourId: 'P', name: 'P', alias: null, contracts: [{ id: 1 }, { id: 2 }] as any }] });
+    const put = async (body: object) => (await call('PUT', '/v2/planning', body)).status;
+    expect(await put({ contractIds: [1, 9], state: 'discussed' })).toBe(409);
+    expect(await put({ contractIds: [], state: 'discussed' })).toBe(400);
+    expect(await put({ contractIds: [1], state: 'inny' })).toBe(400);
+    expect(planning.save).not.toHaveBeenCalled();
+    expect(await put({ contractIds: [1, 2, 2], state: 'later', note: ' brak decyzji ' })).toBe(200);
+    expect(await put({ contractIds: [1], state: 'discussed', note: 'x' })).toBe(200);
+    expect(planning.save.mock.calls).toEqual([[[1, 2], 'later', 'brak decyzji', 8], [[1], 'discussed', null, 8]]);
+});
 
 test('stara wersja = 409 z aktualnym rekordem', async () => {
     const response = await call('PUT', '/v2/topics/3', { version: 1, title: 'Nowy' });

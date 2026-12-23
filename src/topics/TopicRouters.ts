@@ -2,6 +2,7 @@ import { NextFunction, Request, Response } from 'express';
 import { app } from '../index';
 import { AGENT_SYSTEM_EMAIL } from '../setup/Sessions/agentSystemIdentity';
 import TopicController, { Actor } from './TopicController';
+import PlanningRepository from './PlanningRepository';
 import { TopicError } from './topicTypes';
 import { id } from './TopicValidator';
 
@@ -25,6 +26,8 @@ const route = (run: (req: Request, actor: Actor) => Promise<unknown>) =>
     };
 
 app.get('/v2/topics/board', route((req) => TopicController.board(req.query)));
+app.get('/v2/planning', route(() => PlanningRepository.load()));
+app.put('/v2/planning', route((req, actor) => TopicController.review(actor, req.body)));
 app.get('/v2/topics/:id', route((req) => TopicController.details(id(req.params.id))));
 app.post('/v2/topics', route((req, actor) => TopicController.createTopic(actor, req.body)));
 app.put('/v2/topics/:id', route((req, actor) => TopicController.updateTopic(actor, id(req.params.id), req.body)));
