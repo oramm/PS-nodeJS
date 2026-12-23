@@ -6,7 +6,7 @@ const origin = 'https://nowy.fidman.eu';
 const maxBytes = 262_144;
 /** Odczyt Startu mieści procedurę, protokoły i propozycje, więc bywa większy niż pojedynczy zapis. */
 const maxStartBytes = 1_048_576;
-const proposalKinds: unknown[] = ['procedure', 'findings', 'protocol'];
+const proposalKinds: unknown[] = ['procedure', 'findings', 'protocol', 'securities'];
 
 /** Start umowy: osobny wyłącznik. Które umowy i czy wolno proponować, rozstrzyga FIDman przy każdym żądaniu. */
 export function procedureRoleEnabled(role?: string | null): boolean {
@@ -41,10 +41,10 @@ function checkedContext(row: unknown, id: number, keys: readonly string[]): Row 
 
 // Treść delivery, procedure i propozycji sprawdza FIDman; PS pilnuje umowy, pól i rozmiaru.
 function startState(body: unknown, id: number) {
-    const row = checkedContext(body, id, ['revision', 'canPropose', 'delivery', 'procedure', 'protocols', 'proposals']);
+    const row = checkedContext(body, id, ['revision', 'canPropose', 'delivery', 'procedure', 'protocols', 'securities', 'proposals']);
     const { proposals } = row;
     if (!counter(row.revision) || typeof row.canPropose !== 'boolean' || !object(row.delivery) ||
-        (row.procedure !== null && !object(row.procedure)) || !Array.isArray(row.protocols) || !row.protocols.every(object) || !exactKeys(proposals, ['latest', 'approved']) ||
+        (row.procedure !== null && !object(row.procedure)) || !Array.isArray(row.protocols) || !row.protocols.every(object) || !object(row.securities) || !exactKeys(proposals, ['latest', 'approved']) ||
         ![proposals.latest, proposals.approved].every(v => v === null || object(v))) throw new Error('start');
     return row;
 }
@@ -98,7 +98,7 @@ export function fidmanProcedure(deps: Dependencies) {
 
         const sent = writing && req.is('application/json') ? draft(req.body) : undefined;
         if (writing && !sent)
-            return fail(422, 'Sprawdź format propozycji: baseRevision, previousVersion i payload rodzaju procedure, findings albo protocol.');
+            return fail(422, 'Sprawdź format propozycji: baseRevision, previousVersion i payload rodzaju procedure, findings, protocol albo securities.');
         if (sent && Buffer.byteLength(sent.data) > maxBytes) return fail(413, 'Propozycja przekracza 256 KiB.');
 
         try {

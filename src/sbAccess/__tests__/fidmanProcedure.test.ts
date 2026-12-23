@@ -13,7 +13,7 @@ const base = 'https://nowy.fidman.eu/api/ps-sync/start/207';
 const context = { contractId: 207, number: null, name: 'Umowa' };
 const state = {
     ...context, revision: 3, canPropose: true, delivery: { designer: 'CONTRACTOR' },
-    procedure: { state: 'draft', tasks: [] }, protocols: [], proposals: { latest: { version: 2 }, approved: null },
+    procedure: { state: 'draft', tasks: [] }, protocols: [], securities: { requirements: [] }, proposals: { latest: { version: 2 }, approved: null },
 };
 const version = 'a'.repeat(64);
 const file = { fileId: 'abc-A_1', version };
@@ -133,7 +133,7 @@ test('błędny kształt, obca umowa, nadmiarowe pola i za duża treść nie traf
     const cases: Parameters<typeof run>[0][] = [
         ...['nie json', [], unnamed, { ...state, secret: 'x' }, { ...state, contractId: 208 }, { ...state, number: 5 },
             { ...state, revision: '3' }, { ...state, revision: -1 }, { ...state, canPropose: 'tak' }, { ...state, delivery: null },
-            { ...state, procedure: [] }, { ...state, protocols: null }, { ...state, protocols: ['x'] }, { ...state, proposals: null }, { ...state, proposals: { latest: null } },
+            { ...state, procedure: [] }, { ...state, protocols: null }, { ...state, securities: null }, { ...state, protocols: ['x'] }, { ...state, proposals: null }, { ...state, proposals: { latest: null } },
             { ...state, proposals: { latest: 'x', approved: null } }, { ...state, proposals: { latest: null, approved: null, secret: 1 } },
             { ...state, delivery: { text: 'x'.repeat(1_048_576) } }].map(reply => ({ reply })),
         ...[{ ...list, secret: 'x' }, { ...list, contractId: 208 }, { ...list, offset: 30 }, { ...list, next: 2 }, { ...list, section: 'document' },
