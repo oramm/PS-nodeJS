@@ -4,6 +4,13 @@
 - Wygenerować niezależne, losowe wartości `EAG_FIDMAN_TOKEN` i `EAG_FIN_TOKEN` (32–512 drukowalnych znaków ASCII bez spacji). Przekazać je wyłącznie na serwer PS i odpowiedni serwer aplikacji. Nie umieszczać w kliencie, historii poleceń ani w logach. Zmiana przez WYDA po zatwierdzeniu SHA. Najpierw serwer PS, potem klient PS i aplikacje.
 - Potwierdzić odmowę dla agenta, użytkownika bez zarządzania SB oraz konta bez znacznika aplikacji. Sprawdzić nadanie, wyłączenie, przywrócenie reguły i konflikt wersji na koncie testowym. W razie błędu zatrzymać korzystanie z EAG w aplikacjach, wycofać klienta i serwer przez WYDA. Zachować rejestr zmian i nie przywracać dostępu przez pominięcie kontroli.
 
+## 2026-12-23 – INICJACJA-5 – Start umowy w rozmowie z agentem
+
+- Bez migracji PS, nowych zależności i klienta PS. Lokalnie yarn typecheck i yarn test src/sbAccess src/setup/Sessions.
+- Najpierw wydanie FIDmana z trasami /api/ps-sync/start/:id (z jego migracją), potem PS przez WYDA z FIDMAN_PROCEDURE=0. FIDMAN_SYNC_BASE_URL musi wskazywać https://nowy.fidman.eu; obecność FIDMAN_SYNC_TOKEN sprawdzić bez wyświetlania wartości.
+- Trasy po stronie FIDmana działają tylko przy jego FIDMAN_WORKSPACE_READ=1. Po odrębnej zgodzie ustawić w PS FIDMAN_PROCEDURE=1 i odświeżyć mapy SB. Sprawdzić odczyt Startu i dokumentu na umowie testowej, odmowę osobie bez konta, roli lub prawa do umowy, brak trasy zapisu dla klucza ro oraz jedną uzgodnioną propozycję, która nie zmienia procedury.
+- Po 503 przy zapisie najpierw odczytać Start umowy; nie ponawiać w ciemno. Wycofanie: FIDMAN_PROCEDURE=0 i odświeżenie map. Zapisane propozycje zostają w FIDmanie. FIDMAN_WORKSPACE_READ, pilot i Nysa mają oddzielne przełączniki.
+
 ## 2026-12-21 – ODBIORY – odczyt kontraktów i przetargów
 
 - Bez migracji PS, zmiany zależności i klienta PS. Lokalnie yarn typecheck i yarn test fidmanWorkspace fidmanPilot agentRouteTable agentAccessMap --runInBand.

@@ -17,9 +17,12 @@ const fields: Record<string, readonly string[]> = {
     tender: ['reference', 'name', 'state', 'projectNumber'],
 };
 
+export function enviRole(role?: string | null): boolean {
+    return role === 'ADMIN' || role === 'ENVI_MANAGER' || role === 'ENVI_EMPLOYEE';
+}
+
 export function workspaceRoleEnabled(role?: string | null): boolean {
-    return process.env.FIDMAN_WORKSPACE_READ === '1' &&
-        (role === 'ADMIN' || role === 'ENVI_MANAGER' || role === 'ENVI_EMPLOYEE');
+    return process.env.FIDMAN_WORKSPACE_READ === '1' && enviRole(role);
 }
 
 interface Dependencies {
@@ -28,7 +31,7 @@ interface Dependencies {
     send: typeof fetch;
 }
 
-function exactKeys(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
+export function exactKeys(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
     return !!value && typeof value === 'object' && !Array.isArray(value) &&
         Object.keys(value).length === keys.length &&
         keys.every(key => Object.prototype.hasOwnProperty.call(value, key));

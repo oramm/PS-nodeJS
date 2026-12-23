@@ -77,6 +77,34 @@ describe('AGD-2: mapa dostępów agenta osoby', () => {
             else process.env.FIDMAN_WORKSPACE_READ = previous;
         }
     });
+    it('Start umowy: jedno zdanie i trasy tylko po włączeniu, zapis tylko z prawem rw', () => {
+        const previous = process.env.FIDMAN_PROCEDURE;
+        const mapFor = (change: Partial<AgentAccessInput>, psDb: 'none' | 'ro' | 'rw' = 'ro') =>
+            agentAccessMap(input({ activeFidmanRole: 'ENVI_EMPLOYEE', fidmanEnabled: true, levels: { ...NO_LEVELS, psDb, mail: [] }, ...change }));
+        const routes = (map: ReturnType<typeof agentAccessMap>) => map.psRoutes.routes.filter(r => r.path.startsWith('/fidmanProcedure/'));
+        try {
+            delete process.env.FIDMAN_PROCEDURE;
+            expect(routes(mapFor({}))).toEqual([]);
+            expect(system(mapFor({}), 'fidman').sentence).not.toContain('Start umowy');
+            process.env.FIDMAN_PROCEDURE = '1';
+            for (const psDb of ['ro', 'rw'] as const) {
+                const map = mapFor({}, psDb);
+                expect(system(map, 'fidman').state).toBe('ma');
+                expect(system(map, 'fidman').sentence).toContain('fidmanProcedure');
+                expect(system(map, 'fidman').sentence.includes('zapisać propozycję')).toBe(psDb === 'rw');
+                expect(routes(map)).toHaveLength(4);
+                expect(routes(map).filter(r => r.allowed)).toHaveLength(psDb === 'rw' ? 4 : 3);
+            }
+            for (const map of [mapFor({ fidmanEnabled: false }), mapFor({ activeFidmanRole: 'ENVI_COOPERATOR' }),
+                mapFor({ activeFidmanRole: null }), mapFor({ hasAgentKey: false }), mapFor({}, 'none')]) {
+                expect(routes(map)).toEqual([]);
+                expect(system(map, 'fidman').sentence).not.toContain('fidmanProcedure');
+            }
+        } finally {
+            if (previous === undefined) delete process.env.FIDMAN_PROCEDURE;
+            else process.env.FIDMAN_PROCEDURE = previous;
+        }
+    });
     it('osoba bez poziomów: baza PS i zapis "nie ma" z imionami osób, które nadają poziomy; zero tras', () => {
         const map = agentAccessMap(input());
         for (const name of ['psRead', 'psWrite']) {

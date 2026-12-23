@@ -558,6 +558,7 @@ app.use(projectScopedPolicy);
 app.use((req, res, next) => {
     // Do not write document identifiers, proposal calls or the requesting session to application logs.
     if (/^\/fidmanWorkspace\//i.test(req.path)) return next();
+    if (/^\/fidmanProcedure\//i.test(req.path)) return next();
     if (/^\/fidmanStart\//i.test(req.path)) return next();
     if (/^\/fidmanPilot\/[^/]+\/(?:documents\/|proposals\/?$)/i.test(req.path)) return next();
     console.log(

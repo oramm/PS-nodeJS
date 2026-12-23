@@ -1,4 +1,5 @@
 import { fidmanWorkspace, workspaceRoleEnabled } from '../../sbAccess/fidmanWorkspace';
+import { fidmanProcedure, procedureRoleEnabled } from '../../sbAccess/fidmanProcedure';
 import { fidmanStart, nysaStartMode } from '../../sbAccess/fidmanStart';
 import { nysaContractLinked } from '../../sbAccess/FidmanStartRepository';
 import PersonRepository from '../../persons/PersonRepository';
@@ -56,6 +57,14 @@ app.get('/fidmanWorkspace/:kind/:id/:section/:offset', fidmanWorkspace({
     enabled: activeFidmanAccount, target: () => Setup.FidmanSync, send: (...args) => fetch(...args),
 }));
 
+const procedure = fidmanProcedure({
+    enabled: activeFidmanAccount, target: () => Setup.FidmanSync, send: (...args) => fetch(...args),
+});
+app.get('/fidmanProcedure/:contractId/start', procedure);
+app.get('/fidmanProcedure/:contractId/documents/list/:offset', procedure);
+app.get('/fidmanProcedure/:contractId/documents/read/:fileId/:version/:offset', procedure);
+app.post('/fidmanProcedure/:contractId/start/proposals', procedure);
+
 const startNysa = fidmanStart({
     enabled: hasFidmanAccount, linked: nysaContractLinked,
     target: () => Setup.FidmanSync, send: (...args) => fetch(...args),
@@ -87,9 +96,11 @@ app.get('/agentRoutes', async (req: Request, res: Response, next) => {
         const nysa = nysaStartMode(userData.enviId);
         const account = !!(contracts || nysa) && await hasFidmanAccount(userData.enviId);
         const owner = contracts && account;
-        const workspace = workspaceRoleEnabled(userData.systemRoleName) &&
+        const readWorkspace = workspaceRoleEnabled(userData.systemRoleName);
+        const readProcedure = procedureRoleEnabled(userData.systemRoleName);
+        const active = (readWorkspace || readProcedure) &&
             ['ro', 'rw'].includes(userData.personAgentPsDb ?? '') && await activeFidmanAccount(userData.enviId);
-        res.send({ psDb, administrator: AGENT_ADMINISTRATOR, routes: agentRoutesFor(psDb, !!owner, documentPilotEnabled(contracts, userData.enviId), proposalsEnabled(userData.enviId), !!nysa && account, workspace) });
+        res.send({ psDb, administrator: AGENT_ADMINISTRATOR, routes: agentRoutesFor(psDb, !!owner, documentPilotEnabled(contracts, userData.enviId), proposalsEnabled(userData.enviId), !!nysa && account, readWorkspace && active, readProcedure && active) });
     } catch (error) {
         next(error);
     }

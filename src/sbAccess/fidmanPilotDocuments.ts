@@ -20,19 +20,19 @@ export function documentRequest(params: Record<string, string>): DocumentRequest
 }
 
 // Limit decoded bytes even for chunked or compressed responses. Never include a bad payload in errors.
-export async function readDocumentBody(response: Response) {
+export async function readDocumentBody(response: Response, limit = maxBytes) {
     if (!response.body) throw new Error('body');
     const reader = response.body.getReader();
     const decoder = new TextDecoder('utf-8', {fatal: true});
     let size = 0;
     let body = '';
     try {
-        if (Number(response.headers.get('content-length')) > maxBytes) throw new Error('length');
+        if (Number(response.headers.get('content-length')) > limit) throw new Error('length');
         for (;;) {
             const {done, value} = await reader.read();
             if (done) break;
             size += value.byteLength;
-            if (size > maxBytes) throw new Error('length');
+            if (size > limit) throw new Error('length');
             body += decoder.decode(value, {stream:true});
         }
         return JSON.parse(body + decoder.decode()) as Record<string, unknown>;
@@ -46,19 +46,27 @@ function name(value: unknown): string {
     return value;
 }
 
-function item(input: unknown) {
+/** Wspólne pola dokumentu z listy; rodzaj sprawy ocenia trasa. */
+export function documentItem(input: unknown) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('item');
-    const {fileId, version, name: title, mimeType, caseType, readable} = input as Record<string, unknown>;
+    const {fileId, version, name: title, mimeType, readable} = input as Record<string, unknown>;
     if (typeof fileId !== 'string' || !filePattern.test(fileId) ||
         (version !== null && (typeof version !== 'string' || !versionPattern.test(version))) ||
         typeof mimeType !== 'string' || !mimeType || mimeType.length > 256 ||
-        typeof caseType !== 'number' || ![75,111,19].includes(caseType) || typeof readable !== 'boolean' || (readable && !version)) {
+        typeof readable !== 'boolean' || (readable && !version)) {
         throw new Error('metadata');
     }
-    return {fileId, version, name:name(title), mimeType, caseType, readable};
+    return {fileId, version, name:name(title), mimeType, readable};
 }
 
-export function documentPage(request: DocumentRequest, row: Record<string, unknown>) {
+function item(input: unknown) {
+    const row = documentItem(input);
+    const {caseType} = input as Record<string, unknown>;
+    if (typeof caseType !== 'number' || ![75,111,19].includes(caseType)) throw new Error('metadata');
+    return {...row, caseType};
+}
+
+export function documentPage(request: DocumentRequest, row: Record<string, unknown>, readItem: (input: unknown) => object = item) {
     const {offset, total, next, section} = row;
     if (offset !== request.offset || typeof total !== 'number' || !Number.isSafeInteger(total) ||
         total < request.offset || total > maxOffset) throw new Error('range');
@@ -73,7 +81,7 @@ export function documentPage(request: DocumentRequest, row: Record<string, unkno
             throw new Error('list');
         }
         checkNext(items.length);
-        return {section, offset, total, next, incomplete, skipped, items:items.map(item)};
+        return {section, offset, total, next, incomplete, skipped, items:items.map(row => readItem(row))};
     }
     const {fileId, version, text} = row;
     if (section !== 'document' || fileId !== request.fileId || version !== request.version ||
