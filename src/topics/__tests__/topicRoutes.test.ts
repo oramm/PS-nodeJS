@@ -61,7 +61,7 @@ test.each([SystemRoleName.CONTRACT_WORKER, SystemRoleName.CLIENT, SystemRoleName
 
 test('planowanie zapisuje tylko umowy w trakcie, a powód tylko przy odłożeniu', async () => {
     const planning = jest.mocked(PlanningRepository);
-    planning.load.mockResolvedValue({ day: '2026-12-21', projects: [{ ourId: 'P', name: 'P', alias: null, contracts: [{ id: 1 }, { id: 2 }] as any }] });
+    planning.load.mockResolvedValue({ day: '2026-12-21', people: [], projects: [{ ourId: 'P', name: 'P', alias: null, contracts: [{ id: 1 }, { id: 2 }] as any }] });
     const put = async (body: object) => (await call('PUT', '/v2/planning', body)).status;
     expect(await put({ contractIds: [1, 9], state: 'discussed' })).toBe(409);
     expect(await put({ contractIds: [], state: 'discussed' })).toBe(400);

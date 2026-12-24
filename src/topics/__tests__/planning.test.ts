@@ -17,3 +17,16 @@ test('data omówienia zapisuje się tylko przy omówieniu, a reset jej nie kasuj
     await PlanningRepository.reset('2026-12-21');
     expect(query.mock.calls[2][0]).not.toContain('DiscussedOn');
 });
+
+test('osoby do filtra: tylko z umów na planowaniu, każda raz, z listą umów', async () => {
+    const query = jest.mocked(ToolsDb.getQueryCallbackAsync);
+    const row = { projectOurId: 'P', projectName: 'P', projectAlias: null, ourId: null, number: '1', name: 'U', alias: null, state: null, note: null, lastDiscussed: null };
+    query.mockResolvedValueOnce([{ ...row, id: 1, coordinatorId: 7 }, { ...row, id: 2, coordinatorId: null }] as any);
+    query.mockResolvedValueOnce([
+        { contractId: 1, personId: 7, name: 'Zet Anna' }, { contractId: 1, personId: 8, name: 'Adam Jan' },
+        { contractId: 2, personId: 8, name: 'Adam Jan' }, { contractId: 99, personId: 9, name: 'Spoza Planowania' },
+    ] as any);
+    const { people, projects } = await PlanningRepository.load('2026-12-21');
+    expect(people).toEqual([{ id: 8, name: 'Adam Jan' }, { id: 7, name: 'Zet Anna' }]);
+    expect(projects[0].contracts.map((c) => [c.id, c.coordinatorId, c.personIds])).toEqual([[1, 7, [7, 8]], [2, null, [8]]]);
+});
