@@ -58,9 +58,15 @@ app.get('/fidmanWorkspace/:kind/:id/:section/:offset', fidmanWorkspace({
     enabled: activeFidmanAccount, target: () => Setup.FidmanSync, send: (...args) => fetch(...args),
 }));
 
-const procedure = fidmanProcedure({
+const procedureFor = (area: 'start' | 'takeover') => fidmanProcedure({
     enabled: eagFidmanAccount, target: () => Setup.FidmanSync, send: (...args) => fetch(...args),
-});
+}, area);
+const procedure = procedureFor('start');
+const takeover = procedureFor('takeover');
+app.get('/fidmanProcedure/:contractId/takeover', takeover);
+app.get('/fidmanProcedure/:contractId/takeover/documents/list/:offset', takeover);
+app.get('/fidmanProcedure/:contractId/takeover/documents/read/:fileId/:version/:offset', takeover);
+app.post('/fidmanProcedure/:contractId/takeover/proposals', takeover);
 app.get('/fidmanProcedure/:contractId/start', procedure);
 app.get('/fidmanProcedure/:contractId/documents/list/:offset', procedure);
 app.get('/fidmanProcedure/:contractId/documents/read/:fileId/:version/:offset', procedure);

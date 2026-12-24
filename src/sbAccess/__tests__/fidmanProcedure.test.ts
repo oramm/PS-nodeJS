@@ -26,7 +26,7 @@ const saved = { contractId: 207, version: 3, baseRevision: 3, kind: 'procedure' 
 const user = { isPersonAgent: true, enviId: 22, systemRoleName: 'ENVI_EMPLOYEE', personAgentPsDb: 'ro' };
 
 async function run(changes: {
-    params?: Record<string, string>; who?: Partial<typeof user>; enabled?: boolean; machine?: boolean; key?: string;
+    area?: "takeover"; params?: Record<string, string>; who?: Partial<typeof user>; enabled?: boolean; machine?: boolean; key?: string;
     method?: string; json?: boolean; sent?: unknown; reply?: unknown; status?: number; baseUrl?: string; fails?: boolean;
 } = {}) {
     const req = {
@@ -43,7 +43,7 @@ async function run(changes: {
         return new Response(typeof reply === 'string' ? reply : JSON.stringify(reply), { status: changes.status ?? 200 });
     });
     const target = () => ({ baseUrl: changes.baseUrl ?? 'https://nowy.fidman.eu', token: 'test-only' });
-    await fidmanProcedure({ enabled: async id => id === 22 && (changes.enabled ?? true), send, target })(req, res as unknown as ExpressResponse);
+    await fidmanProcedure({ enabled: async id => id === 22 && (changes.enabled ?? true), send, target }, changes.area)(req, res as unknown as ExpressResponse);
     return { res, send };
 }
 const post = (changes: Parameters<typeof run>[0] = {}) =>
@@ -56,7 +56,7 @@ test('wyłącznik i rola: bez FIDMAN_PROCEDURE=1 nie ma tras ani połączenia', 
         expect(paths(level)).toEqual([]);
         expect(paths(level, true, true, true, true, true)).toEqual([]);
         expect(paths(level, false, false, false, false, false, true).filter(r => r.allowed).map(r => r.method))
-            .toEqual(level === 'rw' ? ['GET', 'GET', 'GET', 'POST'] : ['GET', 'GET', 'GET']);
+            .toEqual(level === 'rw' ? ['GET', 'GET', 'GET', 'POST', 'GET', 'GET', 'GET', 'POST'] : Array(6).fill('GET'));
     }
     expect(agentRefusalReason('ro', 'GET', '/fidmanProcedure/207/start')).toBeUndefined();
     expect(agentRefusalReason('ro', 'POST', '/fidmanProcedure/207/start/proposals')).toBeTruthy();
@@ -209,4 +209,18 @@ test('niepotwierdzony zapis: 503 z zakazem ponawiania w ciemno i bez szczegół�
         expect(res.status).toHaveBeenCalledWith(503);
         expect(res.send).toHaveBeenCalledWith({ errorMessage: expect.stringContaining('Nie ponawiaj zapisu w ciemno') });
     }
+});
+
+test('Odbiory mają własny kontekst i dokumenty, wymagają prawa zapisu i nie przyjmują protokołu Startu', async () => {
+    const area = 'takeover';
+    const reply = { ...context, revision: 3, canPropose: true, procedure: null, proposals: { latest: null } };
+    const reasons = ['Sprawdź powiązania folderów.'];
+    const mapping = await run({area, params:{offset:'0'}, status:422, reply:{reasons}});
+    expect(mapping.res.status).toHaveBeenCalledWith(422);
+    expect(mapping.res.send).toHaveBeenCalledWith(expect.objectContaining({reasons}));
+    expect((await run({area, reply})).res.send).toHaveBeenCalledWith(reply);
+    expect((await run({area, reply: list, params: {offset:'0'}})).res.send).toHaveBeenCalledWith(list);
+    expect((await post({area})).send.mock.calls[0][0]).toBe(base.replace('/start/', '/takeover/') + '/proposals');
+    for (const result of [await post({area, who:{personAgentPsDb:'ro'}}), await post({area, enabled:false}),
+        await post({area, sent:{...proposal, payload:{kind:'protocol'}}})]) expect(result.send).not.toHaveBeenCalled();
 });

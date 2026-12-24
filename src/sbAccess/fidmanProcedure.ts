@@ -77,12 +77,13 @@ async function refusalReasons(upstream: globalThis.Response): Promise<string[]> 
     }
 }
 
-export function fidmanProcedure(deps: Dependencies) {
+export function fidmanProcedure(deps: Dependencies, area: 'start' | 'takeover' = 'start') {
     return async (req: Request, res: Response) => {
         res.setHeader('Cache-Control', 'no-store');
         const fail = (status: number, errorMessage: string, reasons?: string[]) =>
             res.status(status).send(reasons ? { errorMessage, reasons } : { errorMessage });
-        const deny = () => fail(403, 'Brak dostępu do Startu tej umowy. Sprawdź konto, rolę i uprawnienia w PS i FIDmanie.');
+        const takeover = area === 'takeover';
+        const deny = () => fail(403, takeover ? 'Brak dostępu do Odbiorów tej umowy.' : 'Brak dostępu do Startu tej umowy. Sprawdź konto, rolę i uprawnienia w PS i FIDmanie.');
         const who = req.session?.userData;
         const writing = req.method === 'POST';
         if ((!writing && req.method !== 'GET') || res.locals.authenticatedMachine !== true ||
@@ -97,6 +98,7 @@ export function fidmanProcedure(deps: Dependencies) {
         if (offset !== undefined && (writing || !page)) return deny();
 
         const sent = writing && req.is('application/json') ? draft(req.body) : undefined;
+        if (sent && takeover && sent.kind !== 'procedure') return fail(422, 'Odbiory wymagają propozycji procedure.');
         if (writing && !sent)
             return fail(422, 'Sprawdź format propozycji: baseRevision, previousVersion i payload rodzaju procedure, findings, protocol albo securities.');
         if (sent && Buffer.byteLength(sent.data) > maxBytes) return fail(413, 'Propozycja przekracza 256 KiB.');
@@ -106,7 +108,7 @@ export function fidmanProcedure(deps: Dependencies) {
             const { baseUrl, token } = deps.target();
             if (!token || baseUrl?.replace(/\/$/, '') !== origin) throw new Error('config');
             const upstream = await deps.send(
-                origin + '/api/ps-sync/start/' + id + (sent ? '/proposals' : page?.path ?? ''), {
+                origin + '/api/ps-sync/' + area + '/' + id + (sent ? '/proposals' : page?.path ?? ''), {
                     ...(sent ? { method: 'POST', body: sent.data } : { method: 'GET' }),
                     // Heroku ucina żądanie po 30 s; wcześniejsza odmowa zachowuje nasz komunikat o niepotwierdzonym zapisie.
                     redirect: 'error', signal: AbortSignal.timeout(25_000),
@@ -118,18 +120,23 @@ export function fidmanProcedure(deps: Dependencies) {
                     },
                 });
             const { status } = upstream;
+            if (page && status === 422) {
+                const reasons = await refusalReasons(upstream);
+                return fail(422, reasons.length ? 'Sprawdź powiązania dokumentów umowy w PS.' :
+                    'Nie można odczytać tego dokumentu. Użyj fileId i version z listy dla readable=true.', reasons.length ? reasons : undefined);
+            }
             if (!page && (status === 422 || (sent && status === 409))) {
                 const reasons = await refusalReasons(upstream);
                 if (status === 409)
-                    return fail(409, 'Start umowy albo propozycja zmieniły się. Odczytaj stan ponownie i porównaj przed kolejnym zapisem.', reasons);
-                return fail(422, sent ? 'FIDman odrzucił propozycję. Popraw wskazane miejsca.' : 'FIDman nie może podać Startu tej umowy.', reasons);
+                    return fail(409, 'Procedura albo propozycja zmieniły się. Odczytaj stan ponownie i porównaj przed kolejnym zapisem.', reasons);
+                return fail(422, sent ? 'FIDman odrzucił propozycję. Popraw wskazane miejsca.' : 'FIDman nie może podać procedury tej umowy.', reasons);
             }
             if (status !== 200) {
                 void upstream.body?.cancel().catch(() => undefined);
                 // 404 = trasa wyłączona w FIDmanie.
                 if (status === 403 || status === 404) return deny();
                 if (page && status === 409) return fail(409, 'Lista albo wersja dokumentu zmieniła się. Pobierz listę ponownie od 0.');
-                if (page && (status === 400 || status === 422))
+                if (page && status === 400)
                     return fail(422, 'Nie można odczytać tego dokumentu. Użyj fileId i version z listy dla readable=true.');
                 throw new Error('upstream');
             }
@@ -140,11 +147,18 @@ export function fidmanProcedure(deps: Dependencies) {
                 return res.send({ contractId: id, number: row.number, name: row.name, ...documentPage(page, row, startDocumentItem) });
             }
             const body = await readDocumentBody(upstream, sent ? maxBytes : maxStartBytes);
+            if (takeover && !sent) {
+                const row = checkedContext(body, id, ['revision', 'canPropose', 'procedure', 'proposals']);
+                if (!counter(row.revision) || typeof row.canPropose !== 'boolean' ||
+                    (row.procedure !== null && !object(row.procedure)) || !exactKeys(row.proposals, ['latest']) ||
+                    (row.proposals.latest !== null && !object(row.proposals.latest))) throw new Error('takeover');
+                return res.send(row);
+            }
             return res.send(sent ? saved(body, id, sent) : startState(body, id));
         } catch {
             return fail(503, writing
-                ? 'Nie można potwierdzić zapisu propozycji. Nie ponawiaj zapisu w ciemno: najpierw odczytaj Start umowy i sprawdź proposals.latest.'
-                : 'Nie udało się potwierdzić danych Startu umowy z FIDmana. Zatrzymaj odczyt.');
+                ? 'Nie można potwierdzić zapisu propozycji. Nie ponawiaj zapisu w ciemno: najpierw odczytaj procedurę i sprawdź proposals.latest.'
+                : 'Nie udało się potwierdzić danych procedury z FIDmana. Zatrzymaj odczyt.');
         }
     };
 }

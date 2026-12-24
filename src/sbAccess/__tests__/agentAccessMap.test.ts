@@ -92,8 +92,8 @@ describe('AGD-2: mapa dostępów agenta osoby', () => {
                 expect(system(map, 'fidman').state).toBe('ma');
                 expect(system(map, 'fidman').sentence).toContain('fidmanProcedure');
                 expect(system(map, 'fidman').sentence.includes('zapisać propozycję')).toBe(psDb === 'rw');
-                expect(routes(map)).toHaveLength(4);
-                expect(routes(map).filter(r => r.allowed)).toHaveLength(psDb === 'rw' ? 4 : 3);
+                expect(routes(map)).toHaveLength(8);
+                expect(routes(map).filter(r => r.allowed)).toHaveLength(psDb === 'rw' ? 8 : 6);
             }
             for (const map of [mapFor({ fidmanEnabled: false }), mapFor({ activeFidmanRole: 'ENVI_COOPERATOR' }),
                 mapFor({ activeFidmanRole: null }), mapFor({ hasAgentKey: false }), mapFor({}, 'none')]) {
