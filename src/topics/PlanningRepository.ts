@@ -30,9 +30,12 @@ export function meetingDay(today = warsawDay()): string {
     return new Date(Date.parse(weekEnd(today)) - 6 * 86_400_000).toISOString().slice(0, 10);
 }
 
+/** Na planowanie wchodzi umowa w trakcie i każda inna, która ma otwartą sprawę; inaczej sprawa zniknęłaby ze spotkania. */
+const PLANNED = '(co.Status = ? OR EXISTS (SELECT 1 FROM Topics ot WHERE ot.ContractId = co.Id AND ot.ClosedAt IS NULL))';
+
 /** Omówienia umów na planowaniu: jedno źródło dla trybu planowania i znacznika w Scrumboardzie. */
 export default class PlanningRepository {
-    /** Umowy w trakcie. Bez umów AQM, tak jak lista w Scrumboardzie. */
+    /** Umowy według PLANNED. Bez umów AQM, tak jak lista w Scrumboardzie. */
     static async load(day = meetingDay()): Promise<Planning> {
         const [rows, involved] = await Promise.all([q(
             `SELECT p.OurId AS projectOurId, p.Name AS projectName, p.Alias AS projectAlias, co.Id AS id, o.OurId AS ourId, co.Number AS number,
@@ -46,7 +49,7 @@ export default class PlanningRepository {
              LEFT JOIN OurContractsData related ON related.OurId = co.OurIdRelated
              LEFT JOIN ContractTypes ct ON ct.Id = co.TypeId
              LEFT JOIN PlanningReviews r ON r.ContractId = co.Id AND r.MeetingDay = ?
-             WHERE co.Status = ? AND NOT (o.Id IS NOT NULL AND COALESCE(ct.Name, '') LIKE '%AQM%')
+             WHERE ${PLANNED} AND NOT (o.Id IS NOT NULL AND COALESCE(ct.Name, '') LIKE '%AQM%')
              ORDER BY p.OurId, o.OurId IS NULL, o.OurId, co.Number, co.Id`,
             [day, day, Setup.ContractStatus.IN_PROGRESS]
         ), this.involved()]);
@@ -70,18 +73,18 @@ export default class PlanningRepository {
         };
     }
 
-    /** Osoby przy umowach w trakcie: koordynator i administrator, role po stronie Inżyniera, prowadzący sprawy, wykonawcy kroków i zadań. */
+    /** Osoby przy umowach z planowania: koordynator i administrator, role po stronie Inżyniera, prowadzący sprawy, wykonawcy kroków i zadań. */
     private static async involved(): Promise<{ contractId: number; personId: number; name: string }[]> {
         return q(
             `SELECT x.ContractId AS contractId, x.PersonId AS personId, CONCAT(p.Surname, ' ', p.Name) AS name
              FROM (
                 SELECT co.Id AS ContractId, COALESCE(o.ManagerId, related.ManagerId) AS PersonId FROM Contracts co
-                    LEFT JOIN OurContractsData o ON o.Id = co.Id LEFT JOIN OurContractsData related ON related.OurId = co.OurIdRelated WHERE co.Status = ?
+                    LEFT JOIN OurContractsData o ON o.Id = co.Id LEFT JOIN OurContractsData related ON related.OurId = co.OurIdRelated WHERE ${PLANNED}
                 UNION SELECT co.Id, COALESCE(o.AdminId, related.AdminId) FROM Contracts co
-                    LEFT JOIN OurContractsData o ON o.Id = co.Id LEFT JOIN OurContractsData related ON related.OurId = co.OurIdRelated WHERE co.Status = ?
-                UNION SELECT co.Id, r.PersonId FROM Roles r JOIN Contracts co ON co.Id = r.ContractId WHERE r.GroupName = 'Inżynier' AND co.Status = ?
+                    LEFT JOIN OurContractsData o ON o.Id = co.Id LEFT JOIN OurContractsData related ON related.OurId = co.OurIdRelated WHERE ${PLANNED}
+                UNION SELECT co.Id, r.PersonId FROM Roles r JOIN Contracts co ON co.Id = r.ContractId WHERE r.GroupName = 'Inżynier' AND ${PLANNED}
                 UNION SELECT co.Id, r.PersonId FROM Roles r JOIN Contracts co ON co.ProjectOurId = r.ProjectOurId
-                    WHERE r.ContractId IS NULL AND r.GroupName = 'Inżynier' AND co.Status = ?
+                    WHERE r.ContractId IS NULL AND r.GroupName = 'Inżynier' AND ${PLANNED}
                 UNION SELECT t.ContractId, t.LeadPersonId FROM Topics t WHERE t.ClosedAt IS NULL
                 UNION SELECT s.ContractId, s.PersonId FROM TopicSteps s WHERE s.Status = 'OPEN'
                 UNION SELECT m.ContractId, k.OwnerId FROM Tasks k JOIN Cases c ON c.Id = k.CaseId JOIN Milestones m ON m.Id = c.MilestoneId WHERE k.Status = ?

@@ -35,7 +35,7 @@ export default class TopicController {
     static async review(actor: Actor, input: unknown): Promise<Planning> {
         const { contractIds, state, note } = planningReview(input);
         const now = new Set((await PlanningRepository.load()).projects.flatMap((p) => p.contracts.map((c) => c.id)));
-        if (contractIds.some((id) => !now.has(id))) throw new TopicError(409, 'Umowa nie jest już w trakcie. Odśwież planowanie.');
+        if (contractIds.some((id) => !now.has(id))) throw new TopicError(409, 'Umowy nie ma już na planowaniu. Odśwież.');
         await PlanningRepository.save(contractIds, state, note, actor.personId);
         for (const contractId of contractIds)
             ScrumboardEvents.broadcast('contract-discussed-changed', { contractId, discussed: state === 'discussed', byPersonId: actor.personId });

@@ -27,6 +27,9 @@ test('osoby do filtra: tylko z umów na planowaniu, każda raz, z listą umów',
         { contractId: 2, personId: 8, name: 'Adam Jan' }, { contractId: 99, personId: 9, name: 'Spoza Planowania' },
     ] as any);
     const { people, projects } = await PlanningRepository.load('2026-12-21');
+    // Umowa nierozpoczęta albo archiwalna z otwartą sprawą też wchodzi: na listę i do filtra osób (4 człony).
+    const sql = query.mock.calls.slice(-2).map((c) => String(c[0]).split('OR EXISTS (SELECT 1 FROM Topics').length - 1);
+    expect(sql).toEqual([1, 4]);
     expect(people).toEqual([{ id: 8, name: 'Adam Jan' }, { id: 7, name: 'Zet Anna' }]);
     expect(projects[0].contracts.map((c) => [c.id, c.coordinatorId, c.personIds])).toEqual([[1, 7, [7, 8]], [2, null, [8]]]);
 });
