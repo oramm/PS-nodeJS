@@ -13,6 +13,8 @@ export type PlanningContract = {
     note: string | null;
     /** Ostatnie omówienie przed tym tygodniem. */
     lastDiscussed: string | null;
+    /** Prowadzone (niezamknięte) sprawy umowy. */
+    topicCount: number;
     /** Koordynator umowy; przy umowie wykonawcy koordynator powiązanej umowy ENVI. */
     coordinatorId: number | null;
     /** Wszyscy, którzy mają tu coś do omówienia, razem z koordynatorem. */
@@ -36,6 +38,7 @@ export default class PlanningRepository {
             `SELECT p.OurId AS projectOurId, p.Name AS projectName, p.Alias AS projectAlias, co.Id AS id, o.OurId AS ourId, co.Number AS number,
              co.Name AS name, co.Alias AS alias, r.State AS state, r.Note AS note,
              COALESCE(o.ManagerId, related.ManagerId) AS coordinatorId,
+             (SELECT COUNT(*) FROM Topics t WHERE t.ContractId = co.Id AND t.ClosedAt IS NULL) AS topicCount,
              (SELECT DATE_FORMAT(MAX(x.DiscussedOn), '%Y-%m-%d') FROM PlanningReviews x WHERE x.ContractId = co.Id AND x.MeetingDay < ?) AS lastDiscussed
              FROM Contracts co
              JOIN Projects p ON p.OurId = co.ProjectOurId
