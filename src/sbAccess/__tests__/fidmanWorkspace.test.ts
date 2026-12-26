@@ -15,7 +15,7 @@ const user = {isPersonAgent:true, enviId:22, systemRoleName:'ENVI_EMPLOYEE', per
 const params = {kind:'tender', id:'48', section:'tender', offset:'30'};
 
 async function run(changes: {
-    query?:Partial<typeof params>; who?:Partial<typeof user>; enabled?:boolean; machine?:boolean;
+    query?:Partial<typeof params>; who?:Partial<typeof user>; enabled?:boolean; eag?:boolean; machine?:boolean;
     method?:string; body?:unknown; status?:number; baseUrl?:string; key?:string;
 } = {}) {
     const req = {
@@ -28,7 +28,8 @@ async function run(changes: {
     const send = jest.fn(async (_url: unknown, _options?:RequestInit) =>
         new Response(JSON.stringify(changes.body??page),{status:changes.status??200}));
     const target = () => ({baseUrl:changes.baseUrl??'https://nowy.fidman.eu',token:'test-only'});
-    await fidmanWorkspace({enabled:async id=>id===22&&(changes.enabled??true), send, target})(req,res as unknown as ExpressResponse);
+    await fidmanWorkspace({enabled:async id=>id===22&&(changes.enabled??true),
+        eagEnabled:async id=>id===22&&(changes.eag??true), send, target})(req,res as unknown as ExpressResponse);
     return {res,send};
 }
 
@@ -98,6 +99,17 @@ test('raport o postępie: własne ID, własna sekcja i stały zestaw pól',async
     for(const change of [{id:'0'},{kind:'contract'},{kind:'tender'},{section:'reports'},{section:'cards'},{section:'tender'}])
         expect((await run({query:{...query,...change},body})).send).not.toHaveBeenCalled();
     expect((await run({query,body:{...body,items:[{...item,content:'x'}]}})).res.status).toHaveBeenCalledWith(503);
+});
+
+test('odebrane EAG zamyka tylko raporty o postępie',async()=>{
+    const reports=[{kind:'report',id:'12',section:'report',offset:'0'},{kind:'contract',id:'147',section:'reports',offset:'0'}];
+    for(const query of reports){
+        const {res,send}=await run({query,eag:false});
+        expect(send).not.toHaveBeenCalled();
+        expect(res.status).toHaveBeenCalledWith(403);
+    }
+    expect((await run({eag:false})).res.send).toHaveBeenCalledWith(page);
+    expect((await run({query:{kind:'contract',id:'147',section:'cards',offset:'0'},eag:false})).send).toHaveBeenCalledTimes(1);
 });
 
 test('katalog umów wymaga contract i zera, pozostałe sekcje dodatniego ID',async()=>{

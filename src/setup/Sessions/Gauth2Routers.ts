@@ -55,7 +55,7 @@ async function activeFidmanAccount(id: number) {
 }
 
 app.get('/fidmanWorkspace/:kind/:id/:section/:offset', fidmanWorkspace({
-    enabled: activeFidmanAccount, target: () => Setup.FidmanSync, send: (...args) => fetch(...args),
+    enabled: activeFidmanAccount, eagEnabled: eagFidmanAccount, target: () => Setup.FidmanSync, send: (...args) => fetch(...args),
 }));
 
 const procedureFor = (area: 'start' | 'takeover') => fidmanProcedure({

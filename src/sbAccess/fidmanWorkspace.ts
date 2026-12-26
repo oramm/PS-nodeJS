@@ -29,6 +29,8 @@ export function workspaceRoleEnabled(role?: string | null): boolean {
 
 interface Dependencies {
     enabled: (personId: number) => Promise<boolean>;
+    /** Raporty o postępie: dodatkowo nieodebrane EAG. */
+    eagEnabled: (personId: number) => Promise<boolean>;
     target: () => { baseUrl?: string; token?: string };
     send: typeof fetch;
 }
@@ -85,7 +87,8 @@ export function fidmanWorkspace(deps: Dependencies) {
             !Object.prototype.hasOwnProperty.call(fields, section) ||
             !(section === 'tender' || section === 'report' ? kind === section : kind === 'contract')) return deny();
         try {
-            if (!(await deps.enabled(who.enviId))) return deny();
+            const enabled = section === 'report' || section === 'reports' ? deps.eagEnabled : deps.enabled;
+            if (!(await enabled(who.enviId))) return deny();
             const { baseUrl, token } = deps.target();
             const origin = 'https://nowy.fidman.eu';
             if (!token || baseUrl?.replace(/\/$/, '') !== origin) throw new Error('config');
