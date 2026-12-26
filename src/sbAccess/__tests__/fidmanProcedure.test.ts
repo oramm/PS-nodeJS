@@ -160,6 +160,10 @@ test('propozycja: przekazana bez zmian, potwierdzona zgodnie z wysłaną', async
     const findings = { ...proposal, payload: { kind: 'findings', findings: [] } };
     expect((await post({ sent: findings, reply: { ...saved, kind: 'findings' } })).res.send)
         .toHaveBeenCalledWith({ ...saved, kind: 'findings' });
+    // Terminy raportu mają w FIDmanie własną kolejkę, więc numer propozycji nie musi iść zaraz po previousVersion.
+    const terms = { baseRevision: 0, previousVersion: 0, payload: { kind: 'reportTerms', values: {}, quotes: {}, notes: [], sources: [] } };
+    const termsSaved = { ...saved, version: 9, baseRevision: 0, kind: 'reportTerms' };
+    expect((await post({ sent: terms, reply: termsSaved })).res.send).toHaveBeenCalledWith(termsSaved);
     for (const input of [{ json: false }, ...[undefined, null, [], {}, { ...proposal, approve: true }, { ...proposal, baseRevision: '3' },
         { ...proposal, previousVersion: -1 }, { ...proposal, payload: null }, { ...proposal, payload: { kind: 'approve' } }]
         .map(sent => ({ sent }))]) {

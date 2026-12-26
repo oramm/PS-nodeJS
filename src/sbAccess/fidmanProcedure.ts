@@ -6,7 +6,7 @@ const origin = 'https://nowy.fidman.eu';
 const maxBytes = 262_144;
 /** Odczyt Startu mieści procedurę, protokoły i propozycje, więc bywa większy niż pojedynczy zapis. */
 const maxStartBytes = 1_048_576;
-const proposalKinds: unknown[] = ['procedure', 'findings', 'protocol', 'securities'];
+const proposalKinds: unknown[] = ['procedure', 'findings', 'protocol', 'securities', 'reportTerms'];
 
 /** Start umowy: osobny wyłącznik. Które umowy i czy wolno proponować, rozstrzyga FIDman przy każdym żądaniu. */
 export function procedureRoleEnabled(role?: string | null): boolean {
@@ -100,7 +100,7 @@ export function fidmanProcedure(deps: Dependencies, area: 'start' | 'takeover' =
         const sent = writing && req.is('application/json') ? draft(req.body) : undefined;
         if (sent && takeover && sent.kind !== 'procedure') return fail(422, 'Odbiory wymagają propozycji procedure.');
         if (writing && !sent)
-            return fail(422, 'Sprawdź format propozycji: baseRevision, previousVersion i payload rodzaju procedure, findings, protocol albo securities.');
+            return fail(422, 'Sprawdź format propozycji: baseRevision, previousVersion i payload rodzaju procedure, findings, protocol, securities albo reportTerms.');
         if (sent && Buffer.byteLength(sent.data) > maxBytes) return fail(413, 'Propozycja przekracza 256 KiB.');
 
         try {
