@@ -14,7 +14,9 @@ const fields: Record<string, readonly string[]> = {
     subcontractors: ['name', 'state'],
     cards: ['itemId', 'cardNum', 'versionNum', 'state'],
     takeover: ['name', 'kind', 'party', 'status', 'actual'],
+    reports: ['id', 'month', 'number', 'state', 'acceptedOn'],
     tender: ['reference', 'name', 'state', 'projectNumber'],
+    report: ['row', 'part', 'subject', 'field', 'value', 'source'],
 };
 
 export function enviRole(role?: string | null): boolean {
@@ -81,7 +83,7 @@ export function fidmanWorkspace(deps: Dependencies) {
         if (!validId ||
             !/^(0|[1-9]\d{0,9})$/.test(offset) || Number(offset) > 2147483647 ||
             !Object.prototype.hasOwnProperty.call(fields, section) ||
-            !(kind === 'contract' && section !== 'tender' || kind === 'tender' && section === 'tender')) return deny();
+            !(section === 'tender' || section === 'report' ? kind === section : kind === 'contract')) return deny();
         try {
             if (!(await deps.enabled(who.enviId))) return deny();
             const { baseUrl, token } = deps.target();

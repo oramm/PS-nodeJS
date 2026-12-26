@@ -85,6 +85,21 @@ test('błędny kontekst i nadmiarowe dane nie trafiają do odpowiedzi',async()=>
     }
 });
 
+test('raport o postępie: własne ID, własna sekcja i stały zestaw pól',async()=>{
+    const query={kind:'report',id:'12',section:'report',offset:'0'};
+    const item={row:1,part:'Raport',subject:null,field:'Okres',value:'2026-11-01 – 2026-11-30',source:null};
+    const body={...query,id:12,offset:0,total:1,items:[item]};
+    const {send,res}=await run({query,body});
+    expect(send).toHaveBeenCalledWith('https://nowy.fidman.eu/api/ps-sync/workspace/report/12/report/0',
+        expect.objectContaining({method:'GET'}));
+    expect(res.send).toHaveBeenCalledWith(body);
+    const list={kind:'contract',id:147,section:'reports',offset:0,total:1,items:[{id:12,month:'2026-11',number:null,state:'szkic',acceptedOn:null}]};
+    expect((await run({query:{kind:'contract',id:'147',section:'reports',offset:'0'},body:list})).res.send).toHaveBeenCalledWith(list);
+    for(const change of [{id:'0'},{kind:'contract'},{kind:'tender'},{section:'reports'},{section:'cards'},{section:'tender'}])
+        expect((await run({query:{...query,...change},body})).send).not.toHaveBeenCalled();
+    expect((await run({query,body:{...body,items:[{...item,content:'x'}]}})).res.status).toHaveBeenCalledWith(503);
+});
+
 test('katalog umów wymaga contract i zera, pozostałe sekcje dodatniego ID',async()=>{
     const query={kind:'contract',id:'0',section:'directory',offset:'30'};
     const item={id:123,number:'K/1',name:'Obiekt',project:null};
