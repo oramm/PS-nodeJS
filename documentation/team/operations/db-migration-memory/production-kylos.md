@@ -2,6 +2,9 @@
 
 Live schema is the source of truth; this is a dated verification record.
 
+- 2026-12-27 (kolejka „Do przejrzenia” na ekranie Pisma, Claude, zgoda wlasciciela w czacie): oczekiwala dokladnie 1 migracja `src/letters/migrations/012_mail_reviewed.sql`. Runner apply, `verify` PASS (repo 130, pending 0, drift 0). SHA256 9ee982c795ebe2793822840b4b0439fe76638a0d0f191dcca965eac9f0fb125a.
+- Backup: C:/systems-dev/ps-envi/backups/pre-pisma-012_20261227.sql (pelna baza, 154 tabele, Dump completed; odtworzenia nie probowano). Rollback: stary kod; kolumny sa addytywne, zostawic.
+
 - 2026-12-27 (wybor skrzynek pobieranych automatycznie, Claude, zgoda wlasciciela w czacie): oczekiwala dokladnie 1 migracja `src/mailboxes/migrations/005_auto_sync.sql`. Runner apply 09:30:50 UTC, 180 ms, `verify` PASS (repo 126, pending 0, drift 0). SHA256 de1f1b59a2b42f0ff355a965d7316b7e72e07e27777ffa7bfb703e34ee6cf9d3.
 - Backup: C:/systems-dev/ps-envi/backups/pre-poczta-auto-005_20261227.sql (pelna baza, 149 tabel, Dump completed; odtworzenia nie probowano). Rollback: ustawic MAIL_SYNC_MAILBOX_IDS wedlug kolumny, potem stary kod; kolumna jest addytywna, zostawic.
 
