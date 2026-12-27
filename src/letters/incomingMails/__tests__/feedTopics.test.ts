@@ -27,6 +27,10 @@ test('przypisany mail pociąga swój wątek i odpowiedź wysłaną z PS razem z 
 test('przypisany mail, z którego powstało pismo, przypisuje pismo', () => {
     expect(reasons([letter(1, {}, {}, 7), mail(7, 'a')], [link(3, { mailId: 7 })])).toMatchObject({ 'letter:1': '3:DIRECT' });
 });
+test('odpowiedź na pismo jest mocniejszym powodem niż wspólna sprawa rejestrowa', () => {
+    expect(reasons([letter(1, { cases: '70' }), letter(2, { cases: '70', related: 'P-1' }, { isOur: 1 })], [link(3, { letterId: 1 }), link(3, { caseId: 70 })]))
+        .toEqual({ 'letter:1': '3:DIRECT', 'letter:2': '3:REPLY' });
+});
 test('wspólna sprawa rejestrowa i dwie sprawy naraz; mocniejszy powód wygrywa', () => {
     expect(reasons([letter(1, { cases: '70,71' }), mail(7, 'a', { cases: 71 })], [link(3, { letterId: 1 }), link(3, { caseId: 70 }), link(4, { caseId: 71 })]))
         .toEqual({ 'letter:1': '3:DIRECT 4:CASE', 'mail:7': '4:CASE' });

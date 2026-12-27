@@ -143,7 +143,7 @@ export const AGENT_ROUTE_TABLE: readonly AgentRouteRow[] = [
     ['GET', '/v2/favorite-projects', 'odczyt', 'Pokazuje ulubione projekty osoby.'],
     ['PUT', '/v2/favorite-projects/:projectOurId', 'zamkniete', 'Ulubione projekty zaznacza osoba, nie agent.'],
     ['DELETE', '/v2/favorite-projects/:projectOurId', 'zamkniete', 'Ulubione projekty odznacza osoba, nie agent.'],
-    ['GET', '/v2/topics/board', 'odczyt', 'Tablica spraw projektów: ?projects=OurId,OurId (closed=all daje też starsze zamknięte).'],
+    ['GET', '/v2/topics/board', 'odczyt', 'Tablica spraw projektów: ?projects=OurId,OurId (closed=all daje też starsze zamknięte) albo ?projects=all, czyli cała firma.'],
     ['GET', '/v2/topics/:id', 'odczyt', 'Jedna sprawa z tablicy: kroki, pisma, sprawy PS, relacje, historia.'],
     ['POST', '/v2/topics', 'zapis', 'Zakłada sprawę na tablicy. Podaj requestId; przy ponowieniu ten sam.'],
     ['PUT', '/v2/topics/:id', 'zapis', 'Zmienia sprawę (version wymagane; caseIds, letterIds, relations to pełne listy).'],

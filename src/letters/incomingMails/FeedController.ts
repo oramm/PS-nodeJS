@@ -95,10 +95,12 @@ async function readFeed(user: UserData, scope: ProjectScope | undefined, q: Feed
     if (byTopic && !TOPIC_ROLES.includes(user.systemRoleName)) throw new ForbiddenError();
     const [rows, links] = await Promise.all([feedCandidates(user, scope, ids, pilot, q), byTopic ? topicLinks() : undefined]);
     const topics = links && assignTopics(rows, links);
+    // shortcut: wiersz niesie jeden wynik wszystkich kryteriów, więc sprawa zastępuje umowę tylko wtedy, gdy umowa jest jedynym; rozdzielić, gdy ekran doda inne.
+    const onlyContract = q.contractId && !(q.caseId || q.projectOurId || q.dateFrom || q.dateTo || q.statuses?.length || q.entityIds?.length || q.documentation);
     if (topics) for (const row of rows) {
         const own = topics.get(candidateKey(row)) ?? [];
         // Przypisanie do sprawy jest dowodem umowy także dla maila ze skrzynki projektu.
-        if (q.contractId && own.some(topic => topic.contractId === q.contractId)) row.inScope = 1;
+        if (onlyContract && own.some(topic => topic.contractId === q.contractId)) row.inScope = 1;
         if (q.topicId ? !own.some(topic => topic.id === q.topicId) : q.topics === 'ANY' ? !own.length : q.topics === 'NONE' && own.length) row.inScope = 0;
     }
     const hasMail = ids.length > 0;

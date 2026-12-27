@@ -10,7 +10,8 @@ const MAX_TEXT = 10_000;
 const MAX_PHOTOS = 4;
 const MAX_PHOTO = 1_500_000;
 const PAGE = 50;
-const MAX_PAGE = 500;
+// shortcut: ekran doczytuje starsze, prosząc o dłuższą listę; przejść na strony z `before`, gdy projekt zbliży się do tylu notatek.
+const MAX_PAGE = 2000;
 const fail = (message: string) => new TopicError(400, message);
 const noPlace = () => new TopicError(404, 'Nie ma takiego projektu, umowy albo sprawy.');
 

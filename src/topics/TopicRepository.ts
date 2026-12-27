@@ -193,6 +193,13 @@ export default class TopicRepository {
     static async setItem(topicId: number, item: TopicItem, conn: Conn) {
         const [table, column] = item.kind === 'letter' ? ['Topics_Letters', 'LetterId'] : ['Topics_Mails', 'IncomingMailId'];
         await q(item.assigned ? `INSERT IGNORE INTO ${table} (TopicId, ${column}) VALUES (?, ?)` : `DELETE FROM ${table} WHERE TopicId = ? AND ${column} = ?`, [topicId, item.id], conn);
+        // Pismo bywa w sprawie przez swój mail, przypisany, zanim je z niego zarejestrowano.
+        if (item.kind === 'letter' && !item.assigned)
+            await q('DELETE x FROM Topics_Mails x JOIN Letters l ON l.IncomingMailId = x.IncomingMailId WHERE x.TopicId = ? AND l.Id = ?', [topicId, item.id], conn);
+    }
+
+    static async mailReadable(mailId: number, mailboxIds: number[], conn: Conn): Promise<boolean> {
+        return mailboxIds.length > 0 && (await q('SELECT 1 FROM MailboxMessages WHERE IncomingMailId = ? AND MailboxId IN (?) LIMIT 1', [mailId, mailboxIds], conn)).length > 0;
     }
 
     /** Mail należy do projektu przez skrzynkę, sprawę PS albo pismo, którego dotyczy; liczą się tylko skrzynki, które osoba może czytać. */
@@ -261,6 +268,10 @@ export default class TopicRepository {
         );
     }
 
+    static async allProjects(): Promise<string[]> {
+        return (await q('SELECT OurId AS ourId FROM Projects')).map((row: { ourId: string }) => row.ourId);
+    }
+
     /** Stała liczba zapytań (8), niezależnie od liczby spraw, kroków i pism. */
     static async loadBoard(projectOurIds: string[]): Promise<BoardData> {
         const inProjects = 'co.ProjectOurId IN (?)';
@@ -276,9 +287,11 @@ export default class TopicRepository {
             q(`${TOPIC_SELECT} JOIN Contracts co ON co.Id = t.ContractId WHERE ${inProjects} ORDER BY t.Id`, [projectOurIds]),
             q(
                 `SELECT x.TopicId AS topicId, x.CaseId AS caseId, NULL AS letterId FROM Topics_Cases x ${topicJoin} WHERE ${inProjects}
-                 UNION ALL
-                 SELECT x.TopicId, NULL, x.LetterId FROM Topics_Letters x ${topicJoin} WHERE ${inProjects}`,
-                [projectOurIds, projectOurIds]
+                 UNION
+                 SELECT x.TopicId, NULL, x.LetterId FROM Topics_Letters x ${topicJoin} WHERE ${inProjects}
+                 UNION
+                 SELECT x.TopicId, NULL, l.Id FROM Topics_Mails x JOIN Letters l ON l.IncomingMailId = x.IncomingMailId ${topicJoin} WHERE ${inProjects}`,
+                [projectOurIds, projectOurIds, projectOurIds]
             ),
             q(
                 `SELECT r.FromTopicId AS fromTopicId, r.ToTopicId AS toTopicId, r.Kind AS kind, f.Title AS fromTitle, tt.Title AS toTitle

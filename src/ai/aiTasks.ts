@@ -19,6 +19,7 @@ export const AI_TASKS: Record<AiTask, { name: string; models: Model[] }> = {
 };
 export const OFF = 'off';
 /** Wspólny limit czynności z tej listy; Pomoc ma własny. Po jego wyczerpaniu notatki działają dalej, tylko bez modelu. */
+// shortcut: równoczesne wywołania mogą przekroczyć limit o swój koszt (po kilka centów); rezerwować koszt z góry, gdy dojdą drogie czynności.
 export const MONTHLY_LIMIT_USD = 10;
 
 /** Czynność jest wyłączona, bez klucza albo po limicie: to stan do pokazania osobie, nie awaria. */

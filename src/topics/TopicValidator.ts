@@ -123,9 +123,10 @@ const stepRules = {
 };
 
 export default class TopicValidator {
-    static projects(query: unknown): { ourIds: string[]; allClosed: boolean } {
+    static projects(query: unknown): { ourIds: string[] | 'ALL'; allClosed: boolean } {
         const q = (query || {}) as Body;
-        if (typeof q.projects !== 'string') throw fail('Podaj projects=OurId,OurId.');
+        if (q.projects === 'all') return { ourIds: 'ALL', allClosed: false };
+        if (typeof q.projects !== 'string') throw fail('Podaj projects=OurId,OurId albo projects=all.');
         const ourIds = Array.from(new Set(q.projects.split(',').map((s) => s.trim()).filter(Boolean)));
         if (!ourIds.length || ourIds.length > MAX_PROJECTS || ourIds.some((s) => s.length > 40))
             throw fail(`Podaj od 1 do ${MAX_PROJECTS} projektów.`);

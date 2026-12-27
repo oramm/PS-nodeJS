@@ -6,6 +6,7 @@ import type { Candidate } from './feedPage';
 export type TopicLink = { topicId: number; title: string; contractId: number; closed: boolean; letterId: number | null; mailId: number | null; caseId: number | null };
 /** Dlaczego pozycja jest w sprawie: przypisana wprost, dotyczy jej pisma, ten sam wątek, odpowiada na jej pismo, wspólna sprawa rejestrowa. */
 export type TopicReason = 'DIRECT' | 'LETTER' | 'THREAD' | 'REPLY' | 'CASE';
+const STRENGTH: TopicReason[] = ['DIRECT', 'LETTER', 'THREAD', 'REPLY', 'CASE'];
 export type RowTopic = { id: number; title: string; contractId: number; closed: boolean; by: TopicReason };
 
 export async function topicLinks(): Promise<TopicLink[]> {
@@ -31,12 +32,12 @@ export function assignTopics(rows: Candidate[], links: TopicLink[]): Map<string,
     const byLetter = index('letterId'), byMail = index('mailId'), byCase = index('caseId');
     const found = new Map<string, Map<number, RowTopic>>();
     const of = (key: string) => [...(found.get(key)?.values() ?? [])];
-    // Pierwszy powód wygrywa, więc wołamy od najmocniejszego.
     const add = (r: Candidate, topics: (TopicLink | RowTopic)[] = [], by: TopicReason) => {
         const own = found.get(candidateKey(r)) ?? new Map<number, RowTopic>();
         for (const topic of topics) {
             const id = 'topicId' in topic ? topic.topicId : topic.id;
-            if (!own.has(id)) own.set(id, { id, title: topic.title, contractId: topic.contractId, closed: topic.closed, by });
+            const known = own.get(id);
+            if (!known || STRENGTH.indexOf(by) < STRENGTH.indexOf(known.by)) own.set(id, { id, title: topic.title, contractId: topic.contractId, closed: topic.closed, by });
         }
         if (own.size) found.set(candidateKey(r), own);
     };

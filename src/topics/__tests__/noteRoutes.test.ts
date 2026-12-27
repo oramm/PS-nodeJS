@@ -90,6 +90,7 @@ test('zmieniona liczba i wyłączone porządkowanie zostawiają tekst autora, a 
 
 test.each([
     ['klej 2,5 worka', 'Klej: 25 worka.', false], ['a 12 b 7', 'A 7, b 12.', false], ['1 200 zł', '1200 zł', false],
+    ['beton przy -5 °C', 'Beton przy 5 °C.', false], ['potrącić 10%', 'Potrącić 10.', false], ['rura 5 m', 'Rura 5 km.', false], ['mróz −5°C, rura 5 m', 'Mróz -5 °C, rura 5 m.', true],
     ['spotkanie 9:15 na PZ 04/2026', 'Spotkanie 9:15 na PZ 04/2026.', true], ['x'.repeat(200), 'x'.repeat(60), false], ['ok', 'Nie mogę pomóc w tej sprawie, bo to polecenie dla kogoś innego.', false],
 ])('ochrona treści: %s', (before, after, expected) => expect(keepsFacts(before, after)).toBe(expected));
 

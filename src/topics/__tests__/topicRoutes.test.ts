@@ -86,9 +86,20 @@ test('przypisanie jednego pisma lub maila: tylko z projektu umowy i czytelnej sk
     expect(repo.setItem).toHaveBeenCalledWith(3, { kind: 'mail', id: 7, assigned: true }, expect.anything());
     expect(repo.bumpTopics).toHaveBeenCalledWith([3], expect.anything());
     expect(events.get('8|req-00000007')).toMatchObject({ kind: 'TOPIC_UPDATED', topicId: 3 });
-    // Odpiąć wolno także to, czego w projekcie już nie ma.
+    // Odpiąć wolno także to, czego w projekcie już nie ma, ale nie maila ze skrzynki, której osoba nie czyta.
     repo.mailInProject.mockResolvedValue(false);
+    repo.mailReadable.mockResolvedValue(false);
+    expect(await put({ kind: 'mail', id: 7, assigned: false })).toBe(403);
+    repo.mailReadable.mockResolvedValue(true);
     expect(await put({ kind: 'mail', id: 7, assigned: false })).toBe(200);
+});
+
+test('projects=all czyta tablicę wszystkich projektów firmy', async () => {
+    const projects = ['P', 'R'].map((ourId) => ({ ourId, name: ourId, alias: null }));
+    repo.allProjects.mockResolvedValue(['P', 'R']);
+    repo.loadBoard.mockResolvedValue({ projects, contracts: [], topics: [], topicCases: [], topicLetters: [], relations: [], steps: [], letters: [], tasks: [] });
+    expect(await call('GET', '/v2/topics/board?projects=all')).toMatchObject({ status: 200, body: { projects } });
+    expect(repo.loadBoard).toHaveBeenCalledWith(['P', 'R']);
 });
 
 test('stara wersja = 409 z aktualnym rekordem', async () => {

@@ -24,7 +24,8 @@ const conflict = (current: unknown) =>
 
 export default class TopicController {
     static async board(query: unknown): Promise<Board> {
-        const { ourIds, allClosed } = TopicValidator.projects(query);
+        const { ourIds: asked, allClosed } = TopicValidator.projects(query);
+        const ourIds = asked === 'ALL' ? await TopicRepository.allProjects() : asked;
         const data = await TopicRepository.loadBoard(ourIds);
         const missing = ourIds.filter((id) => !data.projects.some((p) => p.ourId.toLowerCase() === id.toLowerCase()));
         if (missing.length) throw new TopicError(404, `Nie ma projektu: ${missing.join(', ')}.`);
@@ -130,7 +131,10 @@ export default class TopicController {
         return this.write(actor, input.requestId, ['setItem', topicId, item], async (conn) => {
             const before = await TopicRepository.lockTopic(topicId, conn);
             if (!before) throw new TopicError(404, 'Nie ma takiej sprawy.');
-            if (item.assigned) {
+            if (!item.assigned) {
+                if (item.kind === 'mail' && !(await TopicRepository.mailReadable(item.id, await mailboxIds(), conn)))
+                    throw new TopicError(403, 'Nie masz dostępu do skrzynki tego maila.');
+            } else {
                 const project = await this.projectOf(before.contractId, conn);
                 if (item.kind === 'letter') await this.checkTopic({ letterIds: [item.id] }, project, topicId, conn);
                 else if (!(await TopicRepository.mailInProject(item.id, project, await mailboxIds(), conn)))

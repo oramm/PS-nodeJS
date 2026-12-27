@@ -76,10 +76,11 @@ export default class NoteRepository {
 
     /** Poprawka autora jest ostateczna: model już jej nie rusza. */
     static async update(id: number, version: number, body: string, place: (number | null)[]): Promise<boolean> {
+        // Stan przed treścią: baza liczy przypisania po kolei, więc po `Body = ?` porównywałaby już nowy tekst z nim samym.
         const result = await q(
-            `UPDATE WorkNotes SET Body = ?, ProjectId = ?, ContractId = ?, TopicId = ?, TidyState = IF(TidyState = 'PENDING' AND Body = ?, 'PENDING', 'KEPT'),
+            `UPDATE WorkNotes SET TidyState = IF(TidyState = 'PENDING' AND Body = BINARY ?, 'PENDING', 'KEPT'), Body = ?, ProjectId = ?, ContractId = ?, TopicId = ?,
              Version = Version + 1, UpdatedAt = CURRENT_TIMESTAMP WHERE Id = ? AND Version = ?`,
-            [body, ...place, body, id, version]
+            [body, body, ...place, id, version]
         );
         return result.affectedRows === 1;
     }
