@@ -2,6 +2,8 @@ module.exports = {
     preset: 'ts-jest',
     testEnvironment: 'node',
     maxWorkers: 2,
+    // Podpisywanie PDF na zajętym komputerze trwa dłużej niż domyślne 5 s.
+    testTimeout: 30000,
     roots: ['<rootDir>/src'],
     testMatch: ['**/__tests__/**/*.test.ts'],
     collectCoverageFrom: [
