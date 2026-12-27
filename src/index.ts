@@ -349,6 +349,8 @@ const corsOptions = {
     origin: [...FRONT_ORIGINS],
     optionsSuccessStatus: 200, // For legacy browser support
     credentials: true,
+    // Strona i serwer mają różne domeny: bez tego przeglądarka przed każdym zapytaniem pyta o zgodę osobną podróżą.
+    maxAge: 7200,
 };
 // Server-to-server only. No CORS, cookies, PS session or agent identity.
 app.post('/eagAccess/check', express.json({ limit: '1kb' }), checkEagAccess,

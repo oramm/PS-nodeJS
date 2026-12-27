@@ -79,13 +79,24 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
     const match = (...fields: string[]) => words.map(word =>
         '(' + fields.map(f => f + ' LIKE ' + mysql.escape('%' + escapeLike(word) + '%')).join(' OR ') + ')').join(' AND ') || '1';
     const boxMatch = q.caseId ? '0' : mailboxFilters(q).join(' AND ') || '1';
+    // Baza oddaje tylko to, z czego feedPage złoży listę: pasujące pisma i maile, ich koperty i kopie wysyłek.
+    // „Pokaż powiązane”, sprawy z tablicy i podgląd pisma potrzebują całego otoczenia.
+    const narrowed = !linked && !q.letterId;
+    const queued = q.filter === 'ATTENTION';
+    const letterAttention = (alias: string) => `(${alias}.IsOur=0 AND ${alias}.Status='Wymaga odpowiedzi' AND ${alias}.ReviewedAt IS NULL AND ${alias}.RegistrationDate>=CURDATE()-INTERVAL ${LETTER_QUEUE_DAYS} DAY)`;
+    // Warunek stoi w zbiorze pism, a nie dopiero na wyniku: inaczej każda lista składa najpierw cały rejestr.
+    const letterRows = [
+        q.letterId && mysql.format('Letters.Id=?', [q.letterId]),
+        narrowed && letterHit,
+        queued && `(${letterAttention('Letters')}${pilot.length ? ' OR Letters.IncomingMailId IN (SELECT Id FROM sentCopies)' : ''})`,
+    ].filter(Boolean).join(' AND ');
     // MariaDB liczy CTE od nowa przy każdym użyciu, a zbiór wszystkich pism jest najdroższy. Dlatego lista czyta
     // `accessibleLetters` raz, a maile i wysyłki dołączają `linkedLetters`: te same reguły, tylko pisma, na które coś wskazuje.
-    const letters = (name: string, join = '') => `${name}Hits AS (
+    const letters = (name: string, join = '', rows = '') => `${name}Hits AS (
         SELECT Letters.Id, MAX(${letterHit}) hit,
             MIN(Contracts.Id) contractId, MIN(Cases.Id) caseId, ${linked ? 'GROUP_CONCAT(DISTINCT Cases.Id)' : 'NULL'} caseIds
         ${access.from} ${join}
-        WHERE ${access.where}
+        WHERE ${access.where}${rows && ' AND ' + rows}
         GROUP BY Letters.Id
     ), ${name} AS (
         SELECT l.Id,l.ProjectId,l.IsOur,l.Number,l.Description,l.Status,l.RegistrationDate,l.CreationDate,
@@ -98,7 +109,12 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
         FROM Cases JOIN Milestones ON Milestones.Id=Cases.MilestoneId JOIN Contracts ON Contracts.Id=Milestones.ContractId
         JOIN CaseTypes ct ON ct.Id=Cases.TypeId LEFT JOIN Cases par ON par.Id=Cases.ParentCaseId
         WHERE ${makeProjectScopeCondition('Contracts.ProjectOurId', scope)}
-    )`, letters('accessibleLetters')];
+    )`];
+    if (pilot.length) ctes.push(`sentCopies AS (
+        SELECT IncomingMailId Id FROM MailDispatches WHERE IncomingMailId IS NOT NULL
+        UNION SELECT im.Id FROM MailDispatches d JOIN IncomingMails im ON im.MessageId=d.MessageId WHERE d.CopyState IN ('PENDING','FAILED')
+    )`);
+    ctes.push(letters('accessibleLetters', '', letterRows));
     if (ids.length) ctes.push(`pointed AS (
         SELECT Id FROM Letters WHERE IncomingMailId IS NOT NULL UNION SELECT RegardingLetterId FROM IncomingMails WHERE RegardingLetterId IS NOT NULL
         ${pilot.length ? ['LetterId', 'RegardingLetterId', 'RepliesToLetterId'].flatMap(field => [field, 'Trash' + field])
@@ -107,20 +123,6 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
     if (ids.length) ctes.push(`carried AS (
         SELECT IncomingMailId Id, MAX(hit) hit FROM linkedLetters WHERE IncomingMailId IS NOT NULL GROUP BY IncomingMailId
     )`);
-    if (pilot.length) ctes.push(`sentCopies AS (
-        SELECT IncomingMailId Id FROM MailDispatches WHERE IncomingMailId IS NOT NULL
-        UNION SELECT im.Id FROM MailDispatches d JOIN IncomingMails im ON im.MessageId=d.MessageId WHERE d.CopyState IN ('PENDING','FAILED')
-    )`);
-    // Baza oddaje tylko to, z czego feedPage złoży listę: pasujące pisma i maile, ich koperty i kopie wysyłek.
-    // „Pokaż powiązane”, sprawy z tablicy i podgląd pisma potrzebują całego otoczenia.
-    const narrowed = !linked && !q.letterId;
-    const queued = q.filter === 'ATTENTION';
-    const letterAttention = `(l.IsOur=0 AND l.Status='Wymaga odpowiedzi' AND l.ReviewedAt IS NULL AND l.RegistrationDate>=CURDATE()-INTERVAL ${LETTER_QUEUE_DAYS} DAY)`;
-    const letterRows = [
-        q.letterId && mysql.format('l.Id=?', [q.letterId]),
-        narrowed && 'l.hit',
-        queued && `(${letterAttention}${pilot.length ? ' OR l.IncomingMailId IN (SELECT Id FROM sentCopies)' : ''})`,
-    ].filter(Boolean).join(' AND ') || '1';
     const reviewed = (alias: string) => `'reviewedAt',CONCAT(LEFT(DATE_FORMAT(${alias}.ReviewedAt,'%Y-%m-%dT%H:%i:%s.%f'),23),'Z'),
                 'reviewedByName',IF(${alias}.ReviewedAt IS NULL,NULL,NULLIF(TRIM(CONCAT_WS(' ',rv.Name,rv.Surname)),''))`;
     // Osobno i raz: pozostałe części zapytania dołączają pisma kilkakrotnie, a szukanie jest najdroższe.
@@ -129,15 +131,16 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
         LEFT JOIN (SELECT LetterId, MAX(Id) Id FROM LetterEvents GROUP BY LetterId) lastEvent ON lastEvent.LetterId=Letters.Id
         LEFT JOIN LetterEvents ev ON ev.Id=lastEvent.Id LEFT JOIN Persons LastEventEditor ON LastEventEditor.Id=ev.EditorId
         WHERE ${access.where} AND ${register.makeAndConditions({ searchText: q.searchText })}
+            ${narrowed && (mine || q.dateFrom || q.dateTo || q.projectOurId || q.contractId || q.caseId) ? 'AND Letters.Id IN (SELECT Id FROM accessibleLettersHits)' : ''}
     )`);
     const links = (json: string) => linked ? `JSON_OBJECT(${json})` : 'NULL';
     const parts = [`SELECT 'letter' kind,l.Id id,l.hit inScope,${words.length ? 'txt.Id IS NOT NULL' : '1'} textMatch,NULL numberMatch,NULL sentAt,NULL hiddenBy,NULL hiddenByName,NULL hiddenAt,
-        ${ids.length ? 'l.IncomingMailId' : 'NULL'} mailId,NULL date,NULL thread,${letterAttention} attention,NULL active,NULL copyId,NULL carried,
+        ${ids.length ? 'l.IncomingMailId' : 'NULL'} mailId,NULL date,NULL thread,${letterAttention('l')} attention,NULL active,NULL copyId,NULL carried,
         JSON_OBJECT('number',l.Number,'description',l.Description,'status',l.Status,'isOur',l.IsOur+0,
             'registrationDate',DATE_FORMAT(l.RegistrationDate,'%Y-%m-%d'),'creationDate',DATE_FORMAT(l.CreationDate,'%Y-%m-%d'),
             ${reviewed('l')}) data,
         ${links("'cases',l.caseIds,'project',l.ProjectId,'contract',l.contractId,'related',l.RelatedLetterNumber,'response',l.ResponseIKNumber")} links
-        FROM accessibleLetters l LEFT JOIN Persons rv ON rv.Id=l.ReviewedBy ${words.length ? 'LEFT JOIN letterText txt ON txt.Id=l.Id' : ''} WHERE ${letterRows}`];
+        FROM accessibleLetters l LEFT JOIN Persons rv ON rv.Id=l.ReviewedBy ${words.length ? 'LEFT JOIN letterText txt ON txt.Id=l.Id' : ''}`];
     if (ids.length) {
         const mailText = match('im.Subject','im.Body','im.\`From\`','cp.ToText','cp.CcText','im.Attachments','work.Number','work.Description','ac.caseName','ac.typeName','ctx.txt','cp.projectOurId');
         const mailAttention = `(cp.Direction='IN' AND ac.Id IS NULL AND work.Id IS NULL AND im.ReviewedAt IS NULL AND im.Date>=cp.boxSince AND im.\`From\` NOT LIKE '%@envi.com.pl%'

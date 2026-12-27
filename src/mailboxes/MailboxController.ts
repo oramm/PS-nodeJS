@@ -225,9 +225,19 @@ export default class MailboxController {
      */
     static async readableMailboxIds(user?: UserData, check?: { conn: import('mysql2/promise').PoolConnection; id: number }): Promise<number[]> {
         if (!user?.enviId) return [];
-        const conn = check?.conn;
-        const box = check && await this.repository.get(check.id, conn, true);
-        const all = check ? (box ? [box] : []) : await this.repository.find();
+        if (!check) {
+            // Stoi przed każdą listą pism, a baza jest w innej sieci: pięć odczytów naraz to jedna podróż zamiast pięciu.
+            const access = new SbAccessRepository();
+            const [all, manages, account, record, rows] = await Promise.all([this.repository.find(), SbAccessController.canManage(user),
+                access.getPersonAccount(user.enviId), access.getByPersonId(user.enviId), this.repository.findWithAssignees(true)]);
+            if (manages) return all.map(m => m.id!);
+            if (!account?.isActive || NO_PROJECT_MAIL_ROLES.includes(account.systemRoleName as SystemRoleName)) return [];
+            const codes = new Set(personMailboxes(user.enviId, rows, record?.levels.mail ?? [], account.systemRoleName).map(m => m.code));
+            return all.filter(m => codes.has(m.code)).map(m => m.id!);
+        }
+        const { conn } = check;
+        const box = await this.repository.get(check.id, conn, true);
+        const all = box ? [box] : [];
         if (await SbAccessController.canManage(user, conn)) return all.map(m => m.id!);
         const account = await new SbAccessRepository().getPersonAccount(user.enviId, conn);
         if (!account?.isActive || NO_PROJECT_MAIL_ROLES.includes(account.systemRoleName as SystemRoleName)) return [];

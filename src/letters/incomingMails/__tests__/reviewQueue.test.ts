@@ -84,5 +84,12 @@ test('mail przypisany do sprawy z tablicy nie czeka w kolejce, a listy spraw nie
     query.mockClear();
     expect(await correspondenceFeed(user(), undefined, { topicId: 3 })).not.toHaveProperty('attentionCount');
     // Reguły spraw łączą pozycje między sobą, więc potrzebują wszystkich pism, nie tylko pasujących.
-    expect(query.mock.calls.map(([sql]) => sql as string).find(sql => sql.includes('accessibleLetters'))).not.toContain('WHERE l.hit');
+    const letters = (sql: string) => sql.match(/accessibleLettersHits AS \([^]*?GROUP BY Letters\.Id/)![0];
+    const topicSql = query.mock.calls.map(([sql]) => sql as string).find(sql => sql.includes('accessibleLetters'))!;
+    expect(letters(topicSql)).not.toContain('sentCopies');
+    expect(letters(topicSql).split('WHERE')[1]).not.toMatch(/Letters\.CreationDate|Wymaga odpowiedzi/);
+    // Kolejka zawęża pisma już przy ich zbieraniu, więc nie składa całego rejestru.
+    query.mockClear();
+    await correspondenceFeed(user(), undefined, { filter: 'ATTENTION' });
+    expect(letters(query.mock.calls[0][0]).split('WHERE').slice(1).join()).toContain("Letters.Status='Wymaga odpowiedzi'");
 });

@@ -35,6 +35,7 @@ test.each(['1201', 'null'])('POST JSON zachowuje tekst %s po wspólnym parserze'
         });
         expect(response.status).toBe(200);
         expect(await response.json()).toMatchObject({ rows: [] });
+        expect(response.headers.get('content-encoding')).toBe('gzip');
         expect(query.mock.calls[0][0]).toContain(`Letters.Number LIKE '%${searchText}%'`);
     } finally {
         server.close();

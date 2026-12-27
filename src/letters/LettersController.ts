@@ -86,17 +86,38 @@ export default class LettersController extends BaseController<
         scope?: ProjectScope
     ): Promise<Letter[]> {
         const instance = this.getInstance();
-        const letters = await instance.repository.find({
+        const found = instance.repository.find({
             orConditions,
             milestoneParentType,
             userData,
             scope,
         });
+        // Znane numery pism pozwalają pytać o sprawy i podmioty od razu; dołączamy je tylko do pism, które przeszły zakres.
+        const known = orConditions.length === 1 && orConditions[0].ids?.length ? orConditions[0].ids : undefined;
+        const early = known && this.associations(known, userData, scope);
+        early?.catch(() => undefined);
+        const letters = await found;
         if (!letters.length) return letters;
         const letterIds = letters
             .map((letter) => letter.id)
             .filter((id): id is number => id !== undefined);
-        const [cases, entities] = await Promise.all([
+        const [cases, entities] = await (early ?? this.associations(letterIds, userData, scope));
+        for (const letter of letters) {
+            letter._cases = cases
+                .filter((item) => item.letterId === letter.id)
+                .map((item) => item._case);
+            letter._entitiesMain = entities
+                .filter((item) => item.letterId === letter.id && item.letterRole === 'MAIN')
+                .map((item) => item._entity);
+            letter._entitiesCc = entities
+                .filter((item) => item.letterId === letter.id && item.letterRole === 'CC')
+                .map((item) => item._entity);
+        }
+        return letters;
+    }
+
+    private static associations(letterIds: number[], userData: UserData, scope?: ProjectScope) {
+        return Promise.all([
             LetterCaseAssociationsController.find({
                 letterIds,
                 scope,
@@ -110,18 +131,6 @@ export default class LettersController extends BaseController<
                 scope,
             }),
         ]);
-        for (const letter of letters) {
-            letter._cases = cases
-                .filter((item) => item.letterId === letter.id)
-                .map((item) => item._case);
-            letter._entitiesMain = entities
-                .filter((item) => item.letterId === letter.id && item.letterRole === 'MAIN')
-                .map((item) => item._entity);
-            letter._entitiesCc = entities
-                .filter((item) => item.letterId === letter.id && item.letterRole === 'CC')
-                .map((item) => item._entity);
-        }
-        return letters;
     }
 
     static async checkIncomingNumber(

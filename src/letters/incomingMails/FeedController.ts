@@ -105,17 +105,18 @@ export async function reviewLetter(user: UserData, scope: ProjectScope | undefin
 const queue = (q: FeedRequest): FeedRequest => ({ ...q, filter: 'ATTENTION', dateFrom: undefined, dateTo: undefined });
 
 async function readFeed(user: UserData, scope: ProjectScope | undefined, request: FeedRequest) {
-    const { ids, pilot } = await permissions(user, scope);
     const byTopic = request.topicId || request.topics;
     if (byTopic && !TOPIC_ROLES.includes(user.systemRoleName)) throw new ForbiddenError();
-    const projectOurIds = request.mine ? await myProjects(user.enviId, scope) : undefined;
+    // Baza jest w innej sieci niż serwer, więc każde pytanie po kolei to osobna podróż: niezależne idą razem.
+    const [{ ids, pilot }, projectOurIds, links] = await Promise.all([permissions(user, scope),
+        request.mine ? myProjects(user.enviId, scope) : undefined, byTopic ? topicLinks() : undefined]);
     const q = { ...(request.filter === 'ATTENTION' ? queue(request) : request), projectOurIds };
     // Listy sprawy i umowy z tablicy nie pokazują licznika kolejki.
     const counted = ids.length > 0 && !q.cursor && !q.related && !q.letterId && !byTopic;
     const main = feedCandidates(user, scope, ids, pilot, q);
     const waiting = counted && q.filter !== 'ATTENTION' ? feedCandidates(user, scope, ids, pilot, queue(q)) : undefined;
     waiting?.catch(() => undefined);
-    const [rows, links] = await Promise.all([main, byTopic ? topicLinks() : undefined]);
+    const rows = await main;
     const topics = links && assignTopics(rows, links);
     // shortcut: wiersz niesie jeden wynik wszystkich kryteriów, więc sprawa zastępuje umowę tylko wtedy, gdy umowa jest jedynym; rozdzielić, gdy ekran doda inne.
     const onlyContract = q.contractId && !(q.caseId || q.projectOurId || q.dateFrom || q.dateTo || q.statuses?.length || q.entityIds?.length || q.documentation);

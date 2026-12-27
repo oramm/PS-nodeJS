@@ -262,7 +262,7 @@ test('pismo po ID ma ten sam zakres i kopertę co LETTERS', async () => {
     boxes.mockResolvedValue([5]);
     query.mockResolvedValueOnce([letter(), mail()]).mockResolvedValueOnce([]).mockResolvedValueOnce([letter()]);
     await expect(feedLetter(user, scope, '1')).resolves.toEqual({ ...page([letter(), mail()], 'LETTERS').rows[0], drafts: [], regardingMails: [] });
-    expect(query.mock.calls[0][0]).toContain('WHERE l.Id=1');
+    expect(query.mock.calls[0][0]).toContain('AND Letters.Id=1');
     await expect(feedLetter(user, undefined, 2)).rejects.toMatchObject({ status: 404 });
     await expect(feedLetter(user, scope, 2)).rejects.toMatchObject({ status: 404 });
     await expect(feedLetter(user, scope, '0')).rejects.toMatchObject({ status: 400 });
