@@ -278,11 +278,11 @@ export default class TopicRepository {
         return (await q('SELECT OurId AS ourId FROM Projects')).map((row: { ourId: string }) => row.ourId);
     }
 
-    /** Stała liczba zapytań (8), niezależnie od liczby spraw, kroków i pism. */
+    /** Stała liczba zapytań (9), niezależnie od liczby spraw, kroków i pism. */
     static async loadBoard(projectOurIds: string[]): Promise<BoardData> {
         const inProjects = 'co.ProjectOurId IN (?)';
         const topicJoin = `JOIN Topics t ON t.Id = x.TopicId JOIN Contracts co ON co.Id = t.ContractId`;
-        const [projects, contracts, topics, links, relations, steps, letters, tasks] = await Promise.all([
+        const [projects, contracts, topics, links, relations, steps, letters, tasks, topicNotes] = await Promise.all([
             q('SELECT OurId AS ourId, Name AS name, Alias AS alias FROM Projects WHERE OurId IN (?) ORDER BY OurId', [projectOurIds]),
             q(
                 `SELECT co.Id AS id, co.ProjectOurId AS projectOurId, o.OurId AS ourId, co.Number AS number, co.Name AS name,
@@ -340,6 +340,7 @@ export default class TopicRepository {
                  WHERE ${inProjects} ORDER BY k.DeadLine IS NULL, k.DeadLine, k.Id`,
                 [projectOurIds]
             ),
+            q(`SELECT x.TopicId AS topicId, COUNT(*) AS count FROM WorkNotes x ${topicJoin} WHERE ${inProjects} GROUP BY x.TopicId`, [projectOurIds]),
         ]);
 
         // Pismo z kilkoma sprawami przychodzi w kilku wierszach; umową pisma jest pierwsza z nich.
@@ -371,6 +372,7 @@ export default class TopicRepository {
             steps: steps.map(stepRow),
             letters: Array.from(byLetter.values()),
             tasks: tasks.map((t: any) => ({ ...t, name: text(t.name), ownerName: text(t.ownerName) })),
+            topicNotes,
         };
     }
 

@@ -23,7 +23,7 @@ const ours = (id: number, status: string, extra: Partial<ProjectLetter> = {}) =>
 
 const build = (data: Partial<BoardData>) =>
     buildBoard({
-        projects: [], topics: [], topicCases: [], topicLetters: [], relations: [], steps: [], letters: [], tasks: [],
+        projects: [], topics: [], topicCases: [], topicLetters: [], relations: [], steps: [], letters: [], tasks: [], topicNotes: [],
         contracts: [{ id: 1, projectOurId: 'P', ourId: 'P.IK.01', number: null, name: 'Umowa', alias: null, status: 'W trakcie', gdFolderUrl: null, fidmanUrl: null, chatUrl: null }],
         ...data,
     }, TODAY);
@@ -48,8 +48,8 @@ test('kolumny: nasz ruch, ruch strony, oba, żaden i sam warunek', () => {
 
 test('pismo bez odpowiedzi daje nasz ruch i termin; z wysłaną odpowiedzią nie daje nic', () => {
     const data = { topics: [topic(1)], topicCases: [{ topicId: 1, caseId: 100 }] };
-    const waiting = build({ ...data, letters: [letter(7, { responseDueDate: '2026-12-22' })] });
-    expect(waiting.topics[0]).toMatchObject({ column: 'ours', dueDate: '2026-12-22', overdue: true, letterCount: 1, replyLetterIds: [7] });
+    const waiting = build({ ...data, letters: [letter(7, { responseDueDate: '2026-12-22' })], topicNotes: [{ topicId: 1, count: 2 }] });
+    expect(waiting.topics[0]).toMatchObject({ column: 'ours', dueDate: '2026-12-22', overdue: true, letterCount: 1, noteCount: 2, replyLetterIds: [7] });
     expect(waiting.contracts[0].urgent).toMatchObject({ count: 1, date: '2026-12-22', topicId: 1 });
 
     for (const reply of [

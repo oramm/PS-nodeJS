@@ -56,8 +56,9 @@ async function tidy(note: { id: number; personId: number; version: number; body:
 export default class NoteController {
     static async list(query: Record<string, unknown>) {
         const limit = query.limit === undefined ? PAGE : Math.min(id(query.limit, 'limit'), MAX_PAGE);
+        if (![undefined, 'project', 'topics'].includes(query.only as string | undefined)) throw fail('Pole only przyjmuje project albo topics.');
         const [page, speech] = await Promise.all([
-            NoteRepository.list(placeOf(query), limit, query.before === undefined ? undefined : id(query.before, 'before')),
+            NoteRepository.list(placeOf(query), limit, query.before === undefined ? undefined : id(query.before, 'before'), query.only === undefined ? undefined : query.only === 'topics'),
             // Mikrofon znika, zanim ktoś nagra kilka minut, których nie ma kto zamienić na tekst.
             modelFor('SPEECH').then(() => true, (error) => { if (error instanceof AiUnavailable) return false; throw error; }),
         ]);

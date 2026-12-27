@@ -105,7 +105,7 @@ test('przypisanie jednego pisma lub maila: tylko z projektu umowy i czytelnej sk
 test('projects=all czyta tablicę wszystkich projektów firmy', async () => {
     const projects = ['P', 'R'].map((ourId) => ({ ourId, name: ourId, alias: null }));
     repo.allProjects.mockResolvedValue(['P', 'R']);
-    repo.loadBoard.mockResolvedValue({ projects, contracts: [], topics: [], topicCases: [], topicLetters: [], relations: [], steps: [], letters: [], tasks: [] });
+    repo.loadBoard.mockResolvedValue({ projects, contracts: [], topics: [], topicCases: [], topicLetters: [], relations: [], steps: [], letters: [], tasks: [], topicNotes: [] });
     expect(await call('GET', '/v2/topics/board?projects=all')).toMatchObject({ status: 200, body: { projects } });
     expect(repo.loadBoard).toHaveBeenCalledWith(['P', 'R']);
 });

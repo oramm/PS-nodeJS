@@ -136,7 +136,17 @@ test('lista mówi ekranowi, czy pokazać mikrofon', async () => {
     jest.mocked(modelFor).mockResolvedValueOnce({} as any).mockRejectedValueOnce(new AiUnavailable('wyłączone'));
     expect((await call('GET', '/v2/notes?project=P&limit=3')).body).toEqual({ notes: [], total: 0, speech: true });
     expect((await call('GET', '/v2/notes?topicId=3&before=9')).body.speech).toBe(false);
-    expect(repo.list.mock.calls).toEqual([[{ projectOurId: 'P' }, 3, undefined], [{ topicId: 3 }, 50, 9]]);
+    expect(repo.list.mock.calls).toEqual([[{ projectOurId: 'P' }, 3, undefined, undefined], [{ topicId: 3 }, 50, 9, undefined]]);
+});
+
+test('listę projektu da się zawęzić do notatek ze spraw albo o całym projekcie', async () => {
+    repo.list.mockResolvedValue({ notes: [], total: 0 });
+    jest.mocked(modelFor).mockResolvedValue({} as any);
+    repo.list.mockClear();
+    await call('GET', '/v2/notes?project=P&only=topics');
+    await call('GET', '/v2/notes?project=P&only=project');
+    expect(repo.list.mock.calls.map((args) => args[3])).toEqual([true, false]);
+    expect((await call('GET', '/v2/notes?project=P&only=inne')).status).toBe(400);
 });
 
 test('nagranie z telefonu wraca jako tekst, a wyłączona czynność mówi dlaczego', async () => {

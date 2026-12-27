@@ -44,9 +44,10 @@ function within({ projectOurId, contractId, topicId }: Place): [string, unknown[
 export default class NoteRepository {
     static readonly columnsOf = columnsOf;
 
-    /** Notatki miejsca i wszystkiego, co leży pod nim, od najnowszej. */
-    static async list(place: Place, limit: number, before?: number): Promise<{ notes: Note[]; total: number }> {
-        const [where, params] = within(place);
+    /** Notatki miejsca i wszystkiego, co leży pod nim, od najnowszej; `inTopics` zostawia tylko te ze spraw albo tylko pozostałe. */
+    static async list(place: Place, limit: number, before?: number, inTopics?: boolean): Promise<{ notes: Note[]; total: number }> {
+        const [scope, params] = within(place);
+        const where = scope + (inTopics === undefined ? '' : ` AND n.TopicId IS ${inTopics ? 'NOT ' : ''}NULL`);
         const [notes, [{ total }]] = await Promise.all([
             q(`${SELECT} WHERE ${where}${before ? ' AND n.Id < ?' : ''} ORDER BY n.Id DESC LIMIT ?`, [...params, ...(before ? [before] : []), limit]),
             q(`SELECT COUNT(*) AS total ${FROM} WHERE ${where}`, params),

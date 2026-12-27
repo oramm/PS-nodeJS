@@ -56,6 +56,7 @@ export type BoardData = {
     steps: Step[];
     letters: ProjectLetter[];
     tasks: BoardTask[];
+    topicNotes: { topicId: number; count: number }[];
 };
 
 export type Column = 'ours' | 'waiting' | 'both' | 'check';
@@ -65,6 +66,7 @@ export type BoardTopic = TopicRow & {
     dueDate: string | null;
     overdue: boolean;
     letterCount: number;
+    noteCount: number;
     relationCount: number;
     replyLetterIds: number[];
 };
@@ -225,6 +227,7 @@ export function buildBoard(data: BoardData, today: string, allClosed = false): B
             dueDate,
             overdue: Boolean(dueDate && dueDate < today),
             letterCount: letterCount.get(t.id) || 0,
+            noteCount: data.topicNotes.find((n) => n.topicId === t.id)?.count || 0,
             relationCount: data.relations.filter((r) => r.fromTopicId === t.id || r.toTopicId === t.id).length,
             replyLetterIds: replies.map((p) => p.id),
         };
