@@ -76,14 +76,14 @@ describe('Alarmy PS na liście stanowisk', () => {
     });
 
     it('po dokładnie 24 h ocenia rdzeń, nie instalator, i przyjmuje nowszy rdzeń', () => {
-        const lastRelease = { ...old, sbVersion: '0.32.12' };
+        const lastRelease = { ...old, sbVersion: '0.32.16' };
         const before = new Date(due.getTime() - 1);
-        expect(healthAlerts(old, published, before)[0].error).toContain('0.32.12');
+        expect(healthAlerts(old, published, before)[0].error).toContain('0.32.16');
         expect(healthAlerts(lastRelease, published, before)).toEqual([]);
-        expect(healthAlerts(lastRelease, published, due)[0].error).toContain('0.32.16');
+        expect(healthAlerts(lastRelease, published, due)[0].error).toContain('0.32.25');
         expect(healthAlerts(old, published, due)).toMatchObject([{ name: 'aktualizacja-sb', ok: false }]);
         expect(healthAlerts(current, published, due)).toEqual([]);
-        for (const sbVersion of ['0.32.17', '0.33.0', '1.0.0']) {
+        for (const sbVersion of ['0.32.26', '0.33.0', '1.0.0']) {
             expect(healthAlerts({ ...current, sbVersion }, published, due)).toEqual([]);
         }
     });
@@ -102,9 +102,9 @@ describe('Alarmy PS na liście stanowisk', () => {
         ['synchronizacja-projektow', 'synchronizacja projektów wstrzymana od 2026-12-09 - blad wysylki'],
     ])('pauza %s widoczna natychmiast, również po potwierdzeniu wersji', (name, error) => {
         const tools = [{ name, error, ok: false }];
-        expect(healthAlerts({ ...old, sbVersion: '0.32.12', tools }, previous, published)).toMatchObject([{ name: 'pauza-projektow' }]);
+        expect(healthAlerts({ ...old, sbVersion: '0.32.16', tools }, previous, published)).toMatchObject([{ name: 'pauza-projektow' }]);
         expect(healthAlerts({ ...current, tools }, due, due)).toMatchObject([{ name: 'pauza-projektow' }]);
-        expect(healthAlerts({ ...old, sbVersion: '0.32.12', tools }, due, due).map(t => t.name)).toEqual(['pauza-projektow', 'aktualizacja-sb']);
+        expect(healthAlerts({ ...old, sbVersion: '0.32.16', tools }, due, due).map(t => t.name)).toEqual(['pauza-projektow', 'aktualizacja-sb']);
     });
 
     it.each([

@@ -6,6 +6,11 @@
 - Notatki mogą zawierać dane wrażliwe. Wspólne konto bazy PS dla agentów (hasło `baza-ps`) czyta wszystkie tabele. Do 2026-12-27 mają je tylko pracownicy i kierownicy ENVI. Przed nadaniem go komuś z inną rolą odebrać temu kontu WorkNotes i WorkNotePhotos.
 - Po wydaniu: zapisać, podyktować i usunąć notatkę próbną, zmienić model na ekranie Biuro → Modele AI, sprawdzić odmowę dla współpracownika. W „Sprawach projektów” otworzyć „Pisma i maile” największej umowy (pierwszy widok poniżej 2 s), przypisać mail do sprawy i go odpiąć. Przy wycofaniu cofnąć kod, tabele zostawić.
 
+## 2026-12-27 – instalator Second Brain 0.32.25
+
+- Instalator ENVI-SB-instalator.cmd, SHA256 dd797da94fc5ec12ccd8f81aba4c47c9ef517e019a1a53113fdc034c7dd581e1, i wymagana wersja rdzenia 0.32.25 na liście dostępów SB. Alarm o braku aktualizacji pojawi się 24 h po publikacji rdzenia, czyli od 28.12.2026 16:47.
+- Bez zmian schematu, zmiennych, zależności i klienta. Po wdrożeniu sprawdź wersję przez GET /sbInstaller/info i aktywną rewizję Heroku. Poprzednia rewizja 8254be96.
+
 ## 2026-12-22 – EAG_PS-1 – dostęp do EAG
 
 - Przed aktywacją sprawdzić kopię bazy i rejestr migracji. Przećwiczyć na kopii lokalnej migrację `src/sbAccess/migrations/009_eag_access.sql`. Po odrębnej zgodzie na bazę wykonać ją przez runner i sprawdzić klucz złożony tabeli EagAccessEvents, powiązania oraz zapis w rejestrze.

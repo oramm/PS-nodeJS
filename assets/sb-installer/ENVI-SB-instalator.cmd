@@ -1,11 +1,11 @@
 @echo off
-REM ENVI Second Brain - instalator, wersja 0.32.16. Dwuklik: wypakowuje instalator do
+REM ENVI Second Brain - instalator, wersja 0.32.25. Dwuklik: wypakowuje instalator do
 REM %USERPROFILE%\.envi\instalator i uruchamia go. Log: tam, bootstrap.log.
 setlocal
 set "SB_INSTALATOR=%~f0"
 set "SB_INSTALATOR_DIR=%USERPROFILE%\.envi\instalator"
 set "SB_INSTALATOR_KONIEC=%SB_INSTALATOR_DIR%\bootstrap.koniec"
-set "SB_INSTALATOR_WERSJA=0.32.16"
+set "SB_INSTALATOR_WERSJA=0.32.25"
 set "PSModulePath="
 set "SB_TU=%~dp0"
 if defined CODEX_THREAD_ID goto :agent
@@ -67,7 +67,7 @@ echo  3. Jesli to sie powtorzy, sprawdz Kwarantanne antywirusa i wyslij wlascici
 pause
 exit /b 1
 :SB-LADUNEK
-#SB-PLIK bootstrap.ps1 198262
+#SB-PLIK bootstrap.ps1 195153
 #Requires -Version 5.1
 <#
   ENVI.SB canon bootstrap - two roles, resolved from server state, never asked as a
@@ -2573,6 +2573,7 @@ W PowerShell zamiast %USERPROFILE% uzyj $env:USERPROFILE (sciezke ujmij w cudzys
 Przyklady (cmd.exe; w PowerShell rozwin sciezke jak wyzej):
 - Konto: py -3 "%USERPROFILE%\.envi\google\sb-google.py" status
 - Wgraj plik: py -3 "%USERPROFILE%\.envi\google\sb-google.py" upload "C:\pliki\raport.pdf" --folder <folder-id>
+- Podmien plik o tej samej nazwie (ten sam link): to samo polecenie z dopiskiem --zastap; bez niego skrypt odmawia, zeby nie powstal duplikat "(1)"
 - Utworz Dokument Google: py -3 "%USERPROFILE%\.envi\google\sb-google.py" upload "C:\pliki\raport.docx" --folder <folder-id> --jako-dokument
 - Odczytaj dokument: py -3 "%USERPROFILE%\.envi\google\sb-google.py" api docs/documents/<id>
 - Zmien dokument: py -3 "%USERPROFILE%\.envi\google\sb-google.py" api docs/documents/<id>:batchUpdate POST @plik.json
@@ -3326,7 +3327,7 @@ if ($env:SB_INSTALATOR_KONIEC) {
   catch { Log "Nie udalo sie zapisac znacznika konca '$env:SB_INSTALATOR_KONIEC' ($($_.Exception.Message)) - okno instalatora powie, ze przebieg sie urwal, choc doszedl do konca." }
 }
 
-#SB-PLIK README-onboarding.md 9892
+#SB-PLIK README-onboarding.md 9811
 # Second Brain ENVI: pierwsze uruchomienie na Twoim komputerze
 
 Ten dokument prowadzi Cię przez pierwsze uruchomienie firmowego Second Brain na nowym komputerze. Nie zakładasz żadnych kont i niczego nikomu nie wysyłasz: do wszystkiego używasz **jednego konta Google, którym logujesz się do PS ENVI**. Tym samym kontem logujesz się do Dysku Google i do GitHuba.
@@ -3409,13 +3410,14 @@ W obu przypadkach instalator wyświetli, co dokładnie zrobić. Dokończ brakuj�
 
 Jeśli prosimy Cię o zapis przebiegu instalacji: to plik `bootstrap.log` w folderze `%USERPROFILE%\.envi\instalator` (wklej tę ścieżkę w pasek adresu Eksploratora). Instalator podaje pełną ścieżkę na końcu każdego przebiegu.
 
-#SB-PLIK sb-google.py 13298
+#SB-PLIK sb-google.py 15015
 """Google Drive, Docs i Sheets dla agenta pracownika (token szyfrowany DPAPI).
 
 login [--force] - zgoda Google w przegladarce; dzialajacy token pomija login
 status - email konta; kod 0 gdy token dziala, 1 gdy brak lub blad
 api <sciezka-lub-URL> [METODA] [JSON | @plik.json] - domyslnie GET
-upload <plik> [--folder ID] [--name NAZWA] [--jako-dokument]
+upload <plik> [--folder ID] [--name NAZWA] [--jako-dokument] [--zastap]
+  Gdy w folderze jest juz taki plik, upload odmawia; --zastap podmienia jego tresc (ten sam id i link).
 selftest - sprawdza DPAPI
 
 Sciezki: drive/v3/files, docs/documents, sheets/spreadsheets.
@@ -3602,7 +3604,17 @@ def login(force=False):
     print("Zapisano zaszyfrowany token Google.")
 
 
-def upload(local_file, folder=None, name=None, jako_dokument=False):
+def _same_name(folder, name, mime_type):
+    # Drive pozwala na dwa pliki o tej samej nazwie; aplikacja Dysku pokazuje wtedy "nazwa (1)".
+    quoted = name.replace("\\", "\\\\").replace("'", "\\'")
+    query = urllib.parse.urlencode({"q": f"'{folder or 'root'}' in parents and name = '{quoted}' and trashed = false",
+                                    "fields": "files(id,mimeType)", "pageSize": "100"})
+    # Dokument Google i zwykly plik o tej samej nazwie moga stac obok siebie (.docx i jego wersja do edycji).
+    return [f["id"] for f in api("drive/v3/files?" + query)["files"]
+            if (f["mimeType"] == mime_type if mime_type else not f["mimeType"].startswith("application/vnd.google-apps."))]
+
+
+def upload(local_file, folder=None, name=None, jako_dokument=False, zastap=False):
     path = Path(local_file)
     metadata = {"name": name or path.name}
     if folder:
@@ -3613,14 +3625,26 @@ def upload(local_file, folder=None, name=None, jako_dokument=False):
         if not kind:
             raise ValueError("Nieobslugiwany typ pliku do konwersji na dokument Google.")
         metadata["mimeType"] = "application/vnd.google-apps." + kind
+        # Google przy konwersji sam zdejmuje rozszerzenie z nazwy; bez tego nie znalezlibysmy istniejacego dokumentu.
+        if metadata["name"].lower().endswith(path.suffix.lower()):
+            metadata["name"] = metadata["name"][:-len(path.suffix)]
+    existing = _same_name(folder, metadata["name"], metadata.get("mimeType"))
+    if existing and not zastap:
+        raise ValueError(f"W folderze jest juz plik '{metadata['name']}' (id: {', '.join(existing)}). "
+                         "Nic nie wgrano. Podmiana tresci: dodaj --zastap. Osobny plik: podaj inna nazwe w --name.")
+    if len(existing) > 1:
+        raise ValueError(f"W folderze jest kilka plikow '{metadata['name']}' (id: {', '.join(existing)}). "
+                         "Nic nie wgrano. Zostaw jeden, reszte przenies do kosza i powtorz.")
+    if existing:
+        metadata.pop("parents", None)  # przy zmianie pliku Drive nie przyjmuje parents; plik zostaje w folderze
     mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
     boundary = "sb_google_" + secrets.token_hex(24)
     body = (f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n".encode()
             + json.dumps(metadata).encode() + f"\r\n--{boundary}\r\nContent-Type: {mime}\r\n\r\n".encode()
             + path.read_bytes() + f"\r\n--{boundary}--\r\n".encode())
-    url = API_BASE + "upload/drive/v3/files?" + urllib.parse.urlencode({
+    url = API_BASE + "upload/drive/v3/files" + ("/" + existing[0] if existing else "") + "?" + urllib.parse.urlencode({
         "uploadType": "multipart", "supportsAllDrives": "true", "fields": "id,name,mimeType,parents,webViewLink"})
-    return _request(urllib.request.Request(url, data=body, headers={
+    return _request(urllib.request.Request(url, method="PATCH" if existing else "POST", data=body, headers={
         "Authorization": "Bearer " + access_token(), "Content-Type": "multipart/related; boundary=" + boundary}))
 
 
@@ -3642,6 +3666,7 @@ def main(argv=None):
     p.add_argument("--folder")
     p.add_argument("--name")
     p.add_argument("--jako-dokument", action="store_true")
+    p.add_argument("--zastap", action="store_true", help="Podmien tresc istniejacego pliku o tej nazwie")
     commands.add_parser("selftest", help="Sprawdz DPAPI")
     args = parser.parse_args(argv)
     try:
@@ -3654,7 +3679,7 @@ def main(argv=None):
             print("DPAPI OK")
         else:
             result = api(args.path, args.method, args.body) if args.command == "api" else upload(
-                args.local_file, args.folder, args.name, args.jako_dokument)
+                args.local_file, args.folder, args.name, args.jako_dokument, args.zastap)
             print(json.dumps(result, ensure_ascii=False, indent=1))
         return 0
     except (OSError, ValueError, KeyError, TypeError) as e:
