@@ -94,7 +94,7 @@ test('współpracownik: zapytanie obejmuje tylko czytelne kopie i część wspó
         expect(sql).toContain('b.Id IN (5)');
         expect(sql).not.toContain('999');
         expect(sql).toContain("Contracts.ProjectOurId IN ('PR')");
-        expect(sql).toContain('JOIN accessibleLetters l');
+        expect(sql).toContain('JOIN linkedLetters l');
         expect(sql).toMatch(/d\.Subject LIKE [^)]+ OR d\.BodyText LIKE [^)]+\)\),\(\(l\.Number LIKE /);
         expect(sql).toContain('COALESCE(d.IncomingMailId');
         expect(sql).toContain('BINARY sent.MessageId=BINARY d.MessageId');
@@ -272,7 +272,8 @@ test('pismo po ID ma ten sam zakres i kopertę co LETTERS', async () => {
 test('HIDDEN wyklucza usunięte położenie, LETTERS zachowuje historyczną kopertę', async () => {
     boxes.mockResolvedValue([5]);
     const inactive = { ...mail(), active: 0 };
-    query.mockResolvedValueOnce([{ ...inactive, hiddenAt: date, hiddenBy: 8 }])
+    // Drugie zapytanie liczy „Do przejrzenia”.
+    query.mockResolvedValueOnce([{ ...inactive, hiddenAt: date, hiddenBy: 8 }]).mockResolvedValueOnce([])
         .mockResolvedValueOnce([letter(), inactive]);
     const user = actor(SystemRoleName.ENVI_EMPLOYEE);
     expect((await correspondenceFeed(user, undefined, { filter: 'HIDDEN' })).rows).toEqual([]);
@@ -303,8 +304,8 @@ test('poza pilotażem oba odczyty pomijają wysyłki', async () => {
     const user = actor(SystemRoleName.ENVI_EMPLOYEE);
     expect(await feedAccess(user, undefined)).toEqual({ myDraftCount: 0, draftCount: 0 });
     expect(await correspondenceFeed(user, undefined, { filter: 'DRAFTS' })).toMatchObject({ rows: [], myDraftCount: 0 });
-    expect(query).toHaveBeenCalledTimes(1);
-    expect(query.mock.calls[0][0]).not.toContain('FROM MailDispatches d JOIN boxes');
+    expect(query).toHaveBeenCalledTimes(2);
+    for (const [sql] of query.mock.calls) expect(sql).not.toContain('FROM MailDispatches d JOIN boxes');
 });
 
 test('kopia IN w B zachowuje numer próby i skrzynkę wysyłki A', () => {

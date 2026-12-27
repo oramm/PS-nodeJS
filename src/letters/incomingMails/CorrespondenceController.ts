@@ -15,6 +15,7 @@ import CorrespondenceValidator from './CorrespondenceValidator';
 import { connectMailbox, MailGateway, MailGatewayFactory } from './ImapMailboxGateway';
 import { AttachmentMeta } from './mailHeaders';
 import MailSyncController from './MailSyncController';
+import { myProjects } from './myProjects';
 import { matchSentLetter, pickOutLocation, pickRecipientCopy, SentMatch, warsawDay } from './matchSentLetter';
 
 /** Budżet synchronizacji z ekranu: limit żądania Heroku to 30 s. */
@@ -86,9 +87,14 @@ export default class CorrespondenceController {
 
     // ---- synchronizacja
 
+    private async mailboxScope(user: UserData | undefined, body: unknown) {
+        const { mine, scope, mailboxIds } = CorrespondenceValidator.syncRequest(body);
+        return { mailboxIds, scope: mine && user ? { ...scope, projectOurIds: await myProjects(user.enviId) } : scope };
+    }
+
     /** Skrzynki, które wolno zsynchronizować: agent tokenem wskazane (albo wszystkie), osoba tylko czytelne w zawężeniu ekranu. */
     private async syncScope(user: UserData | undefined, body: unknown): Promise<number[] | undefined> {
-        const { mailboxIds, scope } = CorrespondenceValidator.syncRequest(body);
+        const { mailboxIds, scope } = await this.mailboxScope(user, body);
         if (isSystemAgent(user)) return mailboxIds;
         const inScope = (await this.deps.repo.syncableInScope(await this.deps.readableMailboxIds(user), scope)).map((m) => m.mailboxId);
         return mailboxIds ? inScope.filter((id) => mailboxIds.includes(id)) : inScope;
@@ -105,7 +111,7 @@ export default class CorrespondenceController {
      * od wyników listy: skrzynka bez wiadomości albo z nieudanym logowaniem też jest na liście. Nic nie synchronizuje.
      */
     async status(user: UserData | undefined, body: unknown) {
-        const { scope } = CorrespondenceValidator.syncRequest(body);
+        const { scope } = await this.mailboxScope(user, body);
         const boxes = await this.deps.repo.syncableInScope(await this.deps.readableMailboxIds(user), scope);
         const states = new Map((await this.deps.repo.syncStates(boxes.map((b) => b.mailboxId))).map((s) => [s.mailboxId, s]));
         const pilot = dispatchMailboxIds();
@@ -150,6 +156,14 @@ export default class CorrespondenceController {
             throw new CorrespondenceError('Nie można zmienić widoczności. Sprawdź stan wiadomości i jej powiązania.', 409);
         }
         return { id, hidden };
+    }
+
+    /** Bez zmiany wiersza (ktoś był szybszy) to też sukces: stan jest już taki, jakiego chciała osoba. */
+    async setReviewed(user: UserData, id: number, reviewed: boolean) {
+        const readable = await this.deps.readableMailboxIds(user);
+        if (!await this.deps.repo.setReviewed(id, readable, user.enviId, reviewed)
+            && !await this.deps.repo.visibleMessage(id, readable, 'active')) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
+        return { id, reviewed };
     }
 
     /** `viewedMailbox`: skrzynka wybrana na ekranie - z jej kopii w Wysłanych liczona jest propozycja pisma. */

@@ -9,13 +9,14 @@ export default class CorrespondenceValidator {
         return n;
     }
 
-    /** Body synchronizacji i stanu: zawężenie ekranu (`mailboxId`, `projectOurId`, `contractId`) i opcjonalnie `mailboxIds`. */
-    static syncRequest(body: unknown): { mailboxIds?: number[]; scope: MailboxScope } {
+    /** Body synchronizacji i stanu: zawężenie ekranu (`mailboxId`, `projectOurId`, `contractId`, `mine`) i opcjonalnie `mailboxIds`. */
+    static syncRequest(body: unknown): { mailboxIds?: number[]; scope: MailboxScope; mine: boolean } {
         const raw = (body ?? {}) as any;
         const scope = this.mailboxScope(raw);
-        if (raw.mailboxIds === undefined) return { scope };
+        const mine = raw.mine === true && !scope.mailboxId && !scope.projectOurId && !scope.contractId;
+        if (raw.mailboxIds === undefined) return { scope, mine };
         if (!Array.isArray(raw.mailboxIds) || raw.mailboxIds.length > 200) throw new BadRequestError('mailboxIds ma być listą numerów skrzynek.');
-        return { mailboxIds: raw.mailboxIds.map((id: unknown) => this.positiveInt(id, 'mailboxIds')), scope };
+        return { mailboxIds: raw.mailboxIds.map((id: unknown) => this.positiveInt(id, 'mailboxIds')), scope, mine };
     }
 
     private static mailboxScope(raw: any): MailboxScope {

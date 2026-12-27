@@ -103,11 +103,11 @@ export default class MailboxRepository {
 
     async reserve(address: string, code: string, projectId: number | null, contractId: number | null, createdByPersonId: number | null): Promise<MailboxRecord> {
         const result = await ToolsDb.executeSQL(
-            `INSERT INTO Mailboxes (Code, Address, ProjectId, ContractId, CreatedByPersonId, StatusCode)
-             VALUES (?, ?, ?, ?, ?, 'PENDING')`, [code, address, projectId, contractId, createdByPersonId],
+            `INSERT INTO Mailboxes (Code, Address, ProjectId, ContractId, CreatedByPersonId, StatusCode, AutoSync)
+             VALUES (?, ?, ?, ?, ?, 'PENDING', 1)`, [code, address, projectId, contractId, createdByPersonId],
         );
         return { id: result.insertId, code, address, projectId, contractId, createdByPersonId, statusCode: 'PENDING', lastError: null,
-            agentCopyStatus: 'PENDING', agentCopyLastError: null, passwordVersion: null, allEmployees: false, autoSync: false };
+            agentCopyStatus: 'PENDING', agentCopyLastError: null, passwordVersion: null, allEmployees: false, autoSync: true };
     }
 
     /** Istniejąca skrzynka ogólnofirmowa dopisana do spisu: od razu ACTIVE, bez kopii, hasła PS nie zna. */

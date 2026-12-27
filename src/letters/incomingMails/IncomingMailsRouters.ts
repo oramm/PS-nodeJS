@@ -1,4 +1,4 @@
-import { correspondenceFeed, feedAccess, feedLetter } from './FeedController';
+import { correspondenceFeed, feedAccess, feedLetter, reviewLetter } from './FeedController';
 import { Request, Response } from 'express';
 import { app } from '../../index';
 import IncomingMail from './IncomingMail';
@@ -118,6 +118,18 @@ app.post('/correspondenceMessages/:id/restore', async (req: Request, res: Respon
     try { res.send(await CorrespondenceController.shared.setHidden(user(req), messageId(req), false)); }
     catch (error) { next(error); }
 });
+
+/** „Przejrzane”: zdejmuje pozycję z „Do przejrzenia” wszystkim; `unreview` cofa. */
+for (const [action, reviewed] of [['review', true], ['unreview', false]] as const) {
+    app.post(`/correspondenceMessages/:id/${action}`, async (req: Request, res: Response, next) => {
+        try { res.send(await CorrespondenceController.shared.setReviewed(user(req), messageId(req), reviewed)); }
+        catch (error) { next(error); }
+    });
+    app.post(`/correspondenceFeed/letters/:id/${action}`, async (req: Request, res: Response, next) => {
+        try { res.send(await reviewLetter(user(req), req.projectScope, req.params.id, reviewed)); }
+        catch (error) { next(error); }
+    });
+}
 
 app.post('/correspondenceFeed', async (req: Request, res: Response, next) => {
     try {

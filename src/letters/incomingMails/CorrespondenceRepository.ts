@@ -79,7 +79,7 @@ export type LocationRow = {
 };
 
 /** Zawężenie ekranu (skrzynka, projekt, kontrakt) dla statusu i synchronizacji. */
-export type MailboxScope = { mailboxId?: number; projectOurId?: string; contractId?: number };
+export type MailboxScope = { mailboxId?: number; projectOurId?: string; projectOurIds?: string[]; contractId?: number };
 
 export type AttachmentTarget = {
     mailboxId: number;
@@ -116,6 +116,7 @@ export function mailboxFilters(c?: MailboxScope): string[] {
     const where: string[] = [];
     if (c?.mailboxId) where.push(mysql.format('mb.Id = ?', [c.mailboxId]));
     if (c?.projectOurId) where.push(mysql.format('COALESCE(p.OurId, k.ProjectOurId) = ?', [c.projectOurId]));
+    if (c?.projectOurIds) where.push(mysql.format('COALESCE(p.OurId, k.ProjectOurId) IN (?)', [c.projectOurIds]));
     if (c?.contractId)
         where.push(
             mysql.format(
@@ -237,6 +238,27 @@ export default class CorrespondenceRepository extends LetterDispatchRepository {
              WHERE im.Id=? AND im.IsHidden<>? AND ${this.locationExists(readableIds, undefined, 'active')}
              ${hidden ? 'AND ' + unprotected : ''}`, undefined, [Number(hidden), person, id, Number(hidden)]);
         return (result as mysql.ResultSetHeader).affectedRows === 1;
+    }
+
+    /** „Przejrzane” obejmuje wątek do tej wiadomości włącznie: nowsza wiadomość wraca do kolejki. Cofnięcie zdejmuje tylko tę samą decyzję. */
+    async setReviewed(id: number, readableIds: number[], person: number, reviewed: boolean) {
+        if (!readableIds.length) return false;
+        const visible = this.locationExists(readableIds, undefined, 'active');
+        const thread = 'COALESCE(im.ThreadKey,im.MessageId)=COALESCE(base.ThreadKey,base.MessageId)';
+        const result = await ToolsDb.getQueryCallbackAsync(reviewed
+            ? `UPDATE IncomingMails im JOIN IncomingMails base ON base.Id=? SET im.ReviewedBy=?, im.ReviewedAt=UTC_TIMESTAMP(3)
+                WHERE im.ReviewedAt IS NULL AND ${thread} AND im.Date<=base.Date AND ${visible}`
+            : `UPDATE IncomingMails im JOIN (SELECT Id,ThreadKey,MessageId,ReviewedBy,ReviewedAt FROM IncomingMails WHERE Id=?) base
+                SET im.ReviewedBy=NULL, im.ReviewedAt=NULL
+                WHERE ${thread} AND im.ReviewedAt=base.ReviewedAt AND im.ReviewedBy=base.ReviewedBy AND ${visible}`,
+            undefined, reviewed ? [id, person] : [id]);
+        return (result as mysql.ResultSetHeader).affectedRows > 0;
+    }
+
+    async setLetterReviewed(id: number, person: number, reviewed: boolean) {
+        await ToolsDb.getQueryCallbackAsync(reviewed
+            ? 'UPDATE Letters SET ReviewedBy=?, ReviewedAt=UTC_TIMESTAMP(3) WHERE Id=? AND ReviewedAt IS NULL'
+            : 'UPDATE Letters SET ReviewedBy=NULL, ReviewedAt=NULL WHERE Id=?', undefined, reviewed ? [person, id] : [id]);
     }
 
     /** Pojedyncza wiadomość, o ile ma położenie w czytelnej skrzynce. */

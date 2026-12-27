@@ -77,7 +77,7 @@ describe('widoczność zlecenia po kontroli roli', () => {
             "ctx.ProjectOurId IN ('A'", "'regardingLetterDescription',work.Description"]) expect(sql).toContain(fragment);
         (MailboxController.readableMailboxIds as jest.Mock).mockResolvedValue([]);
         await correspondenceFeed(user, scope, { filter: 'DRAFTS' });
-        expect(read.mock.calls[1][0]).not.toContain('MailDispatches');
+        expect(read.mock.lastCall![0]).not.toContain('MailDispatches');
     });
     let project: string;
     let sourceProject: string;

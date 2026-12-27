@@ -4,6 +4,8 @@ import { NO_PROJECT_MAIL_ROLES } from '../../mailboxes/mailboxAccessPolicy';
 import { ProjectScope, SystemRoleName, UserData } from '../../types/sessionTypes';
 import { dispatchMailboxIds } from '../mailDispatches/dispatchRules';
 import CorrespondenceValidator from './CorrespondenceValidator';
+import CorrespondenceRepository from './CorrespondenceRepository';
+import { myProjects } from './myProjects';
 import { countDrafts, feedCandidates, letterDraftCounts } from './FeedRepository';
 import { feedPage, FeedRequest } from './feedPage';
 import { withContext } from './feedContext';
@@ -43,6 +45,8 @@ export function feedRequest(body: unknown): FeedRequest {
         for (const key of ['dateFrom','dateTo'] as const) if (has(raw[key])) result[key] = CorrespondenceValidator.day(raw[key], key);
         if (has(raw.topicId)) result.topicId = CorrespondenceValidator.positiveInt(raw.topicId, 'topicId');
         result.topics = oneOf('topics', ['ALL','ANY','NONE']);
+        result.mine = raw.mine === true && !projectOurId && !contractId && !caseId || undefined;
+        result.onlyLetters = raw.onlyLetters === true || undefined;
         result.withoutLetter = raw.withoutLetter === true || undefined;
         result.entityIds = list('entityIds', id => CorrespondenceValidator.positiveInt(id, 'entityIds'));
         result.statuses = list('statuses', status => {
@@ -89,11 +93,29 @@ export async function feedLetter(user: UserData, scope: ProjectScope | undefined
     return row;
 }
 
-async function readFeed(user: UserData, scope: ProjectScope | undefined, q: FeedRequest) {
+/** „Przejrzane” na piśmie: te same osoby, które mają kolejkę, i tylko pisma, które widzą. */
+export async function reviewLetter(user: UserData, scope: ProjectScope | undefined, id: unknown, reviewed: boolean) {
+    if (!(await permissions(user, scope)).ids.length) throw new ForbiddenError();
+    const letter = await feedLetter(user, scope, id);
+    await new CorrespondenceRepository().setLetterReviewed(letter.id, user.enviId, reviewed);
+    return { id: letter.id, reviewed };
+}
+
+/** Kolejka nie zna dat: zaległość spoza wybranego zakresu nie może zniknąć po cichu. */
+const queue = (q: FeedRequest): FeedRequest => ({ ...q, filter: 'ATTENTION', dateFrom: undefined, dateTo: undefined });
+
+async function readFeed(user: UserData, scope: ProjectScope | undefined, request: FeedRequest) {
     const { ids, pilot } = await permissions(user, scope);
-    const byTopic = q.topicId || q.topics;
+    const byTopic = request.topicId || request.topics;
     if (byTopic && !TOPIC_ROLES.includes(user.systemRoleName)) throw new ForbiddenError();
-    const [rows, links] = await Promise.all([feedCandidates(user, scope, ids, pilot, q), byTopic ? topicLinks() : undefined]);
+    const projectOurIds = request.mine ? await myProjects(user.enviId, scope) : undefined;
+    const q = { ...(request.filter === 'ATTENTION' ? queue(request) : request), projectOurIds };
+    // Listy sprawy i umowy z tablicy nie pokazują licznika kolejki.
+    const counted = ids.length > 0 && !q.cursor && !q.related && !q.letterId && !byTopic;
+    const main = feedCandidates(user, scope, ids, pilot, q);
+    const waiting = counted && q.filter !== 'ATTENTION' ? feedCandidates(user, scope, ids, pilot, queue(q)) : undefined;
+    waiting?.catch(() => undefined);
+    const [rows, links] = await Promise.all([main, byTopic ? topicLinks() : undefined]);
     const topics = links && assignTopics(rows, links);
     // shortcut: wiersz niesie jeden wynik wszystkich kryteriów, więc sprawa zastępuje umowę tylko wtedy, gdy umowa jest jedynym; rozdzielić, gdy ekran doda inne.
     const onlyContract = q.contractId && !(q.caseId || q.projectOurId || q.dateFrom || q.dateTo || q.statuses?.length || q.entityIds?.length || q.documentation);
@@ -106,8 +128,9 @@ async function readFeed(user: UserData, scope: ProjectScope | undefined, q: Feed
     const hasMail = ids.length > 0;
     const page = feedPage(rows, q, user.enviId, hasMail);
     return { ...page, rows: await withContext(topics ? page.rows.map(row => ({ ...row, topics: topics.get(row.key) ?? [] })) : page.rows, user, scope),
-        ...(hasMail && !q.cursor && !q.related && !q.letterId &&
-            { attentionCount: feedPage(rows, { ...q, filter: 'ATTENTION' }, user.enviId, true).total }) };
+        // Osoba bez własnych projektów dostaje wszystkie; ekran musi to nazwać.
+        ...(request.mine && !projectOurIds && { mineEmpty: true }),
+        ...(counted && { attentionCount: waiting ? feedPage(await waiting, queue(q), user.enviId, true).total : page.total }) };
 }
 
 export async function withDraftCounts<T extends { id?: number }>(rows: T[], user: UserData, scope?: ProjectScope) {
