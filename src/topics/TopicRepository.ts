@@ -105,7 +105,7 @@ export default class TopicRepository {
         return row.n;
     }
 
-    /** Pismo należy do projektu przez swoje sprawy - tak samo czyta je tablica. */
+    /** Pismo należy do projektu przez swoje tematy - tak samo czyta je tablica. */
     static async lettersInProject(letterIds: number[], projectOurId: string, conn: Conn): Promise<number> {
         if (!letterIds.length) return 0;
         const [row] = await q(
@@ -132,7 +132,7 @@ export default class TopicRepository {
     }
 
     /**
-     * Blokuje wiersz sprawy do końca transakcji (zapis, zamknięcie i nowe kroki idą po kolei).
+     * Blokuje wiersz tematu do końca transakcji (zapis, zamknięcie i nowe kroki idą po kolei).
      * Wywołuj jako pierwsze zapytanie transakcji.
      */
     static async lockTopic(topicId: number, conn: Conn): Promise<TopicRecord | undefined> {
@@ -193,12 +193,12 @@ export default class TopicRepository {
     static async setItem(topicId: number, item: TopicItem, conn: Conn) {
         const [table, column] = item.kind === 'letter' ? ['Topics_Letters', 'LetterId'] : ['Topics_Mails', 'IncomingMailId'];
         await q(item.assigned ? `INSERT IGNORE INTO ${table} (TopicId, ${column}) VALUES (?, ?)` : `DELETE FROM ${table} WHERE TopicId = ? AND ${column} = ?`, [topicId, item.id], conn);
-        // Pismo bywa w sprawie przez swój mail, przypisany, zanim je z niego zarejestrowano.
+        // Pismo bywa w temacie przez swój mail, przypisany, zanim je z niego zarejestrowano.
         if (item.kind === 'letter' && !item.assigned)
             await q('DELETE x FROM Topics_Mails x JOIN Letters l ON l.IncomingMailId = x.IncomingMailId WHERE x.TopicId = ? AND l.Id = ?', [topicId, item.id], conn);
     }
 
-    /** Mail, z którego zarejestrowano pismo, jeżeli jest osobno przypisany do tej sprawy. */
+    /** Mail, z którego zarejestrowano pismo, jeżeli jest osobno przypisany do tego tematu. */
     static async mailOfLetter(topicId: number, letterId: number, conn: Conn): Promise<number | undefined> {
         const [row] = await q('SELECT x.IncomingMailId id FROM Topics_Mails x JOIN Letters l ON l.IncomingMailId = x.IncomingMailId WHERE x.TopicId = ? AND l.Id = ?', [topicId, letterId], conn);
         return row?.id;
@@ -278,7 +278,7 @@ export default class TopicRepository {
         return (await q('SELECT OurId AS ourId FROM Projects')).map((row: { ourId: string }) => row.ourId);
     }
 
-    /** Stała liczba zapytań (9), niezależnie od liczby spraw, kroków i pism. */
+    /** Stała liczba zapytań (9), niezależnie od liczby tematów, kroków i pism. */
     static async loadBoard(projectOurIds: string[]): Promise<BoardData> {
         const inProjects = 'co.ProjectOurId IN (?)';
         const topicJoin = `JOIN Topics t ON t.Id = x.TopicId JOIN Contracts co ON co.Id = t.ContractId`;
@@ -343,7 +343,7 @@ export default class TopicRepository {
             q(`SELECT x.TopicId AS topicId, COUNT(*) AS count FROM WorkNotes x ${topicJoin} WHERE ${inProjects} GROUP BY x.TopicId`, [projectOurIds]),
         ]);
 
-        // Pismo z kilkoma sprawami przychodzi w kilku wierszach; umową pisma jest pierwsza z nich.
+        // Pismo z kilkoma tematami przychodzi w kilku wierszach; umową pisma jest umowa pierwszego z nich.
         const byLetter = new Map<string, ProjectLetter>();
         for (const { caseId, gdDocumentId, gdFolderId, ...row } of letters) {
             const key = `${row.projectOurId}|${row.id}`;

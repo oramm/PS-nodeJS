@@ -5,7 +5,7 @@ export const DUE_KINDS = ['umowny', 'zadany', 'ustalony', 'deklarowany'] as cons
 export const STEP_STATUSES = ['OPEN', 'DONE', 'VOID'] as const;
 
 export type RelationKind = (typeof RELATION_KINDS)[number];
-/** `out` = ta sprawa -> druga, `in` = druga -> ta. `wspolne-pismo` jest symetryczne. */
+/** `out` = ten temat -> drugi, `in` = drugi -> ten. `wspolne-pismo` jest symetryczne. */
 export type Relation = { topicId: number; kind: RelationKind; direction: 'out' | 'in' };
 
 export type TopicRecord = {

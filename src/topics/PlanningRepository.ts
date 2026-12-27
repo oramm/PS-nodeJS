@@ -13,7 +13,7 @@ export type PlanningContract = {
     note: string | null;
     /** Ostatnie omówienie przed tym tygodniem. */
     lastDiscussed: string | null;
-    /** Prowadzone (niezamknięte) sprawy umowy. */
+    /** Prowadzone (niezamknięte) tematy umowy. */
     topicCount: number;
     /** Koordynator umowy; przy umowie wykonawcy koordynator powiązanej umowy ENVI. */
     coordinatorId: number | null;
@@ -30,7 +30,7 @@ export function meetingDay(today = warsawDay()): string {
     return new Date(Date.parse(weekEnd(today)) - 6 * 86_400_000).toISOString().slice(0, 10);
 }
 
-/** Na planowanie wchodzi umowa w trakcie i każda inna, która ma otwartą sprawę; inaczej sprawa zniknęłaby ze spotkania. */
+/** Na planowanie wchodzi umowa w trakcie i każda inna, która ma otwarty temat; inaczej temat zniknąłby ze spotkania. */
 const PLANNED = '(co.Status = ? OR EXISTS (SELECT 1 FROM Topics ot WHERE ot.ContractId = co.Id AND ot.ClosedAt IS NULL))';
 
 /** Omówienia umów na planowaniu: jedno źródło dla trybu planowania i znacznika w Scrumboardzie. */
@@ -73,7 +73,7 @@ export default class PlanningRepository {
         };
     }
 
-    /** Osoby przy umowach z planowania: koordynator i administrator, role po stronie Inżyniera, prowadzący sprawy, wykonawcy kroków i zadań. */
+    /** Osoby przy umowach z planowania: koordynator i administrator, role po stronie Inżyniera, prowadzący tematy, wykonawcy kroków i zadań. */
     private static async involved(): Promise<{ contractId: number; personId: number; name: string }[]> {
         return q(
             `SELECT x.ContractId AS contractId, x.PersonId AS personId, CONCAT(p.Surname, ' ', p.Name) AS name

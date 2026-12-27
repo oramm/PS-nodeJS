@@ -4,7 +4,7 @@ import { Step } from '../topicTypes';
 const TODAY = '2026-12-23'; // środa
 
 const topic = (id: number, extra: Partial<TopicRow> = {}): TopicRow => ({
-    id, contractId: 1, title: `Sprawa ${id}`, summary: null, leadPersonId: 5, leadName: 'Anna Z', noteKey: null, noteInfo: null,
+    id, contractId: 1, title: `Temat ${id}`, summary: null, leadPersonId: 5, leadName: 'Anna Z', noteKey: null, noteInfo: null,
     checkedAt: null, closedAt: null, closedBasis: null, version: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z', ...extra,
 });
 const step = (id: number, topicId: number | null, extra: Partial<Step> = {}): Step => ({
@@ -84,7 +84,7 @@ test('okna 180 i 60 dni, powiadomienie, projekt odpowiedzi niewysłany ponad 14 
     expect(board.notices.find((n) => n.kind === 'old-letters')!.message).toContain('2.');
 });
 
-test('podpięcie wprost wygrywa ze sprawą PS; bez spraw pismo trafia do kolejki; zamknięta sprawa go nie chowa', () => {
+test('podpięcie wprost wygrywa ze sprawą PS; bez tematów pismo trafia do kolejki; zamknięty temat go nie chowa', () => {
     const board = build({
         topics: [topic(1), topic(2), topic(3, { closedAt: '2026-12-18T10:00:00Z', closedBasis: 'decyzja' })],
         topicCases: [{ topicId: 1, caseId: 100 }, { topicId: 3, caseId: 200 }],

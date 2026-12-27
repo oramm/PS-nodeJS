@@ -163,14 +163,14 @@ test('zamknięcie z otwartym krokiem = 400 z listą; bez kroków zamyka', async 
     expect((await call('POST', '/v2/topics/3/close', { version: 2 })).status).toBe(400);
 });
 
-test('zamknięta sprawa nie przyjmuje kroków, a umowa kroku musi się zgadzać', async () => {
+test('zamknięty temat nie przyjmuje kroków, a umowa kroku musi się zgadzać', async () => {
     repo.lockTopicState.mockResolvedValueOnce({ contractId: 1, closedAt: new Date() }).mockResolvedValue({ contractId: 2, closedAt: null });
     expect((await call('POST', '/v2/topic-steps', step)).status).toBe(400);
     expect((await call('POST', '/v2/topic-steps', step)).status).toBe(400);
     expect(repo.insertStep).not.toHaveBeenCalled();
 });
 
-test('walidacja: dwóch wykonawców, zła data, obce pole, sprawa spoza projektu', async () => {
+test('walidacja: dwóch wykonawców, zła data, obce pole, temat spoza projektu', async () => {
     for (const bad of [{ partyName: 'Gmina' }, { dueDate: '2026-02-30' }, { personIdFromBody: 1 }, { personId: null }])
         expect((await call('POST', '/v2/topic-steps', { ...step, ...bad })).status).toBe(400);
     repo.casesInProject.mockResolvedValue(0);

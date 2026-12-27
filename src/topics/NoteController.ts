@@ -13,7 +13,7 @@ const PAGE = 50;
 // shortcut: ekran doczytuje starsze, prosząc o dłuższą listę; przejść na strony z `before`, gdy projekt zbliży się do tylu notatek.
 const MAX_PAGE = 2000;
 const fail = (message: string) => new TopicError(400, message);
-const noPlace = () => new TopicError(404, 'Nie ma takiego projektu, umowy albo sprawy.');
+const noPlace = () => new TopicError(404, 'Nie ma takiego projektu, umowy albo tematu.');
 
 function placeOf(b: Record<string, unknown>): Place {
     const given = (['project', 'contractId', 'topicId'] as const).filter((key) => b[key] !== undefined && b[key] !== null && b[key] !== '');

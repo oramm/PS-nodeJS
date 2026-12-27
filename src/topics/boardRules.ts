@@ -1,4 +1,4 @@
-/** Reguły tablicy "Sprawy projektów": czyste funkcje, bez bazy. */
+/** Reguły tablicy "Tematy projektów": czyste funkcje, bez bazy. */
 import { matchReplies, replyState, ReplyLetter, ReplyState } from './replyRules';
 import { Relation, Step } from './topicTypes';
 
@@ -126,7 +126,7 @@ export function topicColumn(steps: Step[], needsReply: boolean): Column {
     return ours ? (waiting ? 'both' : 'ours') : waiting ? 'waiting' : 'check';
 }
 
-/** Pismo należy do spraw, do których jest podpięte wprost; bez takiego podpięcia decyduje jego sprawa PS. */
+/** Pismo należy do tematów, do których jest podpięte wprost; bez takiego podpięcia decyduje jego sprawa PS. */
 export function letterOwners(
     letter: { id: number; caseIds: number[] },
     topicIds: Set<number>,
@@ -220,7 +220,7 @@ export function buildBoard(data: BoardData, today: string, allClosed = false): B
         const replies = replyByTopic.get(t.id) || [];
         const dueDate = earliest([...steps.filter(isActive).map((s) => s.dueDate), ...replies.map((p) => p.responseDueDate)]);
         if (!t.leadPersonId) notice('no-lead', t.contractId, `Nikt nie prowadzi: ${t.title}.`, { topicId: t.id });
-        if (!steps.length && !replies.length) notice('empty-topic', t.contractId, `Sprawa bez kroku i pisma do odpowiedzi: ${t.title}.`, { topicId: t.id });
+        if (!steps.length && !replies.length) notice('empty-topic', t.contractId, `Temat bez kroku i pisma do odpowiedzi: ${t.title}.`, { topicId: t.id });
         return {
             ...t,
             column: topicColumn(steps, replies.length > 0),

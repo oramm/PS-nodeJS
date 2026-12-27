@@ -738,7 +738,7 @@ require('./documentTemplates/DocumentTemplatesRouters');
 require('./letters/LettersRouters');
 require('./letters/incomingMails/IncomingMailsRouters');
 require('./letters/mailDispatches/MailDispatchRouters');
-// Sprawy projektów (tablica, sprawy, kroki).
+// Tematy projektów (tablica, tematy, kroki).
 require('./topics/TopicRouters');
 require('./topics/NoteRouters');
 require('./signing/jobs/SigningJobsRouters');

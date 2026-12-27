@@ -45,7 +45,7 @@ export default class TopicController {
 
     static async details(topicId: number) {
         const topic = await TopicRepository.topicRecord(topicId);
-        if (!topic) throw new TopicError(404, 'Nie ma takiej sprawy.');
+        if (!topic) throw new TopicError(404, 'Nie ma takiego tematu.');
         const projectOurId = (await TopicRepository.contractProject(topic.contractId))!;
         const [data, cases, steps, history] = await Promise.all([
             TopicRepository.loadBoard([projectOurId]),
@@ -55,7 +55,7 @@ export default class TopicController {
         ]);
         const today = warsawDay();
         const states = replyStates(data.letters, today);
-        // Sprawa zamknięta pokazuje swoje pisma; otwarte konkurują o nie tylko między sobą.
+        // Temat zamknięty pokazuje swoje pisma; otwarte konkurują o nie tylko między sobą.
         const candidates = new Set(data.topics.filter((t) => !t.closedAt || t.id === topicId).map((t) => t.id));
         const own = data.letters.filter((p) => letterOwners(p, candidates, data.topicLetters, data.topicCases).includes(topicId));
         const answered = new Map<number, number>();
@@ -124,18 +124,18 @@ export default class TopicController {
         });
     }
 
-    /** Bez wersji sprawy: dopisanie jednej pozycji nie nadpisuje cudzej zmiany. */
+    /** Bez wersji tematu: dopisanie jednej pozycji nie nadpisuje cudzej zmiany. */
     static setItem(actor: Actor, topicId: number, body: unknown, mailboxIds: () => Promise<number[]>): Promise<TopicRecord> {
         const input = TopicValidator.item(body);
         const { item } = input;
         return this.write(actor, input.requestId, ['setItem', topicId, item], async (conn) => {
             const before = await TopicRepository.lockTopic(topicId, conn);
-            if (!before) throw new TopicError(404, 'Nie ma takiej sprawy.');
+            if (!before) throw new TopicError(404, 'Nie ma takiego tematu.');
             if (!item.assigned) {
                 // Odpięcie pisma zdejmuje też jego maila, więc obowiązuje ta sama kontrola skrzynki.
                 const mailId = item.kind === 'mail' ? item.id : await TopicRepository.mailOfLetter(topicId, item.id, conn);
                 if (mailId && !(await TopicRepository.mailReadable(mailId, await mailboxIds(), conn)))
-                    throw new TopicError(403, item.kind === 'mail' ? 'Nie masz dostępu do skrzynki tego maila.' : 'To pismo trafiło do sprawy razem z mailem ze skrzynki, do której nie masz dostępu.');
+                    throw new TopicError(403, item.kind === 'mail' ? 'Nie masz dostępu do skrzynki tego maila.' : 'To pismo trafiło do tematu razem z mailem ze skrzynki, do której nie masz dostępu.');
             } else {
                 const project = await this.projectOf(before.contractId, conn);
                 if (item.kind === 'letter') await this.checkTopic({ letterIds: [item.id] }, project, topicId, conn);
@@ -153,7 +153,7 @@ export default class TopicController {
         const input = TopicValidator.closeTopic(body);
         return this.write(actor, input.requestId, ['closeTopic', topicId, input], async (conn) => {
             const before = await this.lockedTopic(topicId, input.version, conn);
-            if (before.closedAt) throw new TopicError(400, 'Sprawa jest już zamknięta.');
+            if (before.closedAt) throw new TopicError(400, 'Temat jest już zamknięty.');
             const openSteps = await TopicRepository.openSteps(topicId, conn);
             if (openSteps.length)
                 throw new TopicError(400, `Najpierw wykonaj albo unieważnij otwarte kroki (${openSteps.length}).`, { openSteps });
@@ -167,7 +167,7 @@ export default class TopicController {
         const input = TopicValidator.reopenTopic(body);
         return this.write(actor, input.requestId, ['reopenTopic', topicId, input], async (conn) => {
             const before = await this.lockedTopic(topicId, input.version, conn);
-            if (!before.closedAt) throw new TopicError(400, 'Sprawa nie jest zamknięta.');
+            if (!before.closedAt) throw new TopicError(400, 'Temat nie jest zamknięty.');
             await TopicRepository.setClosed(topicId, null, conn);
             const after = (await TopicRepository.topicRecord(topicId, conn))!;
             return { kind: 'TOPIC_REOPENED', contractId: before.contractId, topicId, stepId: null, before, after };
@@ -223,7 +223,7 @@ export default class TopicController {
 
     private static async lockedTopic(topicId: number, version: number, conn: Conn) {
         const topic = await TopicRepository.lockTopic(topicId, conn);
-        if (!topic) throw new TopicError(404, 'Nie ma takiej sprawy.');
+        if (!topic) throw new TopicError(404, 'Nie ma takiego tematu.');
         if (topic.version !== version) throw conflict(topic);
         return topic;
     }
@@ -237,9 +237,9 @@ export default class TopicController {
             throw new TopicError(400, 'Pisma muszą należeć do projektu umowy.');
         if (data.relations) {
             const others = Array.from(new Set(data.relations.map((r) => r.topicId)));
-            if (topicId && others.includes(topicId)) throw new TopicError(400, 'Sprawa nie może mieć relacji do siebie.');
+            if (topicId && others.includes(topicId)) throw new TopicError(400, 'Temat nie może mieć relacji do siebie.');
             if ((await TopicRepository.existingTopics(others, conn)) !== others.length)
-                throw new TopicError(400, 'Relacja wskazuje sprawę, której nie ma.');
+                throw new TopicError(400, 'Relacja wskazuje temat, którego nie ma.');
         }
     }
 
@@ -262,9 +262,9 @@ export default class TopicController {
         const reopened = before !== null && before.status !== 'OPEN' && step.status === 'OPEN';
         if (step.topicId) {
             const topic = await TopicRepository.lockTopicState(step.topicId, conn);
-            if (!topic) throw new TopicError(400, 'Nie ma takiej sprawy.');
-            if (topic.contractId !== step.contractId) throw new TopicError(400, 'Krok musi mieć tę samą umowę co sprawa.');
-            if (topic.closedAt && (moved || reopened)) throw new TopicError(400, 'Zamknięta sprawa nie przyjmuje kroków.');
+            if (!topic) throw new TopicError(400, 'Nie ma takiego tematu.');
+            if (topic.contractId !== step.contractId) throw new TopicError(400, 'Krok musi mieć tę samą umowę co temat.');
+            if (topic.closedAt && (moved || reopened)) throw new TopicError(400, 'Zamknięty temat nie przyjmuje kroków.');
         }
         // Sprawdzamy tylko to, co się zmienia: stary krok nie blokuje się, gdy np. osoba odeszła.
         if (step.personId && step.personId !== before?.personId && !(await TopicRepository.isEnviPerson(step.personId, conn)))

@@ -139,7 +139,7 @@ test('lista mówi ekranowi, czy pokazać mikrofon', async () => {
     expect(repo.list.mock.calls).toEqual([[{ projectOurId: 'P' }, 3, undefined, undefined], [{ topicId: 3 }, 50, 9, undefined]]);
 });
 
-test('listę projektu da się zawęzić do notatek ze spraw albo o całym projekcie', async () => {
+test('listę projektu da się zawęzić do notatek z tematów albo o całym projekcie', async () => {
     repo.list.mockResolvedValue({ notes: [], total: 0 });
     jest.mocked(modelFor).mockResolvedValue({} as any);
     repo.list.mockClear();
