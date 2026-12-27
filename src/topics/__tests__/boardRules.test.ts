@@ -24,7 +24,7 @@ const ours = (id: number, status: string, extra: Partial<ProjectLetter> = {}) =>
 const build = (data: Partial<BoardData>) =>
     buildBoard({
         projects: [], topics: [], topicCases: [], topicLetters: [], relations: [], steps: [], letters: [], tasks: [],
-        contracts: [{ id: 1, projectOurId: 'P', ourId: 'P.IK.01', number: null, name: 'Umowa', alias: null, status: 'W trakcie', gdFolderUrl: null }],
+        contracts: [{ id: 1, projectOurId: 'P', ourId: 'P.IK.01', number: null, name: 'Umowa', alias: null, status: 'W trakcie', gdFolderUrl: null, fidmanUrl: null, chatUrl: null }],
         ...data,
     }, TODAY);
 
@@ -101,7 +101,7 @@ test('pilne liczy się do niedzieli, umowa archiwalna bez treści znika', () => 
     const board = build({
         topics: [topic(1)],
         steps: [step(1, 1, { dueDate: '2026-12-27' }), step(2, null, { dueDate: '2026-12-28', ...party })],
-        contracts: [1, 2].map((id) => ({ id, projectOurId: 'P', ourId: null, number: String(id), name: '', alias: null, status: 'Archiwalny', gdFolderUrl: null })),
+        contracts: [1, 2].map((id) => ({ id, projectOurId: 'P', ourId: null, number: String(id), name: '', alias: null, status: 'Archiwalny', gdFolderUrl: null, fidmanUrl: null, chatUrl: null })),
     });
     expect(board.contracts.map((c) => [c.id, c.urgent?.count])).toEqual([[1, 1]]);
 });

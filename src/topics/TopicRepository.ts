@@ -248,8 +248,8 @@ export default class TopicRepository {
             q('SELECT OurId AS ourId, Name AS name, Alias AS alias FROM Projects WHERE OurId IN (?) ORDER BY OurId', [projectOurIds]),
             q(
                 `SELECT co.Id AS id, co.ProjectOurId AS projectOurId, o.OurId AS ourId, co.Number AS number, co.Name AS name,
-                 co.Alias AS alias, co.Status AS status, co.GdFolderId AS gdFolderId
-                 FROM Contracts co LEFT JOIN OurContractsData o ON o.Id = co.Id WHERE ${inProjects} ORDER BY co.ProjectOurId, o.OurId, co.Number`,
+                 co.Alias AS alias, co.Status AS status, co.GdFolderId AS gdFolderId, co.FidmanContractId AS fidmanId, cs.Uri AS chatUrl
+                 FROM Contracts co LEFT JOIN OurContractsData o ON o.Id = co.Id LEFT JOIN ChatSpaces cs ON cs.Id = co.ChatSpaceId WHERE ${inProjects} ORDER BY co.ProjectOurId, o.OurId, co.Number`,
                 [projectOurIds]
             ),
             q(`${TOPIC_SELECT} JOIN Contracts co ON co.Id = t.ContractId WHERE ${inProjects} ORDER BY t.Id`, [projectOurIds]),
@@ -320,8 +320,9 @@ export default class TopicRepository {
         }
         return {
             projects: projects.map((p: any) => ({ ...p, name: text(p.name) })),
-            contracts: contracts.map(({ gdFolderId, ...c }: any) => ({
+            contracts: contracts.map(({ gdFolderId, fidmanId, ...c }: any) => ({
                 ...c, name: text(c.name), alias: text(c.alias), gdFolderUrl: gdFolderId ? ToolsGd.createGdFolderUrl(gdFolderId) : null,
+                fidmanUrl: fidmanId ? `https://nowy.fidman.eu/#/contract/${fidmanId}` : null,
             })),
             topics: topics.map(topicRow),
             topicCases: links.filter((l: any) => l.caseId).map(({ topicId, caseId }: any) => ({ topicId, caseId })),

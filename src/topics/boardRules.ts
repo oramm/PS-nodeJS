@@ -14,6 +14,9 @@ export type BoardContract = {
     alias: string | null;
     status: string;
     gdFolderUrl: string | null;
+    /** Strona tej umowy w FIDmanie i jej pokój Google Chat; null = nie przypisano. */
+    fidmanUrl: string | null;
+    chatUrl: string | null;
 };
 export type TopicRow = {
     id: number;
