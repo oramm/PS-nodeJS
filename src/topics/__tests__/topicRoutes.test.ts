@@ -92,6 +92,14 @@ test('przypisanie jednego pisma lub maila: tylko z projektu umowy i czytelnej sk
     expect(await put({ kind: 'mail', id: 7, assigned: false })).toBe(403);
     repo.mailReadable.mockResolvedValue(true);
     expect(await put({ kind: 'mail', id: 7, assigned: false })).toBe(200);
+    // Pismo zabiera ze sobą swój mail, więc nie może być drogą obok tej kontroli.
+    repo.setItem.mockClear();
+    repo.mailOfLetter.mockResolvedValue(7);
+    repo.mailReadable.mockResolvedValue(false);
+    expect(await put({ kind: 'letter', id: 9, assigned: false })).toBe(403);
+    expect(repo.setItem).not.toHaveBeenCalled();
+    repo.mailOfLetter.mockResolvedValue(undefined);
+    expect(await put({ kind: 'letter', id: 9, assigned: false })).toBe(200);
 });
 
 test('projects=all czyta tablicę wszystkich projektów firmy', async () => {

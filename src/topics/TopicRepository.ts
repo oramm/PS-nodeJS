@@ -198,6 +198,12 @@ export default class TopicRepository {
             await q('DELETE x FROM Topics_Mails x JOIN Letters l ON l.IncomingMailId = x.IncomingMailId WHERE x.TopicId = ? AND l.Id = ?', [topicId, item.id], conn);
     }
 
+    /** Mail, z którego zarejestrowano pismo, jeżeli jest osobno przypisany do tej sprawy. */
+    static async mailOfLetter(topicId: number, letterId: number, conn: Conn): Promise<number | undefined> {
+        const [row] = await q('SELECT x.IncomingMailId id FROM Topics_Mails x JOIN Letters l ON l.IncomingMailId = x.IncomingMailId WHERE x.TopicId = ? AND l.Id = ?', [topicId, letterId], conn);
+        return row?.id;
+    }
+
     static async mailReadable(mailId: number, mailboxIds: number[], conn: Conn): Promise<boolean> {
         return mailboxIds.length > 0 && (await q('SELECT 1 FROM MailboxMessages WHERE IncomingMailId = ? AND MailboxId IN (?) LIMIT 1', [mailId, mailboxIds], conn)).length > 0;
     }

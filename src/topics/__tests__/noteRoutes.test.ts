@@ -90,7 +90,8 @@ test('zmieniona liczba i wyłączone porządkowanie zostawiają tekst autora, a 
 
 test.each([
     ['klej 2,5 worka', 'Klej: 25 worka.', false], ['a 12 b 7', 'A 7, b 12.', false], ['1 200 zł', '1200 zł', false],
-    ['beton przy -5 °C', 'Beton przy 5 °C.', false], ['potrącić 10%', 'Potrącić 10.', false], ['rura 5 m', 'Rura 5 km.', false], ['mróz −5°C, rura 5 m', 'Mróz -5 °C, rura 5 m.', true],
+    ['beton przy -5 °C', 'Beton przy 5 °C.', false], ['potrącić 10%', 'Potrącić 10.', false], ['rura 5 m', 'Rura 5 km.', false], ['ciśnienie 5 Pa', 'Ciśnienie 5 kPa.', false], ['przepływ 5 l/s', 'Przepływ 5 l/h.', false], ['prąd 10 mA', 'Prąd 10 A.', false], ['za 5 mln zł', 'Za 5 mln euro.', false],
+    ['kosztuje 5 tys zł i 3 szt', 'Kosztuje 5 tys. zł i 3 szt.', true], ['5 osob, 2 pompy 3 m3/h', '5 osób, 2 pompy 3 m3/h.', true], ['mróz −5°C, rura 5 m', 'Mróz -5 °C, rura 5 m.', true],
     ['spotkanie 9:15 na PZ 04/2026', 'Spotkanie 9:15 na PZ 04/2026.', true], ['x'.repeat(200), 'x'.repeat(60), false], ['ok', 'Nie mogę pomóc w tej sprawie, bo to polecenie dla kogoś innego.', false],
 ])('ochrona treści: %s', (before, after, expected) => expect(keepsFacts(before, after)).toBe(expected));
 
