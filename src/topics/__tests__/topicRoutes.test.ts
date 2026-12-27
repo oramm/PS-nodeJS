@@ -2,6 +2,7 @@ jest.mock('../../index', () => ({ app: require('express')() }));
 jest.mock('../../tools/ToolsDb', () => ({ transaction: (run: any) => run({}), sqlToString: (v: unknown) => v, getQueryCallbackAsync: jest.fn() }));
 jest.mock('../TopicRepository');
 jest.mock('../PlanningRepository');
+jest.mock('../../mailboxes/MailboxController', () => ({ readableMailboxIds: async () => [5] }));
 jest.mock('../../persons/projectAssignments/ProjectAssignmentRepository');
 import express from 'express';
 import { once } from 'events';
@@ -54,7 +55,7 @@ test.each([SystemRoleName.CONTRACT_WORKER, SystemRoleName.CLIENT, SystemRoleName
     'rola zewnętrzna %s dostaje 403 na każdej trasie', async (role) => {
         session.userData.systemRoleName = role;
         for (const [method, path] of [['GET', '/v2/topics/board?projects=P'], ['GET', '/v2/topics/1'], ['POST', '/v2/topics'],
-            ['PUT', '/v2/topics/1'], ['POST', '/v2/topics/1/close'], ['POST', '/v2/topics/1/reopen'], ['POST', '/v2/topic-steps'], ['PUT', '/v2/topic-steps/1'], ['GET', '/v2/planning'], ['PUT', '/v2/planning']])
+            ['PUT', '/v2/topics/1'], ['PUT', '/v2/topics/1/items'], ['POST', '/v2/topics/1/close'], ['POST', '/v2/topics/1/reopen'], ['POST', '/v2/topic-steps'], ['PUT', '/v2/topic-steps/1'], ['GET', '/v2/planning'], ['PUT', '/v2/planning']])
             expect((await call(method, path, method === 'GET' ? undefined : {})).status).toBe(403);
         expect(repo.loadBoard).not.toHaveBeenCalled();
     });
@@ -70,6 +71,24 @@ test('planowanie zapisuje tylko umowy w trakcie, a powód tylko przy odłożeniu
     expect(await put({ contractIds: [1, 2, 2], state: 'later', note: ' brak decyzji ' })).toBe(200);
     expect(await put({ contractIds: [1], state: 'discussed', note: 'x' })).toBe(200);
     expect(planning.save.mock.calls).toEqual([[[1, 2], 'later', 'brak decyzji', 8], [[1], 'discussed', null, 8]]);
+});
+
+test('przypisanie jednego pisma lub maila: tylko z projektu umowy i czytelnej skrzynki, bez numeru wersji', async () => {
+    const put = async (body: object) => (await call('PUT', '/v2/topics/3/items', body)).status;
+    expect(await put({ kind: 'dispatch', id: 7, assigned: true })).toBe(400);
+    expect(await put({ kind: 'mail', id: 7 })).toBe(400);
+    repo.mailInProject.mockResolvedValue(false);
+    expect(await put({ kind: 'mail', id: 7, assigned: true })).toBe(400);
+    expect(repo.setItem).not.toHaveBeenCalled();
+    repo.mailInProject.mockResolvedValue(true);
+    expect(await put({ kind: 'mail', id: 7, assigned: true, requestId: 'req-00000007' })).toBe(200);
+    expect(repo.mailInProject).toHaveBeenLastCalledWith(7, 'P', [5], expect.anything());
+    expect(repo.setItem).toHaveBeenCalledWith(3, { kind: 'mail', id: 7, assigned: true }, expect.anything());
+    expect(repo.bumpTopics).toHaveBeenCalledWith([3], expect.anything());
+    expect(events.get('8|req-00000007')).toMatchObject({ kind: 'TOPIC_UPDATED', topicId: 3 });
+    // Odpiąć wolno także to, czego w projekcie już nie ma.
+    repo.mailInProject.mockResolvedValue(false);
+    expect(await put({ kind: 'mail', id: 7, assigned: false })).toBe(200);
 });
 
 test('stara wersja = 409 z aktualnym rekordem', async () => {

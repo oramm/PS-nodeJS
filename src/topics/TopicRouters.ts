@@ -1,5 +1,6 @@
 import { NextFunction, Request, Response } from 'express';
 import { app } from '../index';
+import MailboxController from '../mailboxes/MailboxController';
 import { AGENT_SYSTEM_EMAIL } from '../setup/Sessions/agentSystemIdentity';
 import TopicController, { Actor } from './TopicController';
 import PlanningRepository from './PlanningRepository';
@@ -31,6 +32,7 @@ app.put('/v2/planning', route((req, actor) => TopicController.review(actor, req.
 app.get('/v2/topics/:id', route((req) => TopicController.details(id(req.params.id))));
 app.post('/v2/topics', route((req, actor) => TopicController.createTopic(actor, req.body)));
 app.put('/v2/topics/:id', route((req, actor) => TopicController.updateTopic(actor, id(req.params.id), req.body)));
+app.put('/v2/topics/:id/items', route((req, actor) => TopicController.setItem(actor, id(req.params.id), req.body, () => MailboxController.readableMailboxIds(req.session.userData))));
 app.post('/v2/topics/:id/close', route((req, actor) => TopicController.closeTopic(actor, id(req.params.id), req.body)));
 app.post('/v2/topics/:id/reopen', route((req, actor) => TopicController.reopenTopic(actor, id(req.params.id), req.body)));
 app.post('/v2/topic-steps', route((req, actor) => TopicController.createStep(actor, req.body)));

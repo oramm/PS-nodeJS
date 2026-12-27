@@ -11,6 +11,8 @@ export type FeedRequest = {
     statuses?: string[]; entityIds?: number[]; documentation?: 'APPROVED' | 'REMAINING';
     /** Pozycje tej samej sprawy albo powiązane bezpośrednio, od najstarszej, bez pozostałych filtrów. */
     related?: { kind: FeedKind; id: number; mode: 'CASE' | 'DIRECT' };
+    /** Sprawy z tablicy: jedna sprawa albo stan przypisania; wiersze niosą wtedy `topics`. */
+    topicId?: number; topics?: 'ALL' | 'ANY' | 'NONE';
 };
 
 type Letter = { number: string | null; description: string | null; status: string | null; isOur: number;
@@ -25,8 +27,8 @@ type Dispatch = ContextIds & { fromAddress?: string; caseName?: string | null; c
     caseId?: number | null; contractId?: number | null; version?: number; isByAgent?: number; updatedBy?: number;
     editor?: string; deletedBy?: number; deletedByName?: string; deletedAt?: string | null; attempt?: number; subject: string; mailboxId: number; state: State; copyState: Snapshot['copyState'];
     createdBy: number | null; author: string | null; letterId: number | null };
-/** Pola łączące pozycje, odczytywane tylko dla „Pokaż powiązane”. */
-export type Links = { cases?: string | number | null; project?: number; related?: string | null; response?: string | null;
+/** Pola łączące pozycje, odczytywane tylko dla „Pokaż powiązane” i spraw z tablicy. */
+export type Links = { cases?: string | number | null; project?: number; contract?: number | null; related?: string | null; response?: string | null;
     letter?: number | null; regarding?: number | null; replies?: number | null; source?: number | null };
 type Source = { id: number; inScope: number; textMatch: number; links?: Links | null };
 export type Candidate = Source & (

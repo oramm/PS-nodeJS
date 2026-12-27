@@ -68,6 +68,13 @@ test('kursor przy remisach jest stabilny także po dodaniu nowszego wiersza', ()
     expect([...a.rows,...b.rows,...c.rows].map(r => r.id)).toEqual(Array.from({ length: 101 }, (_, i) => 101-i));
     expect(c.nextCursor).toBeNull();
 });
+test('sprawy z tablicy: zawężenie tylko w zwykłej liście, w powiązanych sam opis wierszy', () => {
+    const related = { kind: 'mail', id: 7, mode: 'DIRECT' };
+    expect(feedRequest({ contractId: 1, topics: 'NONE', topicId: 3 })).toMatchObject({ topics: 'NONE', topicId: 3 });
+    expect(feedRequest({ related, topics: 'ALL' })).toMatchObject({ related, topics: 'ALL' });
+    expect(feedRequest({ related, topics: 'NONE', topicId: 3 })).toEqual({ filter: 'ALL', related });
+    expect(() => feedRequest({ topics: 'X' })).toThrow();
+});
 test.each([{ filter: 'X' }, { cursor: { id: 2, date: 'x', kind: 'mail' } }, { contractId: -1 }])('błędne kryteria %j', body => {
     expect(() => feedRequest(body)).toThrow();
 });

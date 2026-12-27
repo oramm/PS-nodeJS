@@ -24,6 +24,7 @@ export type TopicRecord = {
     updatedAt: string;
     caseIds: number[];
     letterIds: number[];
+    mailIds: number[];
     relations: Relation[];
 };
 
@@ -60,3 +61,6 @@ export class TopicError extends Error {
         this.name = 'TopicError';
     }
 }
+
+/** Przypisanie albo odpięcie jednego pisma lub maila. */
+export type TopicItem = { kind: 'letter' | 'mail'; id: number; assigned: boolean };

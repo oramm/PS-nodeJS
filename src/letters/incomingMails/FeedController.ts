@@ -7,6 +7,10 @@ import CorrespondenceValidator from './CorrespondenceValidator';
 import { countDrafts, feedCandidates, letterDraftCounts } from './FeedRepository';
 import { feedPage, FeedRequest } from './feedPage';
 import { withContext } from './feedContext';
+import { assignTopics, candidateKey, topicLinks } from './feedTopics';
+
+/** Sprawy z tablicy widzi tylko zespół ENVI, tak jak trasy /v2/topics. */
+const TOPIC_ROLES = [SystemRoleName.ADMIN, SystemRoleName.ENVI_MANAGER, SystemRoleName.ENVI_EMPLOYEE];
 
 export function feedRequest(body: unknown): FeedRequest {
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw new BadRequestError('Podaj kryteria listy.');
@@ -18,6 +22,8 @@ export function feedRequest(body: unknown): FeedRequest {
         const { kind, id, mode } = raw.related;
         if (!['letter','mail','dispatch'].includes(kind) || !['CASE','DIRECT'].includes(mode)) throw new BadRequestError('Nieprawidłowe powiązanie.');
         result.related = { kind, mode, id: CorrespondenceValidator.positiveInt(id, 'related.id') };
+        // Powiązań się nie zawęża; „ALL” dokłada tylko sprawy przy wierszach.
+        if (raw.topics === 'ALL') result.topics = 'ALL';
     } else {
         const { contractId, projectOurId, caseId, searchText } = CorrespondenceValidator.searchCriteria(raw);
         result = { filter, contractId, projectOurId, caseId, searchText };
@@ -35,6 +41,8 @@ export function feedRequest(body: unknown): FeedRequest {
         result.direction = oneOf('direction', ['IN','OUT']);
         result.documentation = oneOf('documentation', ['APPROVED','REMAINING']);
         for (const key of ['dateFrom','dateTo'] as const) if (has(raw[key])) result[key] = CorrespondenceValidator.day(raw[key], key);
+        if (has(raw.topicId)) result.topicId = CorrespondenceValidator.positiveInt(raw.topicId, 'topicId');
+        result.topics = oneOf('topics', ['ALL','ANY','NONE']);
         result.withoutLetter = raw.withoutLetter === true || undefined;
         result.entityIds = list('entityIds', id => CorrespondenceValidator.positiveInt(id, 'entityIds'));
         result.statuses = list('statuses', status => {
@@ -83,10 +91,19 @@ export async function feedLetter(user: UserData, scope: ProjectScope | undefined
 
 async function readFeed(user: UserData, scope: ProjectScope | undefined, q: FeedRequest) {
     const { ids, pilot } = await permissions(user, scope);
-    const rows = await feedCandidates(user, scope, ids, pilot, q);
+    const byTopic = q.topicId || q.topics;
+    if (byTopic && !TOPIC_ROLES.includes(user.systemRoleName)) throw new ForbiddenError();
+    const [rows, links] = await Promise.all([feedCandidates(user, scope, ids, pilot, q), byTopic ? topicLinks() : undefined]);
+    const topics = links && assignTopics(rows, links);
+    if (topics) for (const row of rows) {
+        const own = topics.get(candidateKey(row)) ?? [];
+        // Przypisanie do sprawy jest dowodem umowy także dla maila ze skrzynki projektu.
+        if (q.contractId && own.some(topic => topic.contractId === q.contractId)) row.inScope = 1;
+        if (q.topicId ? !own.some(topic => topic.id === q.topicId) : q.topics === 'ANY' ? !own.length : q.topics === 'NONE' && own.length) row.inScope = 0;
+    }
     const hasMail = ids.length > 0;
     const page = feedPage(rows, q, user.enviId, hasMail);
-    return { ...page, rows: await withContext(page.rows, user, scope),
+    return { ...page, rows: await withContext(topics ? page.rows.map(row => ({ ...row, topics: topics.get(row.key) ?? [] })) : page.rows, user, scope),
         ...(hasMail && !q.cursor && !q.related && !q.letterId &&
             { attentionCount: feedPage(rows, { ...q, filter: 'ATTENTION' }, user.enviId, true).total }) };
 }

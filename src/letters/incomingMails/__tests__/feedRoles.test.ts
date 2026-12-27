@@ -34,6 +34,16 @@ test.each(Object.values(SystemRoleName))('GET pisma po kontroli roli %s', async 
     }
 });
 
+test.each(Object.values(SystemRoleName))('sprawy z tablicy w liście tylko dla zespołu ENVI: %s', async role => {
+    const team = [SystemRoleName.ADMIN, SystemRoleName.ENVI_MANAGER, SystemRoleName.ENVI_EMPLOYEE].includes(role);
+    (MailboxController.readableMailboxIds as jest.Mock).mockResolvedValue([]);
+    (ToolsDb.getQueryCallbackAsync as jest.Mock).mockResolvedValue([]);
+    for (const body of [{ topicId: 3 }, { contractId: 1, topics: 'NONE' }]) {
+        const result = correspondenceFeed({ enviId: 8, systemRoleName: role } as UserData, { projectOurIds: ['A'] } as any, body);
+        await (team ? expect(result).resolves.toMatchObject({ total: 0 }) : expect(result).rejects.toMatchObject({ name: 'ForbiddenError' }));
+    }
+});
+
 describe('widoczność zlecenia po kontroli roli', () => {
     const box = { id: 5, address: 'a@example.org', projectId: 2, contractId: null };
     const previous = process.env.MAIL_DISPATCH_MAILBOX_IDS;

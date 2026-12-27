@@ -1,4 +1,4 @@
-import { DUE_KINDS, Relation, RELATION_KINDS, STEP_STATUSES, TopicError } from './topicTypes';
+import { DUE_KINDS, Relation, RELATION_KINDS, STEP_STATUSES, TopicError, TopicItem } from './topicTypes';
 
 const MAX_PROJECTS = 50;
 const MAX_LINKS = 200;
@@ -146,6 +146,12 @@ export default class TopicValidator {
         const data = pick(b, topicRules);
         if (!Object.keys(data).length) throw fail('Brak zmian.');
         return { requestId: requestId(b.requestId), version: id(b.version, 'version'), data };
+    }
+
+    static item(value: unknown): { requestId: string | null; item: TopicItem } {
+        const b = body(value, ['kind', 'id', 'assigned', 'requestId']);
+        if (typeof b.assigned !== 'boolean') throw fail('Nieprawidłowe pole assigned.');
+        return { requestId: requestId(b.requestId), item: { kind: oneOf(b.kind, 'kind', ['letter', 'mail'] as const), id: id(b.id), assigned: b.assigned } };
     }
 
     static closeTopic(value: unknown) {

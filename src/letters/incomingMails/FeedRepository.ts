@@ -61,6 +61,7 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
     const access = letterListAccess(user, scope, 'CONTRACT');
     // Te same warunki co w rejestrze, więc wspólna lista nie może znaleźć mniej pism.
     const register = new LetterRepository();
+    const linked = q.related || q.topicId || q.topics;
     const letterHit = register.makeAndConditions({ _case: q.caseId ? { id: q.caseId } as CaseData : undefined, contractId: q.contractId,
         projectId: q.projectOurId, creationDateFrom: q.dateFrom, creationDateTo: q.dateTo, statuses: q.statuses,
         _entities: q.entityIds?.map(id => ({ id } as EntityData)), approvedDocumentationFilter: q.documentation });
@@ -81,7 +82,7 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
         WHERE ${makeProjectScopeCondition('Contracts.ProjectOurId', scope)}
     )`, `letterHits AS (
         SELECT Letters.Id, MAX(${letterHit}) hit,
-            MIN(Contracts.Id) contractId, MIN(Cases.Id) caseId, ${q.related ? 'GROUP_CONCAT(DISTINCT Cases.Id)' : 'NULL'} caseIds
+            MIN(Contracts.Id) contractId, MIN(Cases.Id) caseId, ${linked ? 'GROUP_CONCAT(DISTINCT Cases.Id)' : 'NULL'} caseIds
         ${access.from}
         WHERE ${access.where}
         GROUP BY Letters.Id
@@ -97,12 +98,12 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
         LEFT JOIN LetterEvents ev ON ev.Id=lastEvent.Id LEFT JOIN Persons LastEventEditor ON LastEventEditor.Id=ev.EditorId
         WHERE ${access.where} AND ${register.makeAndConditions({ searchText: q.searchText })}
     )`);
-    const links = (json: string) => q.related ? `JSON_OBJECT(${json})` : 'NULL';
+    const links = (json: string) => linked ? `JSON_OBJECT(${json})` : 'NULL';
     const parts = [`SELECT 'letter' kind,l.Id id,l.hit inScope,${words.length ? 'txt.Id IS NOT NULL' : '1'} textMatch,NULL numberMatch,NULL sentAt,NULL hiddenBy,NULL hiddenByName,NULL hiddenAt,
         ${ids.length ? 'l.IncomingMailId' : 'NULL'} mailId,NULL date,NULL thread,NULL attention,NULL active,NULL copyId,
         JSON_OBJECT('number',l.Number,'description',l.Description,'status',l.Status,'isOur',l.IsOur+0,
             'registrationDate',DATE_FORMAT(l.RegistrationDate,'%Y-%m-%d'),'creationDate',DATE_FORMAT(l.CreationDate,'%Y-%m-%d')) data,
-        ${links("'cases',l.caseIds,'project',l.ProjectId,'related',l.RelatedLetterNumber,'response',l.ResponseIKNumber")} links
+        ${links("'cases',l.caseIds,'project',l.ProjectId,'contract',l.contractId,'related',l.RelatedLetterNumber,'response',l.ResponseIKNumber")} links
         FROM accessibleLetters l ${words.length ? 'LEFT JOIN letterText txt ON txt.Id=l.Id' : ''} ${q.letterId ? mysql.format('WHERE l.Id=?', [q.letterId]) : ''}`];
     if (ids.length) {
         // Kontrakt skrzynki, sprawy albo pisma: maila szuka się po tych samych danych kontraktu, które widać w wierszu.
@@ -136,7 +137,7 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
     if (pilot.length) {
         ctes.push(`boxes AS (${mysql.format(dispatchBoxesSql, [pilot])})`);
         const ref = (field: string) => q.filter === 'TRASH' ? `COALESCE(d.${field},d.Trash${field})` : 'd.' + field;
-        const linked = (alias: string, field: string, own?: number) => `LEFT JOIN accessibleLetters ${alias}
+        const linkedLetter = (alias: string, field: string, own?: number) => `LEFT JOIN accessibleLetters ${alias}
             ON ${alias}.Id=${ref(field)} AND ${alias}.ProjectId=b.projectId ${own == null ? '' : 'AND ' + alias + '.IsOur=' + own}
             AND (b.contractId IS NULL OR EXISTS (SELECT 1 FROM Letters_Cases lc JOIN accessibleCases ac ON ac.Id=lc.CaseId
                 WHERE lc.LetterId=${alias}.Id AND ac.contractId=b.contractId))`;
@@ -171,8 +172,8 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
             JOIN Mailboxes mb ON mb.Id=b.id LEFT JOIN Projects p ON p.Id=mb.ProjectId LEFT JOIN Contracts k ON k.Id=mb.ContractId
             LEFT JOIN Persons u ON u.Id=d.CreatedBy LEFT JOIN Persons ed ON ed.Id=d.UpdatedBy
             LEFT JOIN Persons del ON del.Id=d.DeletedBy LEFT JOIN accessibleCases assigned ON assigned.Id=d.CaseId
-            ${linked('work','RegardingLetterId')}
-            ${linked('l','LetterId',1)} ${linked('reply','RepliesToLetterId',0)}
+            ${linkedLetter('work','RegardingLetterId')}
+            ${linkedLetter('l','LetterId',1)} ${linkedLetter('reply','RepliesToLetterId',0)}
             LEFT JOIN IncomingMails im ON im.Id=d.SourceMailId LEFT JOIN accessibleCases src ON src.Id=im.CaseId
             LEFT JOIN Contracts ctx ON ctx.Id=COALESCE(${contractRef},assigned.contractId,l.contractId,work.contractId,src.contractId,b.contractId)
                 AND ${makeProjectScopeCondition('ctx.ProjectOurId', scope)}

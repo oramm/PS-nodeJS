@@ -123,6 +123,26 @@ export default class TopicController {
         });
     }
 
+    /** Bez wersji sprawy: dopisanie jednej pozycji nie nadpisuje cudzej zmiany. */
+    static setItem(actor: Actor, topicId: number, body: unknown, mailboxIds: () => Promise<number[]>): Promise<TopicRecord> {
+        const input = TopicValidator.item(body);
+        const { item } = input;
+        return this.write(actor, input.requestId, ['setItem', topicId, item], async (conn) => {
+            const before = await TopicRepository.lockTopic(topicId, conn);
+            if (!before) throw new TopicError(404, 'Nie ma takiej sprawy.');
+            if (item.assigned) {
+                const project = await this.projectOf(before.contractId, conn);
+                if (item.kind === 'letter') await this.checkTopic({ letterIds: [item.id] }, project, topicId, conn);
+                else if (!(await TopicRepository.mailInProject(item.id, project, await mailboxIds(), conn)))
+                    throw new TopicError(400, 'Mail musi należeć do projektu umowy.');
+            }
+            await TopicRepository.setItem(topicId, item, conn);
+            await TopicRepository.bumpTopics([topicId], conn);
+            const after = (await TopicRepository.topicRecord(topicId, conn))!;
+            return { kind: 'TOPIC_UPDATED', contractId: before.contractId, topicId, stepId: null, before, after };
+        });
+    }
+
     static closeTopic(actor: Actor, topicId: number, body: unknown): Promise<TopicRecord> {
         const input = TopicValidator.closeTopic(body);
         return this.write(actor, input.requestId, ['closeTopic', topicId, input], async (conn) => {

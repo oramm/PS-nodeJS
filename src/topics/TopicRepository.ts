@@ -3,7 +3,7 @@ import ToolsDb from '../tools/ToolsDb';
 import ToolsGd from '../tools/ToolsGd';
 import { caseDisplayNumber } from '../contracts/milestones/cases/caseDisplayNumber';
 import { BoardData, ProjectLetter, TopicRow } from './boardRules';
-import { Relation, Step, TopicRecord } from './topicTypes';
+import { Relation, Step, TopicItem, TopicRecord } from './topicTypes';
 
 export type Conn = PoolConnection;
 export type TopicEvent = {
@@ -145,6 +145,7 @@ export default class TopicRepository {
         if (!row) return undefined;
         const cases = await q('SELECT CaseId AS id FROM Topics_Cases WHERE TopicId = ? ORDER BY CaseId', [topicId], conn);
         const letters = await q('SELECT LetterId AS id FROM Topics_Letters WHERE TopicId = ? ORDER BY LetterId', [topicId], conn);
+        const mails = await q('SELECT IncomingMailId AS id FROM Topics_Mails WHERE TopicId = ? ORDER BY IncomingMailId', [topicId], conn);
         const relations = await q(
             `SELECT FromTopicId AS fromId, ToTopicId AS toId, Kind AS kind FROM TopicRelations
              WHERE FromTopicId = ? OR ToTopicId = ? ORDER BY Kind, FromTopicId, ToTopicId`,
@@ -155,6 +156,7 @@ export default class TopicRepository {
             ...topic,
             caseIds: cases.map((r: any) => r.id),
             letterIds: letters.map((r: any) => r.id),
+            mailIds: mails.map((r: any) => r.id),
             relations: relations.map((r: any): Relation => r.fromId === topicId
                 ? { topicId: r.toId, kind: r.kind, direction: 'out' }
                 : { topicId: r.fromId, kind: r.kind, direction: r.kind === 'wspolne-pismo' ? 'out' : 'in' }),
@@ -186,6 +188,25 @@ export default class TopicRepository {
         const column = table === 'Topics_Cases' ? 'CaseId' : 'LetterId';
         await q(`DELETE FROM ${table} WHERE TopicId = ?`, [topicId], conn);
         if (ids.length) await q(`INSERT INTO ${table} (TopicId, ${column}) VALUES ?`, [ids.map((id) => [topicId, id])], conn);
+    }
+
+    static async setItem(topicId: number, item: TopicItem, conn: Conn) {
+        const [table, column] = item.kind === 'letter' ? ['Topics_Letters', 'LetterId'] : ['Topics_Mails', 'IncomingMailId'];
+        await q(item.assigned ? `INSERT IGNORE INTO ${table} (TopicId, ${column}) VALUES (?, ?)` : `DELETE FROM ${table} WHERE TopicId = ? AND ${column} = ?`, [topicId, item.id], conn);
+    }
+
+    /** Mail należy do projektu przez skrzynkę, sprawę PS albo pismo, którego dotyczy; liczą się tylko skrzynki, które osoba może czytać. */
+    static async mailInProject(mailId: number, projectOurId: string, mailboxIds: number[], conn: Conn): Promise<boolean> {
+        if (!mailboxIds.length) return false;
+        const rows = await q(
+            `SELECT 1 FROM MailboxMessages mm JOIN Mailboxes b ON b.Id = mm.MailboxId JOIN IncomingMails im ON im.Id = mm.IncomingMailId
+             LEFT JOIN Projects p ON p.Id = b.ProjectId LEFT JOIN Contracts k ON k.Id = b.ContractId
+             WHERE im.Id = ? AND mm.MailboxId IN (?) AND (p.OurId = ? OR k.ProjectOurId = ?
+                 OR EXISTS (SELECT 1 FROM Cases c ${CASE_JOINS} LEFT JOIN Letters_Cases lc ON lc.CaseId = c.Id AND lc.LetterId = im.RegardingLetterId
+                     WHERE (c.Id = im.CaseId OR lc.LetterId IS NOT NULL) AND co.ProjectOurId = ?)) LIMIT 1`,
+            [mailId, mailboxIds, projectOurId, projectOurId, projectOurId], conn
+        );
+        return rows.length > 0;
     }
 
     static async replaceRelations(topicId: number, relations: Relation[], conn: Conn) {
