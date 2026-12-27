@@ -25,6 +25,12 @@ export const MONTHLY_LIMIT_USD = 10;
 /** Czynność jest wyłączona, bez klucza albo po limicie: to stan do pokazania osobie, nie awaria. */
 export class AiUnavailable extends Error {}
 
+/** Bez środków na koncie dostawcy ponawianie nic nie da, a osoba ma wiedzieć, do kogo z tym iść. */
+function outOfCredit(error: unknown): never {
+    if ((error as { type?: string })?.type === 'insufficient_quota') throw new AiUnavailable('Na koncie OpenAI skończyły się środki. Powiedz o tym administratorowi.');
+    throw error;
+}
+
 const keyOf = (provider: Model['provider']) =>
     (provider === 'openai' ? process.env.OPENAI_API_KEY : process.env.POMOC_ANTHROPIC_API_KEY)?.trim();
 const q = async (sql: string, params: unknown[] = []) => (await ToolsDb.getQueryCallbackAsync(sql, undefined, params as any[])) as any;
@@ -54,7 +60,7 @@ async function charge(task: AiTask, model: Model, personId: number, costUsd: num
 export async function transcribe(audio: Buffer, extension: string, personId: number): Promise<string> {
     const model = await modelFor('SPEECH');
     const client = new OpenAI({ apiKey: keyOf(model.provider), maxRetries: 0, timeout: 27_000 });
-    const result = await client.audio.transcriptions.create({ model: model.id, file: await toFile(audio, `nagranie.${extension}`), language: 'pl' });
+    const result = await client.audio.transcriptions.create({ model: model.id, file: await toFile(audio, `nagranie.${extension}`), language: 'pl' }).catch(outOfCredit);
     const usage = (result as { usage?: { type?: string; seconds?: number } }).usage;
     // Bez czasu w odpowiedzi liczymy go z rozmiaru: ekran nagrywa ok. 4 kB na sekundę.
     await charge('SPEECH', model, personId, ((usage?.seconds ?? audio.length / 4000) / 60) * ('minute' in model ? model.minute : 0));
@@ -78,7 +84,7 @@ export async function complete(task: AiTask, personId: number, system: string, t
         const result = await client.chat.completions.create({
             model: model.id, max_completion_tokens: max, reasoning_effort: 'none' as any, store: false,
             messages: [{ role: 'system', content: system }, { role: 'user', content: text }],
-        });
+        }).catch(outOfCredit);
         answer = result.choices[0]?.message.content ?? undefined;
         ({ prompt_tokens: input = 0, completion_tokens: output = 0 } = result.usage ?? {});
         finished = result.choices[0]?.finish_reason === 'stop';

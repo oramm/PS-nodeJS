@@ -1,8 +1,10 @@
 jest.mock('../../tools/ToolsDb', () => ({ getQueryCallbackAsync: jest.fn() }));
+const mockTranscribe = jest.fn();
+jest.mock('openai', () => ({ __esModule: true, default: class { audio = { transcriptions: { create: mockTranscribe } }; }, toFile: jest.fn() }));
 jest.mock('../../pomoc/service', () => ({ createAnthropicClient: jest.fn() }));
 import { createAnthropicClient } from '../../pomoc/service';
 import ToolsDb from '../../tools/ToolsDb';
-import { aiOverview, AiUnavailable, chooseModel, complete, modelFor } from '../aiTasks';
+import { aiOverview, AiUnavailable, chooseModel, complete, modelFor, transcribe } from '../aiTasks';
 
 let setting: string | undefined, spent: number;
 const query = jest.mocked(ToolsDb.getQueryCallbackAsync);
@@ -39,6 +41,14 @@ test('koszt idzie do rejestru także wtedy, gdy model urwał odpowiedź', async 
     create.mockResolvedValueOnce({ content: [{ type: 'text', text: 'Urwa' }], stop_reason: 'max_tokens', usage: { input_tokens: 10, output_tokens: 10 } });
     await expect(complete('TIDY', 8, 's', 't')).rejects.toThrow(AiUnavailable);
     expect(query.mock.calls.pop()![0]).toMatch(/^INSERT INTO AiUsage/);
+});
+
+test('brak środków u dostawcy to komunikat dla osoby, a inna awaria zostaje awarią do ponowienia', async () => {
+    mockTranscribe.mockRejectedValueOnce(Object.assign(new Error('429'), { status: 429, type: 'insufficient_quota' }));
+    await expect(transcribe(Buffer.from('x'), 'webm', 8)).rejects.toThrow(/skończyły się środki/);
+    const busy = Object.assign(new Error('429'), { status: 429, type: 'requests' });
+    mockTranscribe.mockRejectedValueOnce(busy);
+    await expect(transcribe(Buffer.from('x'), 'webm', 8)).rejects.toBe(busy);
 });
 
 test('ekran nie dostaje kluczy, a wybór spoza listy nie przechodzi', async () => {
