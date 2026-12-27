@@ -2,6 +2,9 @@
 
 Live schema is the source of truth; this is a dated verification record.
 
+- 2026-12-27 (wybor skrzynek pobieranych automatycznie, Claude, zgoda wlasciciela w czacie): oczekiwala dokladnie 1 migracja `src/mailboxes/migrations/005_auto_sync.sql`. Runner apply 09:30:50 UTC, 180 ms, `verify` PASS (repo 126, pending 0, drift 0). SHA256 de1f1b59a2b42f0ff355a965d7316b7e72e07e27777ffa7bfb703e34ee6cf9d3.
+- Backup: C:/systems-dev/ps-envi/backups/pre-poczta-auto-005_20261227.sql (pelna baza, 149 tabel, Dump completed; odtworzenia nie probowano). Rollback: ustawic MAIL_SYNC_MAILBOX_IDS wedlug kolumny, potem stary kod; kolumna jest addytywna, zostawic.
+
 - 2026-12-22 (KORESPONDENCJA-7, Claude, zgoda wlasciciela w czacie): oczekiwala dokladnie 1 migracja `src/persons/projectAssignments/migrations/004_create_person_favorite_projects.sql`. Runner apply 18:34:54 UTC, 105 ms, `verify` PASS (repo 122, pending 0, drift 0). Odczyt information_schema: PersonFavoriteProjects, 4 kolumny, ProjectOurId utf8_polish_ci, 2 klucze obce z ON DELETE CASCADE, 0 wierszy. SHA256 837b6a3ec64f301da087934aac448b698a1ca7263211ecee808e30808a7b0ea2.
 - Backup: C:/systems-dev/ps-envi/backups/pre-k7-ulubione-004_20261222.sql (pelna baza, Dump completed; odtworzenia nie probowano). Rollback: najpierw stary kod; tabela jest addytywna, zostawic.
 
