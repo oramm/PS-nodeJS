@@ -2,7 +2,6 @@ jest.mock('../../../../tools/ToolsDb',()=>({__esModule:true,default:{pool:{getCo
 import Controller from '../ConsolidationPreviewController';
 import Preview from '../ConsolidationPreview';
 import Operation from '../ConsolidationOperation';
-import {writeFileSync} from 'fs';
 import {operationFixture} from './operationFixture';
 it('server-authorized snapshot projects complete before/after cards with parents, counts and stable IDs',()=>{
     const fixture=operationFixture(),rows=fixture.snapshot.rows,a=1900000001,b=1900000002;
@@ -14,7 +13,7 @@ it('server-authorized snapshot projects complete before/after cards with parents
     expect(response.cases.destination).toEqual([expect.objectContaining({id:b,milestoneId:b,parentCaseId:null,name:'Destination',taskCount:0,relationCount:0})]);
     expect(response.cases.source[0]).not.toHaveProperty('Description');expect(response.cases.source[0]).not.toHaveProperty('ActorId');
 });
-it('emits actual full and partial-resume controller JSON for the frontend contract test, with no I/O providers',()=>{
+it('projects full, partial-resume, proposed and blocked controller responses with no I/O providers',()=>{
     const fixture=operationFixture(),snapshot=fixture.snapshot,rows=snapshot.rows,a=1900000001,b=1900000002,c=a+2,d=a+3;
     for(const table of ['Tasks_Watchers','Letters_Cases','ProcessesStepsInstances','Risks','Securities','MeetingArrangements','Meetings','ContractMeetingNotes','Letters','LetterEvents','Letters_Entities','MilestoneDates','CaseTypeFolders','MilestoneSharingState'])rows[table]||=[];
     rows.CaseTypes[0].Name='Synthetic case type';
@@ -37,8 +36,4 @@ it('emits actual full and partial-resume controller JSON for the frontend contra
     const blockedRequest={...proposedRequest,mappings:[{sourceCaseId:a,target:{mode:'create' as const,caseTypeId:999,name:'Blocked TEST',parentSourceCaseId:null}}]};
     const blocked=Preview.create(blockedRequest,simple,{actorId:7,projectOurId:snapshot.projectOurId,participantContractIds:[a,b]});
     const blockedResponse=(Controller as any).response(blocked);expect(blockedResponse.mappings[0].state).toBe('BLOCKED');expect(blockedResponse.mappings[0].target).toBeNull();
-    const value={kind:'SYNTHETIC_PURE_CONTROLLER_OUTPUT',realSQL:false,realGoogle:false,full:{request,response},resume:{request:resumedRequest,response:resumedResponse},proposed:{request:proposedRequest,response:proposedResponse},blockedCreate:{request:blockedRequest,response:blockedResponse}};
-    const folder='C:/Users/huawei/ENVI-Kanon/20_projects/Aplikacje/PS.APP.01/sources/2026-10-13-ps-mc-integration/guidance';
-    writeFileSync(folder+'/evidence/generated-preview-contract.json',JSON.stringify(value,null,2));
-    writeFileSync(folder+'/source/frontend/src/TasksGlobal/ConsolidationPreviewContract.fixture.ts','// Generated from new backend pure controller test; synthetic only.\nexport default JSON.parse('+JSON.stringify(JSON.stringify(value))+');\n');
 });

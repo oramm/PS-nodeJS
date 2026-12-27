@@ -1,4 +1,4 @@
-jest.mock('../../../index', () => ({ app: { post: jest.fn(), put: jest.fn(), delete: jest.fn(), use: jest.fn() } }));
+jest.mock('../../../index', () => ({ app: { get: jest.fn(), post: jest.fn(), put: jest.fn(), delete: jest.fn(), use: jest.fn() } }));
 jest.mock('../../../contracts/ContractsController', () => ({ __esModule: true, default: {createContractFromDto:jest.fn(async dto=>dto),editWithAuth:jest.fn(),deleteWithAuth:jest.fn(),moveToProjectWithAuth:jest.fn()} }));
 jest.mock('../../../contracts/ContractsWithChildrenController',()=>({__esModule:true,default:{}}));
 jest.mock('../../../contracts/ContractsSettlementController',()=>({__esModule:true,default:{}}));

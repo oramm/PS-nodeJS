@@ -7,6 +7,13 @@ import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 jest.mock('../../tools/ToolsDb');
 jest.mock('../../tools/ToolsGd');
 jest.mock('../../projects/ProjectRepository');
+// Blokady scalania i współdzielenia kamieni mają własne testy; tu tylko przepuszczają zapis.
+jest.mock('../milestones/consolidation/ConsolidationWriteGuardController', () => ({ __esModule: true, default: {
+    contractEdit: (_id: any, work: any) => work(),
+    contractDestruction: (_id: any, _move: any, work: any) => work(),
+    structure: async () => undefined,
+} }));
+jest.mock('../milestones/sharing/MilestoneSharingController', () => ({ __esModule: true, default: { guardContract: async () => undefined } }));
 jest.mock('../chatSpaces/ChatSpacesController', () => ({
     __esModule: true,
     default: { withMemberSync: jest.fn(async (_projects: any, work: any) => work()) },

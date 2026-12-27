@@ -32,6 +32,13 @@ jest.mock('../../projects/ProjectsController', () => ({ __esModule: true, defaul
 jest.mock('../../contracts/chatSpaces/ChatSpacesController', () => ({ __esModule: true, default: {
     parseSelection: jest.fn(() => ({ mode: 'none' })), provisionAfterContractCreation: jest.fn(),
 } }));
+// Blokady scalania i współdzielenia kamieni mają własne testy; tu tylko przepuszczają zapis.
+jest.mock('../../contracts/milestones/consolidation/ConsolidationWriteGuardController', () => ({ __esModule: true, default: {
+    contractEdit: (_id: any, work: any) => work(),
+    contractDestruction: (_id: any, _move: any, work: any) => work(),
+    structure: async () => undefined,
+} }));
+jest.mock('../../contracts/milestones/sharing/MilestoneSharingController', () => ({ __esModule: true, default: { guardContract: async () => undefined } }));
 jest.mock('../../contracts/ContractsWithChildrenController', () => ({ __esModule: true, default: { find: jest.fn() } }));
 jest.mock('../../contracts/ContractsSettlementController', () => ({ __esModule: true, default: { getSums: jest.fn() } }));
 jest.mock('../../ScrumSheet/ScrumSheet', () => ({ __esModule: true, default: {} }));
@@ -223,10 +230,10 @@ describe('MBX-3 rejestracja i trasy (prawdziwy kontroler i TaskStore, atrapy DB 
         assertNoSecretElsewhere([password.body.password], registered.body, denied.body);
     });
 
-    it('odczyt surowego wyboru osób zachowuje tablicę jednoelementową tracącą kształt w parsedBody', async () => {
+    it('wybór jednej osoby zostaje tablicą w parsedBody i w zapisie', async () => {
         const body = { _selectedPersonIds: [7] };
         const parsedBody = Tools.parseObjectsJSON(body);
-        expect(parsedBody._selectedPersonIds).toBe(7);
+        expect(parsedBody._selectedPersonIds).toEqual([7]);
         const response = { status: jest.fn().mockReturnThis(), send: jest.fn() };
         const next = jest.fn();
         await handlers['post /contractReact']({ body, parsedBody, session: { userData: { enviId: 1 } } }, response, next);

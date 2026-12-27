@@ -28,7 +28,7 @@ beforeEach(() => {
     (ChatSpacesController.createForContract as jest.Mock).mockResolvedValue({chatSpace: {id: 1}, members: []});
 });
 
-it.each([[7], [7, 8]])('HTTP zachowuje tablice zapraszanych osob %j mimo starego parsera', async (...personIds) => {
+it.each([[7], [7, 8]])('HTTP zachowuje tablice zapraszanych osob %j', async (...personIds) => {
     const response = await fetch(origin+'/contract/100/chatSpace/members', {
         method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({personIds}),
     });
@@ -37,7 +37,7 @@ it.each([[7], [7, 8]])('HTTP zachowuje tablice zapraszanych osob %j mimo starego
 });
 
 it('HTTP tworzenia pokoju zachowuje wybor jednej osoby', async () => {
-    expect(Tools.parseObjectsJSON({personIds:[7]}).personIds).toBe(7);
+    expect(Tools.parseObjectsJSON({personIds:[7]}).personIds).toEqual([7]);
     const response = await fetch(origin+'/contract/100/chatSpace', {
         method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({scope:'contract',personIds:[7]}),
     });
