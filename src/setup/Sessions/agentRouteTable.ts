@@ -278,6 +278,7 @@ export const AGENT_ROUTE_TABLE: readonly AgentRouteRow[] = [
     ['POST', '/mailboxes/:id/project', 'zamkniete', 'Przenosi skrzynkę z kontraktu na projekt (zmienia, kto ma do niej dostęp).'],
     ['POST', '/mailboxes/general', 'zamkniete', 'Dopisuje do PS istniejącą skrzynkę ogólnofirmową (administracja skrzynek).'],
     ['PUT', '/mailboxes/:id/allEmployees', 'zamkniete', 'Ustawia, czy skrzynkę ogólnofirmową mają wszyscy pracownicy (zmienia, kto ma do niej dostęp).'],
+    ['PUT', '/mailboxes/:id/autoSync', 'zamkniete', 'Ustawia, czy PS sam pobiera pocztę skrzynki (administrator albo kierownik ENVI na ekranie „Pisma”).'],
     ['POST', '/mailboxes/:id/takeOver', 'zamkniete', 'PS przejmuje hasło skrzynki i zmienia je na serwerze poczty (administracja haseł).'],
     ['POST', '/mailboxes/passwords/rotateAll', 'zamkniete', 'Zmienia hasła wszystkich skrzynek zarządzanych przez PS (administracja haseł).'],
     ['POST', '/contracts/documentsCheck', 'zamkniete', 'Sprawdza naraz umowy na Dysku i zapisuje wynik w wielu kontraktach.'],

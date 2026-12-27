@@ -370,10 +370,10 @@ describe('SKO-2 hasła skrzynek zarządzanych', () => {
     });
 
     describe('trasy', () => {
-        async function call(route: string, parsedBody: any = {}, params: any = {}) {
+        async function call(route: string, parsedBody: any = {}, params: any = {}, systemRoleName?: string) {
             const response = { status: jest.fn().mockReturnThis(), send: jest.fn(), setHeader: jest.fn() };
             const next = jest.fn();
-            await handlers[route]({ parsedBody, body: parsedBody, params, query: {}, session: { userData: { enviId: 1 } } }, response, next);
+            await handlers[route]({ parsedBody, body: parsedBody, params, query: {}, session: { userData: { enviId: 1, systemRoleName } } }, response, next);
             return { response, next, body: response.send.mock.calls[0]?.[0] as any, error: next.mock.calls[0]?.[0] as any };
         }
 
@@ -439,6 +439,22 @@ describe('SKO-2 hasła skrzynek zarządzanych', () => {
             expect((await call('put /mailboxes/:id/allEmployees', { allEmployees: 'tak' }, { id: '2' })).error).toMatchObject({ status: 400 });
             expect((await call('put /mailboxes/:id/allEmployees', { allEmployees: true }, { id: '2' })).body).toMatchObject({ code: 'biuro', allEmployees: true });
             expect(set).toHaveBeenCalledWith(2, true);
+        });
+
+        it('automatyczne pobieranie: tylko ADMIN i ENVI_MANAGER, tylko skrzynka, którą harmonogram pobierze', async () => {
+            (SbAccessController.canManage as jest.Mock<any>).mockResolvedValue(false);
+            mailboxes = [mailbox(1, 'proj'), mailbox(2, 'biuro', { projectId: null }), mailbox(3, 'reczna', { passwordVersion: null }), mailbox(4, 'nowa', { statusCode: 'PENDING' })];
+            const set = jest.spyOn(MailboxRepository.prototype, 'setAutoSync').mockResolvedValue(undefined);
+            const auto = (id: string, autoSync: unknown, role?: string) => call('put /mailboxes/:id/autoSync', { autoSync }, { id }, role);
+            for (const role of ['ENVI_EMPLOYEE', 'ENVI_COOPERATOR', undefined]) expect((await auto('1', true, role)).error).toMatchObject({ status: 403 });
+            expect((await auto('1', 'tak', 'ADMIN')).error).toMatchObject({ status: 400 });
+            expect((await auto('9', true, 'ADMIN')).error).toMatchObject({ status: 404 });
+            for (const id of ['2', '3', '4']) expect((await auto(id, true, 'ADMIN')).error).toMatchObject({ status: 409 });
+            expect(set).not.toHaveBeenCalled();
+            expect((await auto('1', true, 'ENVI_MANAGER')).body).toMatchObject({ code: 'proj', autoSync: true });
+            // Wyłączyć można zawsze, także skrzynkę, która przestała spełniać warunki.
+            expect((await auto('3', false, 'ADMIN')).body).toMatchObject({ autoSync: false });
+            expect(set.mock.calls).toEqual([[1, true], [3, false]]);
         });
 
         it('trasy ogólnofirmowe i "zmień wszystkie" tylko dla zarządzającego Dostępami SB', async () => {

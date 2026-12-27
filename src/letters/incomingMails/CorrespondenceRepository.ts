@@ -276,7 +276,7 @@ export default class CorrespondenceRepository extends LetterDispatchRepository {
     }
 
     /** Skrzynki synchronizowane (z hasłem PS, przypisane do projektu albo kontraktu) w zawężeniu ekranu, tylko czytelne. */
-    async syncableInScope(readableIds: number[], scope: MailboxScope): Promise<{ mailboxId: number; address: string; projectOurId: string }[]> {
+    async syncableInScope(readableIds: number[], scope: MailboxScope): Promise<{ mailboxId: number; address: string; projectOurId: string; autoSync: boolean }[]> {
         if (!readableIds.length) return [];
         const where = [
             mysql.format('mb.Id IN (?)', [readableIds]),
@@ -284,11 +284,12 @@ export default class CorrespondenceRepository extends LetterDispatchRepository {
             ...mailboxFilters(scope),
         ];
         // Skrzynka kontraktu przed skrzynką projektu: ekran bierze nadawcę w tej kolejności, tak jak wysyłka pisma.
-        return (await ToolsDb.getQueryCallbackAsync(
-            `SELECT mb.Id AS mailboxId, mb.Address AS address, COALESCE(p.OurId, k.ProjectOurId) AS projectOurId
+        const rows = (await ToolsDb.getQueryCallbackAsync(
+            `SELECT mb.Id AS mailboxId, mb.Address AS address, COALESCE(p.OurId, k.ProjectOurId) AS projectOurId, mb.AutoSync AS autoSync
              FROM Mailboxes mb LEFT JOIN Projects p ON p.Id = mb.ProjectId
              LEFT JOIN Contracts k ON k.Id = mb.ContractId WHERE ${where.join(' AND ')} ORDER BY mb.ContractId IS NULL, mb.Address`,
         )) as any[];
+        return rows.map((row) => ({ ...row, autoSync: !!row.autoSync }));
     }
 
     /** Jedno zapytanie stanu dla synchronizacji i ekranu (MailboxMessageRepository.statuses). */

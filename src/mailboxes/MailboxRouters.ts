@@ -3,6 +3,7 @@ import MailboxController, { MailboxError, mailboxAddress, validateMailboxAddress
 import ProjectScopeGuard from '../persons/projectAssignments/ProjectScopeGuard';
 import SbAccessController from '../sbAccess/SbAccessController';
 import MailboxPasswordService from './MailboxPasswordService';
+import { hasAdminPanelAccess } from '../Admin/adminPanelGuard';
 
 function id(value: unknown): number {
     if (typeof value !== 'string' || !/^[1-9][0-9]*$/.test(value) || !Number.isSafeInteger(Number(value)))
@@ -27,6 +28,15 @@ app.put('/mailboxes/:id/allEmployees', async (req, res, next) => {
         const mailboxId = id(req.params.id);
         await assertManager(req);
         res.send(await MailboxController.setAllEmployees(mailboxId, req.parsedBody?.allEmployees));
+    } catch (error) { next(error); }
+});
+
+/** Które skrzynki pobiera harmonogram: decyduje ADMIN albo ENVI_MANAGER, bez znacznika Dostępów SB. */
+app.put('/mailboxes/:id/autoSync', async (req, res, next) => {
+    try {
+        const mailboxId = id(req.params.id);
+        if (!hasAdminPanelAccess(req)) throw new MailboxError('Automatyczne pobieranie poczty ustawia administrator albo kierownik ENVI.', 403);
+        res.send(await MailboxController.setAutoSync(mailboxId, req.parsedBody?.autoSync));
     } catch (error) { next(error); }
 });
 

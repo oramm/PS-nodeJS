@@ -33,14 +33,16 @@ export interface MailboxRecord {
     /** null albo brak = PS nie zna hasła tej skrzynki (SKO-2). */
     passwordVersion?: number | null;
     allEmployees?: boolean;
+    /** Pobierana harmonogramem mail-sync, bez klikania „Odśwież pocztę”. */
+    autoSync?: boolean;
 }
 
 const COLUMNS = `Id AS id, Code AS code, Address AS address, ProjectId AS projectId,
     ContractId AS contractId, CreatedByPersonId AS createdByPersonId, StatusCode AS statusCode, LastError AS lastError,
     AgentCopyStatus AS agentCopyStatus, AgentCopyLastError AS agentCopyLastError,
-    PasswordVersion AS passwordVersion, AllEmployees AS allEmployees`;
+    PasswordVersion AS passwordVersion, AllEmployees AS allEmployees, AutoSync AS autoSync`;
 
-const record = (row: any): MailboxRecord => ({ ...row, allEmployees: !!row.allEmployees });
+const record = (row: any): MailboxRecord => ({ ...row, allEmployees: !!row.allEmployees, autoSync: !!row.autoSync });
 
 export default class MailboxRepository {
     /**
@@ -105,7 +107,7 @@ export default class MailboxRepository {
              VALUES (?, ?, ?, ?, ?, 'PENDING')`, [code, address, projectId, contractId, createdByPersonId],
         );
         return { id: result.insertId, code, address, projectId, contractId, createdByPersonId, statusCode: 'PENDING', lastError: null,
-            agentCopyStatus: 'PENDING', agentCopyLastError: null, passwordVersion: null, allEmployees: false };
+            agentCopyStatus: 'PENDING', agentCopyLastError: null, passwordVersion: null, allEmployees: false, autoSync: false };
     }
 
     /** Istniejąca skrzynka ogólnofirmowa dopisana do spisu: od razu ACTIVE, bez kopii, hasła PS nie zna. */
@@ -115,11 +117,20 @@ export default class MailboxRepository {
              VALUES (?, ?, ?, 'ACTIVE', 'NONE')`, [code, address, createdByPersonId],
         );
         return { id: result.insertId, code, address, projectId: null, contractId: null, createdByPersonId, statusCode: 'ACTIVE', lastError: null,
-            agentCopyStatus: 'NONE', agentCopyLastError: null, passwordVersion: null, allEmployees: false };
+            agentCopyStatus: 'NONE', agentCopyLastError: null, passwordVersion: null, allEmployees: false, autoSync: false };
     }
 
     async setAllEmployees(id: number, allEmployees: boolean): Promise<void> {
         await ToolsDb.executeSQL('UPDATE Mailboxes SET AllEmployees = ? WHERE Id = ?', [allEmployees ? 1 : 0, id]);
+    }
+
+    async setAutoSync(id: number, autoSync: boolean): Promise<void> {
+        await ToolsDb.executeSQL('UPDATE Mailboxes SET AutoSync = ? WHERE Id = ?', [autoSync ? 1 : 0, id]);
+    }
+
+    async autoSyncIds(): Promise<number[]> {
+        const rows = await ToolsDb.getQueryCallbackAsync('SELECT Id AS id FROM Mailboxes WHERE AutoSync = 1') as { id: number }[];
+        return rows.map(row => row.id);
     }
 
     /** Nowa wersja hasła; posiadacze starszych wersji przestają być posiadaczami. */

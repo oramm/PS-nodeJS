@@ -287,6 +287,17 @@ export default class MailboxController {
         return { ...mailbox, allEmployees };
     }
 
+    static async setAutoSync(id: number, autoSync: unknown): Promise<MailboxRecord> {
+        if (typeof autoSync !== 'boolean') throw new MailboxError('Wybierz: poczta pobierana automatycznie albo nie.', 400);
+        const mailbox = await this.repository.get(id);
+        if (!mailbox) throw new MailboxError('Nie znaleziono skrzynki.', 404);
+        // Ten sam warunek co MailboxMessageRepository.syncableMailboxes: innej skrzynki harmonogram i tak nie pobierze.
+        if (autoSync && (mailbox.statusCode !== 'ACTIVE' || mailbox.passwordVersion == null || (mailbox.projectId == null && mailbox.contractId == null)))
+            throw new MailboxError('Automatycznie można pobierać tylko założoną skrzynkę projektu albo kontraktu z hasłem od PS.', 409);
+        await this.repository.setAutoSync(id, autoSync);
+        return { ...mailbox, autoSync };
+    }
+
     static async moveToProject(id: number): Promise<MailboxRecord> {
         try {
             return await ToolsDb.transaction(async (conn) => {

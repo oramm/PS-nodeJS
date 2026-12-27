@@ -1,20 +1,20 @@
 import { loadEnv } from '../setup/loadEnv';
 import MailSyncController from '../letters/incomingMails/MailSyncController';
-import { autoSyncMailboxIds } from '../letters/incomingMails/mailSyncRules';
+import MailboxRepository from '../mailboxes/MailboxRepository';
 
 /**
  * Synchronizacja poczty projektów (POCZTA_PROJEKTU-2) dla Heroku Scheduler:
  * `node build/scripts/mail-sync.js` na jednorazowym dynie, bez limitu 30 s żądania HTTP.
  * Skrypt nie importuje routerów ani index.ts, więc serwer HTTP nie startuje.
- * Pobiera tylko skrzynki z `MAIL_SYNC_MAILBOX_IDS` (numery po przecinku); pusta lista = nic nie pobiera.
+ * Pobiera tylko skrzynki z `Mailboxes.AutoSync = 1` (przełącznik na ekranie „Pisma”).
  * Lokalnie: `yarn mail:sync` (NODE_ENV=development, baza lokalna).
  */
 export async function main(): Promise<void> {
     loadEnv();
     const budgetMs = Number(process.env.MAIL_SYNC_BUDGET_MS) || 8 * 60 * 1000;
     const deadline = Date.now() + budgetMs;
-    const mailboxIds = autoSyncMailboxIds();
-    if (!mailboxIds.length) return console.log('[MAILSYNC] MAIL_SYNC_MAILBOX_IDS jest puste: żadna skrzynka nie jest włączona.');
+    const mailboxIds = await new MailboxRepository().autoSyncIds();
+    if (!mailboxIds.length) return console.log('[MAILSYNC] Żadna skrzynka nie ma włączonego automatycznego pobierania.');
     const { default: DeliveryController } = await import('../letters/mailDispatches/DeliveryController');
     await new DeliveryController().retryCopies(mailboxIds, deadline);
     let remaining = 0;
