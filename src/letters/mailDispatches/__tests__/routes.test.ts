@@ -49,7 +49,7 @@ test.each(['send', 'resolve', 'restore'])('prawdziwy router odmawia %s obu agent
     for (const headers of [{ 'x-envi-agent-token': process.env.AGENT_API_TOKEN }, { 'x-envi-sb-agent-key': 'a'.repeat(43) }])
         expect((await request(path, undefined, headers)).status).toBe(403);
 });
-test.each([['GET', '/mailDispatchBoxes'], ['DELETE', '/mailDispatches/1']])('oba klucze bez dostępu do %s %s', async (method, path) => {
+test.each([['GET', '/mailDispatchBoxes'], ['GET', '/mailDispatchAddresses'], ['DELETE', '/mailDispatches/1']])('oba klucze bez dostępu do %s %s', async (method, path) => {
     expect(findAgentRoute(method, path)?.access).toBe('zamkniete');
     for (const headers of [{ 'x-envi-agent-token': process.env.AGENT_API_TOKEN }, { 'x-envi-sb-agent-key': 'a'.repeat(43) }])
         expect((await request(path, undefined, headers, method)).status).toBe(403);

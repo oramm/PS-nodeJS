@@ -3,6 +3,7 @@ import { app } from '../../index';
 import Controller, { Actor } from './MailDispatchController';
 import { DispatchError } from './dispatchRules';
 import DeliveryController from './DeliveryController';
+import { sendCompressed } from '../../tools/sendCompressed';
 
 const delivery = new DeliveryController();
 const actor = (req: Request): Actor => {
@@ -12,7 +13,10 @@ const actor = (req: Request): Actor => {
 const route = (run: (req: Request, res: Response) => Promise<unknown>, status = 200) =>
     async (req: Request, res: Response) => {
         res.setHeader('Cache-Control', 'no-store');
-        try { res.status(status).send(await run(req, res)); }
+        try {
+            const data = await run(req, res);
+            if (!res.headersSent) res.status(status).send(data);
+        }
         catch (err) {
             if (err instanceof DispatchError) res.status(err.status).send({ errorMessage: err.message });
             else {
@@ -22,6 +26,7 @@ const route = (run: (req: Request, res: Response) => Promise<unknown>, status = 
         }
     };
 app.get('/mailDispatchBoxes', route(req => Controller.shared.senders(actor(req))));
+app.get('/mailDispatchAddresses', route(async (req, res) => { await sendCompressed(req, res, await Controller.shared.addresses(actor(req))); }));
 app.post('/mailDispatches', route(req => Controller.shared.list(actor(req), req.body)));
 app.post('/mailDispatch', route(req => Controller.shared.createDraft(actor(req), req.body)));
 app.get('/mailDispatches/:id', route(req => delivery.details(actor(req), req.params.id)));

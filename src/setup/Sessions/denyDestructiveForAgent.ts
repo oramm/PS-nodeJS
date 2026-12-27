@@ -66,8 +66,8 @@ export default function denyDestructiveForAgent(
 ): void {
     const userData = req.session?.userData;
     const agent = userData?.isPersonAgent || userData?.systemEmail === AGENT_SYSTEM_EMAIL;
-    if (agent && /^\/mailDispatchBoxes\/?$/i.test(req.path)) {
-        res.status(403).send({ errorMessage: agentRefusal('wybór nadawcy w aplikacji') });
+    if (agent && /^\/mailDispatch(Boxes|Addresses)\/?$/i.test(req.path)) {
+        res.status(403).send({ errorMessage: agentRefusal('adresy do wysyłki wybiera człowiek w aplikacji') });
         return;
     }
     if (agent && req.method.toUpperCase() === 'POST') {

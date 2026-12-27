@@ -49,6 +49,7 @@ export function stalled(s: Snapshot & { claimedAt: Date | null }, now: number): 
     return s.smtpStartedAt ? 'UNKNOWN' : 'PRE_FAILURE';
 }
 
+export const ADDRESS = /^[a-z0-9_+%-]+(?:\.[a-z0-9_+%-]+)*@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i;
 export type Address = { name: string; address: string };
 export const internal = (a: Address) => /@envi\.com\.pl$/i.test(a.address);
 export const CHOOSE_REPLY = 'CHOOSE_REPLY';
@@ -63,7 +64,7 @@ export function addresses(input: string | Address[], exclude: Address[] = []): A
         const name = a?.name ?? '';
         const value = typeof a?.address === 'string' ? a.address.trim() : '';
         if (typeof name !== 'string' || /[\r\n\x00]/.test(name) || value.length > 254 ||
-            !/^[a-z0-9_+%-]+(?:\.[a-z0-9_+%-]+)*@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(value))
+            !ADDRESS.test(value))
             throw new DispatchError('Nieprawidłowy adres e-mail.');
         if (!seen.has(value.toLowerCase())) result.push({ name, address: value });
         seen.add(value.toLowerCase());

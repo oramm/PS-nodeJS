@@ -375,6 +375,7 @@ export const AGENT_ROUTE_TABLE: readonly AgentRouteRow[] = [
     ['POST', '/letters/analyze', 'odczyt', 'Analizuje wgrany plik pisma i podpowiada dane, bez zapisu.'],
     ['POST', '/incomingMail', 'zapis', 'Rejestruje maila przychodzącego jako kopertę dla pisma.'],
     ['GET', '/mailDispatchBoxes', 'zamkniete', 'Wybór nadawcy w aplikacji.'],
+    ['GET', '/mailDispatchAddresses', 'zamkniete', 'Podpowiedzi adresów w aplikacji.'],
     ['POST', '/mailDispatches', 'odczyt', 'Pokazuje listę zleceń wysyłki.'],
     ['POST', '/mailDispatch', 'zapis', 'Tworzy szkic wysyłki.'],
     ['GET', '/mailDispatches/:id', 'odczyt', 'Pokazuje zlecenie wysyłki.'],

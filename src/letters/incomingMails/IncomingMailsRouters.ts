@@ -5,8 +5,7 @@ import IncomingMail from './IncomingMail';
 import IncomingMailsController from './IncomingMailsController';
 import MailScansController from './MailScansController';
 import { pipeline } from 'stream/promises';
-import { promisify } from 'util';
-import { gzip } from 'zlib';
+import { sendCompressed } from '../../tools/sendCompressed';
 import CorrespondenceController from './CorrespondenceController';
 import CorrespondenceValidator from './CorrespondenceValidator';
 
@@ -135,12 +134,7 @@ for (const [action, reviewed] of [['review', true], ['unreview', false]] as cons
 
 app.post('/correspondenceFeed', async (req: Request, res: Response, next) => {
     try {
-        const page = await correspondenceFeed(user(req), req.projectScope, req.is('application/json') ? req.body : req.parsedBody);
-        res.vary('Accept-Encoding');
-        // Strona listy ma do 200 kB powtarzalnego tekstu; na telefonie w terenie to dłużej niż samo zapytanie.
-        if (!req.acceptsEncodings('gzip')) return res.send(page);
-        res.setHeader('Content-Encoding', 'gzip');
-        res.type('json').send(await promisify(gzip)(JSON.stringify(page)));
+        await sendCompressed(req, res, await correspondenceFeed(user(req), req.projectScope, req.is('application/json') ? req.body : req.parsedBody));
     } catch (error) {
         next(error);
     }

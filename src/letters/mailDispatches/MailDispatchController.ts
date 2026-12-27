@@ -13,6 +13,7 @@ import { FileContent, fromName, makeProjectFooter } from './dispatchComposer';
 import { Box, checkDrive, Dispatch, Draft, drivePin, DrivePin, isLetterPdf, key, Letter, Location, pdfWarning, Pin, selectPins, suggestCc, view } from './dispatchDraft';
 import { addresses, CHOOSE_REPLY, conflict, DispatchError, dispatchMailboxIds, letterSubject, unavailable } from './dispatchRules';
 import { fromSource, mailBytes, sourcePins } from './dispatchSource';
+import { addressBook } from './addressBook';
 import MailDispatchRepository, { Conn } from './MailDispatchRepository';
 import Validator from './MailDispatchValidator';
 
@@ -39,6 +40,12 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
     async senders(actor: Actor) {
         return (await this.boxes(actor)).map(({ id, address, projectId, project, contractId }) =>
             ({ id, address, projectId, project, contractId }));
+    }
+    /** Podpowiedzi adresów: dla osób, które mają z czego wysłać, i tylko z ich skrzynek. */
+    async addresses(actor: Actor) {
+        const boxes = await this.boxes(actor);
+        if (!boxes.length) throw new DispatchError('Brak dostępu do wysyłki poczty.', 403);
+        return addressBook(boxes.map(box => box.id));
     }
     private async scoped(id: number, actor: Actor, conn?: Conn) {
         try { await ProjectScopeGuard.assertLetterInScope(id, actor.scope, conn); }
