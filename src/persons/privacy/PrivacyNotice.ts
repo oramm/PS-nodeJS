@@ -12,7 +12,7 @@ export function currentNotice(scope: PrivacyScope): PrivacyNotice {
         ...PUBLIC_PROFILE_PRIVACY_NOTICE, scope, version: '2026-09-14', revision: '2',
     };
     return {
-        scope, version: '2026-09-14', revision: '3', isPlaceholder: false,
+        scope, version: '2026-12-27', revision: '1', isPlaceholder: false,
         title: 'Informacja o przetwarzaniu danych osobowych w witrynie projektów',
         sections: [
             PRIVACY_ADMINISTRATOR_SECTION,
@@ -23,7 +23,7 @@ export function currentNotice(scope: PrivacyScope): PrivacyNotice {
             { heading: 'Jak długo przechowujemy dane?',
               text: 'Dane konta przechowujemy przez okres jego prowadzenia. Dokumentację współpracy i historię działań przechowujemy również po zakończeniu dostępu, przez czas uzasadniony realizacją kontraktów, obowiązkami przechowywania dokumentacji oraz ustalaniem, dochodzeniem lub obroną roszczeń. Wylogowanie lub wyłączenie konta nie usuwa tej dokumentacji.' },
             { heading: 'Kto może otrzymać dane?',
-              text: 'Dane udostępniamy uprawnionym osobom uczestniczącym w obsłudze ENVI i realizacji kontraktów, w zakresie ich zadań. Korzystamy z dostawców usług: Heroku (utrzymanie aplikacji), Kylos (baza danych), MongoDB Atlas (sesje użytkowników) oraz Google Workspace (firmowy Dysk Google). Użycie funkcji analizy dokumentu przez AI wiąże się z przekazaniem analizowanego pliku do usługi OpenAI.' },
+              text: 'Dane udostępniamy uprawnionym osobom uczestniczącym w obsłudze ENVI i realizacji kontraktów, w zakresie ich zadań. Korzystamy z dostawców usług: Heroku (utrzymanie aplikacji), Kylos (baza danych), MongoDB Atlas (sesje użytkowników) oraz Google Workspace (firmowy Dysk Google). Użycie funkcji analizy dokumentu przez AI wiąże się z przekazaniem analizowanego pliku do usługi OpenAI. Nagranie dyktowanej notatki roboczej przekazujemy do usługi OpenAI, która zamienia je na tekst; nagrania nie przechowujemy. Tekst notatki roboczej przekazujemy do usługi Anthropic albo OpenAI, która poprawia jego zapis; dostawca może przechowywać ten tekst do 30 dni.' },
             { heading: 'Jakie masz prawa?',
               text: 'Możesz żądać dostępu do danych, ich sprostowania, usunięcia lub ograniczenia przetwarzania, w przypadkach przewidzianych w RODO. Możesz wnieść sprzeciw wobec przetwarzania opartego na prawnie uzasadnionym interesie, z przyczyn związanych z Twoją szczególną sytuacją.' },
             PRIVACY_CONTACT_SECTION,

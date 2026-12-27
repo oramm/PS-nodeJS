@@ -10,14 +10,15 @@ jest.mock('../../../tools/ToolsDb');
 describe('Privacy acknowledgement', () => {
     afterEach(() => jest.restoreAllMocks());
     it.each(['SYSTEM', 'PUBLIC_PROFILE'] as const)('keeps saved version acknowledgements valid after metadata cleanup in %s', async (scope) => {
+        const current = currentNotice(scope).version;
         const find = jest.spyOn(PrivacyRepository.prototype, 'find').mockImplementation(async (_id, _scope, version) =>
-            version === '2026-09-14' ? '2026-09-14T12:00:00.000Z' : null);
+            version === current ? '2026-09-14T12:00:00.000Z' : null);
         const status = await PrivacyController.status(7, scope);
         expect(status.acknowledged).toBe(true);
-        expect(status.notice.revision).toBe(scope === 'SYSTEM' ? '3' : '2'); // Revision 1 snapshots contain removed metadata and must remain untouched.
+        expect(status.notice.revision).toBe(scope === 'SYSTEM' ? '1' : '2'); // Revision 1 snapshots contain removed metadata and must remain untouched.
         expect(status.notice).not.toHaveProperty('requiresReleaseReview');
-        expect(find).toHaveBeenCalledWith(7, scope, '2026-09-14');
-        await expect(PrivacyController.acknowledge(7, scope, {...status.notice, revision: '1', acknowledged: true}))
+        expect(find).toHaveBeenCalledWith(7, scope, current);
+        await expect(PrivacyController.acknowledge(7, scope, {...status.notice, revision: 'stara', acknowledged: true}))
             .rejects.toMatchObject({httpStatus: 409});
     });
     it('shares administrator and contact without depending on public section order', () => {

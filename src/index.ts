@@ -501,6 +501,11 @@ startBackgroundJob('fidmanSync-drain', Setup.FidmanSync.drainIntervalMs, () =>
     drainFidmanOutbox(),
 );
 
+// Notatki robocze, których model nie uporządkował od razu po zapisie.
+startBackgroundJob('notes-tidy', 60_000, async () =>
+    require('./topics/NoteController').default.tidyWaiting(),
+);
+
 app.use((req, res, next) => {
     if (['POST', 'PUT', 'DELETE'].includes(req.method))
         req.parsedBody = Tools.parseObjectsJSON(req.body);
@@ -735,6 +740,7 @@ require('./letters/incomingMails/IncomingMailsRouters');
 require('./letters/mailDispatches/MailDispatchRouters');
 // Sprawy projektów (tablica, sprawy, kroki).
 require('./topics/TopicRouters');
+require('./topics/NoteRouters');
 require('./signing/jobs/SigningJobsRouters');
 require('./ai/AiRouters');
 
@@ -762,13 +768,15 @@ require('./Admin/TypesTree/TypesTreeRouters');
 
 require('./Admin/Cities/CitiesRouters');
 require('./Admin/ContractRanges/ContractRangesRouters');
+require('./ai/AiModelsRouters');
 require('./bankSync/BankSyncRouter');
 
 app.use(
     async (err: unknown, req: Request, res: Response, next: NextFunction) => {
-        // Również błędy parsera przed routerem. Nigdy nie raportuj ciała ani sesji z korespondencji.
-        if (/^\/mailDispatch(?:es)?(?:\/|$)/i.test(req.path)) {
+        // Również błędy parsera przed routerem. Nigdy nie raportuj ciała ani sesji z korespondencji i notatek.
+        if (/^\/(?:mailDispatch(?:es)?|v2\/notes)(?:\/|$)/i.test(req.path)) {
             const status = (err as any)?.status;
+            console.error('Błąd trasy z poufną treścią:', req.method, status ?? (err as any)?.code ?? (err as any)?.name);
             res.status([400,401,403,413].includes(status) ? status : 500).send({errorMessage:'Błąd obsługi zlecenia.'});
             return;
         }

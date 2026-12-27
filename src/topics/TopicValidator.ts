@@ -6,7 +6,7 @@ const MAX_LINKS = 200;
 const fail = (message: string) => new TopicError(400, message);
 type Body = Record<string, unknown>;
 
-function body(value: unknown, allowed: string[]): Body {
+export function body(value: unknown, allowed: string[]): Body {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw fail('Brak danych.');
     const unknown = Object.keys(value).filter((key) => !allowed.includes(key));
     if (unknown.length) throw fail(`Nieznane pola: ${unknown.join(', ')}.`);
@@ -75,7 +75,7 @@ function relations(value: unknown): Relation[] {
     return Array.from(new Map(result.map((r) => [`${r.topicId}|${r.kind}|${r.direction}`, r])).values());
 }
 
-function requestId(value: unknown): string | null {
+export function requestId(value: unknown): string | null {
     if (value === undefined || value === null) return null;
     if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(value)) throw fail('requestId: 8-64 znaki A-Z, 0-9, _ i -.');
     return value;

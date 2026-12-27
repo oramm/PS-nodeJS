@@ -55,7 +55,7 @@ export type Step = {
 
 /** Błąd użytkownika z dodatkiem do odpowiedzi (aktualny rekord, lista otwartych kroków). */
 export class TopicError extends Error {
-    constructor(readonly status: 400 | 403 | 404 | 409, message: string, readonly extra: Record<string, unknown> = {}) {
+    constructor(readonly status: 400 | 403 | 404 | 409 | 503, message: string, readonly extra: Record<string, unknown> = {}) {
         super(message);
         this.name = 'TopicError';
     }

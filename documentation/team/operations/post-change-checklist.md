@@ -1,3 +1,11 @@
+## 2026-12-27 – KONTRAKT – notatki robocze i wybór modelu AI
+
+- Przed wydaniem serwera, po kopii bazy, zastosować `src/ai/migrations/001_ai_models.sql` (AiTaskSettings, AiUsage) i `src/topics/migrations/002_work_notes.sql` (WorkNotes, WorkNotePhotos). Bez nowych zależności. Serwer wydać przed stroną.
+- Klucze: `OPENAI_API_KEY` (głos na tekst, opcjonalnie porządkowanie) i `POMOC_ANTHROPIC_API_KEY` (porządkowanie). Obecność sprawdzić bez wyświetlania wartości. Bez klucza notatki działają, znika mikrofon albo porządkowanie. Wspólny limit 10 USD miesięcznie jest w `src/ai/aiTasks.ts`.
+- Informacja o przetwarzaniu danych ma nową wersję, więc każdy potwierdzi ją przy następnym wejściu do PS. Uprzedzić zespół.
+- Notatki mogą zawierać dane wrażliwe. Wspólne konto bazy PS dla agentów (hasło `baza-ps`) czyta wszystkie tabele. Do 2026-12-27 mają je tylko pracownicy i kierownicy ENVI. Przed nadaniem go komuś z inną rolą odebrać temu kontu WorkNotes i WorkNotePhotos.
+- Po wydaniu: zapisać, podyktować i usunąć notatkę próbną, zmienić model na ekranie Biuro → Modele AI, sprawdzić odmowę dla współpracownika. Przy wycofaniu cofnąć kod, tabele zostawić.
+
 ## 2026-12-22 – EAG_PS-1 – dostęp do EAG
 
 - Przed aktywacją sprawdzić kopię bazy i rejestr migracji. Przećwiczyć na kopii lokalnej migrację `src/sbAccess/migrations/009_eag_access.sql`. Po odrębnej zgodzie na bazę wykonać ją przez runner i sprawdzić klucz złożony tabeli EagAccessEvents, powiązania oraz zapis w rejestrze.

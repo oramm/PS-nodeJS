@@ -13,11 +13,11 @@ function actorOf(req: Request): Actor {
     return { personId: user.enviId, isByAgent: user.isPersonAgent === true || user.systemEmail === AGENT_SYSTEM_EMAIL };
 }
 
-const route = (run: (req: Request, actor: Actor) => Promise<unknown>) =>
+export const route = (run: (req: Request, actor: Actor, res: Response) => Promise<unknown>) =>
     async (req: Request, res: Response, next: NextFunction) => {
         res.setHeader('Cache-Control', 'no-store');
         try {
-            res.send(await run(req, actorOf(req)));
+            res.send(await run(req, actorOf(req), res));
         } catch (error) {
             // Błędy użytkownika niosą dodatek dla ekranu i agenta; reszta idzie do wspólnej obsługi.
             if (error instanceof TopicError) res.status(error.status).send({ errorMessage: error.message, ...error.extra });

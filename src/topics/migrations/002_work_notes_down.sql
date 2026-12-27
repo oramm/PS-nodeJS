@@ -1,0 +1,2 @@
+DROP TABLE IF EXISTS WorkNotePhotos;
+DROP TABLE IF EXISTS WorkNotes;
