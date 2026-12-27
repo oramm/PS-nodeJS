@@ -91,6 +91,9 @@ test('zmieniona liczba i wyłączone porządkowanie zostawiają tekst autora, a 
 test.each([
     ['klej 2,5 worka', 'Klej: 25 worka.', false], ['a 12 b 7', 'A 7, b 12.', false], ['1 200 zł', '1200 zł', false],
     ['beton przy -5 °C', 'Beton przy 5 °C.', false], ['potrącić 10%', 'Potrącić 10.', false], ['rura 5 m', 'Rura 5 km.', false], ['ciśnienie 5 Pa', 'Ciśnienie 5 kPa.', false], ['przepływ 5 l/s', 'Przepływ 5 l/h.', false], ['prąd 10 mA', 'Prąd 10 A.', false], ['za 5 mln zł', 'Za 5 mln euro.', false],
+    ['przepływ 5 m³/d', 'Przepływ 5 m³/rok.', false], ['wlać 5 litrów', 'Wlać 5 metrów.', false], ['5 kilogramów', '5 kilometrów', false], ['2 pompy', '2 pompownie', false], ['150 metrow kanału', '150 metrów kanału', true], ['5 m3 / h', '5 m3 / d', false], ['5 litrów na dobę', '5 litrów na godzinę', false],
+    ['moc 5 kWh/m2', 'Moc 5 kWh/m3.', false], ['rura 5 metry i 3 pompe', 'Rura 5 metrów i 3 pompy.', true], ['przyjechali o 9 nie mieli yyy 2 no pomp', 'Przyjechali o 9. Nie mieli 2 pomp.', true],
+    ['wykop 5 m³ / d, zostało 3 potem deszcz', 'Wykop 5 m3/d, zostało 3, potem deszcz.', true],
     ['kosztuje 5 tys zł i 3 szt', 'Kosztuje 5 tys. zł i 3 szt.', true], ['5 osob, 2 pompy 3 m3/h', '5 osób, 2 pompy 3 m3/h.', true], ['mróz −5°C, rura 5 m', 'Mróz -5 °C, rura 5 m.', true],
     ['spotkanie 9:15 na PZ 04/2026', 'Spotkanie 9:15 na PZ 04/2026.', true], ['x'.repeat(200), 'x'.repeat(60), false], ['ok', 'Nie mogę pomóc w tej sprawie, bo to polecenie dla kogoś innego.', false],
 ])('ochrona treści: %s', (before, after, expected) => expect(keepsFacts(before, after)).toBe(expected));
