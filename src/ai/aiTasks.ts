@@ -4,18 +4,18 @@ import ToolsDb from '../tools/ToolsDb';
 
 /** Ceny w USD z cenników dostawców (2026-12-27): `minute` za minutę nagrania, `input` i `output` za milion tokenów. */
 type Model = { id: string; label: string; provider: 'openai' | 'anthropic' } & ({ minute: number } | { input: number; output: number });
-export type AiTask = 'SPEECH' | 'TIDY';
+export type AiTask = 'SPEECH' | 'TIDY' | 'CONTACTS';
+
+const TEXT_MODELS: Model[] = [
+    { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', provider: 'anthropic', input: 0.1, output: 0.5 },
+    { id: 'gpt-6-luna', label: 'OpenAI GPT-6 Luna', provider: 'openai', input: 0.1, output: 0.5 },
+];
 
 /** Pierwszy model czynności działa, dopóki nikt nie wybierze innego. Claude przez API nie przyjmuje nagrań. */
 export const AI_TASKS: Record<AiTask, { name: string; models: Model[] }> = {
     SPEECH: { name: 'Głos na tekst', models: [{ id: 'gpt-transcribe', label: 'OpenAI (gpt-transcribe)', provider: 'openai', minute: 0.0045 }] },
-    TIDY: {
-        name: 'Porządkowanie notatek',
-        models: [
-            { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', provider: 'anthropic', input: 0.1, output: 0.5 },
-            { id: 'gpt-6-luna', label: 'OpenAI GPT-6 Luna', provider: 'openai', input: 0.1, output: 0.5 },
-        ],
-    },
+    TIDY: { name: 'Porządkowanie notatek', models: TEXT_MODELS },
+    CONTACTS: { name: 'Kontakty ze stopek maili', models: TEXT_MODELS },
 };
 export const OFF = 'off';
 /** Wspólny limit czynności z tej listy; Pomoc ma własny. Po jego wyczerpaniu notatki działają dalej, tylko bez modelu. */
@@ -50,7 +50,7 @@ export async function modelFor(task: AiTask): Promise<Model> {
     return model;
 }
 
-async function charge(task: AiTask, model: Model, personId: number, costUsd: number) {
+async function charge(task: AiTask, model: Model, personId: number | null, costUsd: number) {
     // Wynik już jest i jest zapłacony; brak wpisu kosztu nie może go odebrać osobie.
     await q('INSERT INTO AiUsage (Task, Model, PersonId, CostUsd) VALUES (?)', [[task, model.id, personId, costUsd]])
         .catch((error) => console.error('[ai] Nie zapisano kosztu:', error?.code ?? error?.name));
@@ -67,7 +67,7 @@ export async function transcribe(audio: Buffer, extension: string, personId: num
     return result.text.trim();
 }
 
-export async function complete(task: AiTask, personId: number, system: string, text: string): Promise<string> {
+export async function complete(task: AiTask, personId: number | null, system: string, text: string): Promise<string> {
     const model = await modelFor(task);
     const max = 1000 + text.length;
     let answer: string | undefined, input = 0, output = 0, finished: boolean;

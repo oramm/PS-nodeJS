@@ -53,7 +53,7 @@ test('brak środków u dostawcy to komunikat dla osoby, a inna awaria zostaje aw
 
 test('ekran nie dostaje kluczy, a wybór spoza listy nie przechodzi', async () => {
     const overview = await aiOverview();
-    expect(overview.tasks.map(({ task, model }) => [task, model])).toEqual([['SPEECH', 'gpt-transcribe'], ['TIDY', 'claude-haiku-5-5']]);
+    expect(overview.tasks.map(({ task, model }) => [task, model])).toEqual([['SPEECH', 'gpt-transcribe'], ['TIDY', 'claude-haiku-5-5'], ['CONTACTS', 'claude-haiku-5-5']]);
     expect(overview.tasks[1].models[0]).toEqual({ id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', ready: true });
     query.mockClear();
     for (const [task, model] of [['TIDY', 'gpt-transcribe'], ['constructor', 'off'], ['SPEECH', undefined]]) expect(await chooseModel(task!, model, 8)).toBe(false);

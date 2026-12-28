@@ -26,6 +26,8 @@ export async function main(): Promise<void> {
             console.log(`[MAILSYNC] ${m.address}: ${m.error ? `BŁĄD: ${m.error}` : m.busy ? 'zajęta (inny przebieg)' : 'ok'}`);
         console.log(`[MAILSYNC] do dokończenia: ${remaining}, z wiadomościami nieoddanymi przez serwer: ${report.held}`);
     } while (remaining > 0 && Date.now() < deadline);
+    const { contactsFromMails } = await import('../letters/mailContacts/MailContacts');
+    await contactsFromMails(deadline);
 }
 
 if (require.main === module)
