@@ -6,7 +6,6 @@ type StaffFlag =
     | 'IsDriver'
     | 'HasCostInvoiceAccess'
     | 'HasBankAccess'
-    | 'CanLogSiteVisits'
     | 'CanManageSbAccess';
 
 /** Flagi działają tylko przy aktywnym koncie logowania - odejście z firmy = wyłączenie konta (U2). */
@@ -21,9 +20,8 @@ export default class StaffMemberRepository {
      * role 1,2 = faktury kosztowe + bank.
      *
      * Role zewnętrzne 6 (CONTRACT_WORKER) i 7 (CLIENT) dostają wszystkie flagi na 0:
-     * to osoby spoza ENVI, więc kilometrówkę i rejestrowanie wizyt na budowie włącza
-     * się im pojedynczo, świadomą decyzją. Klient i tak widzi raporty z wizyt bez tej
-     * flagi - ona rozstrzyga tylko o rejestrowaniu własnych (SiteVisitRouters).
+     * to osoby spoza ENVI, więc kilometrówkę włącza się im pojedynczo,
+     * świadomą decyzją.
      */
     static async ensureDefaultsForRole(
         personId: number,
@@ -62,10 +60,6 @@ export default class StaffMemberRepository {
         return this.getPersonIdsByFlag('IsDriver');
     }
 
-    static getSiteVisitorPersonIds(): Promise<number[]> {
-        return this.getPersonIdsByFlag('CanLogSiteVisits');
-    }
-
     /** Czy dana osoba ma ustawioną flagę (i jest aktywna). */
     private static async hasFlag(
         personId: number,
@@ -80,11 +74,6 @@ export default class StaffMemberRepository {
             personId,
         ])) as any[];
         return rows.length > 0;
-    }
-
-    /** Czy dana osoba ma dostęp do rejestru wizyt na budowie (i jest aktywna). */
-    static hasSiteVisitAccess(personId: number): Promise<boolean> {
-        return this.hasFlag(personId, 'CanLogSiteVisits');
     }
 
     /** Czy dana osoba może zarządzać dostępem do SB (i jest aktywna). */

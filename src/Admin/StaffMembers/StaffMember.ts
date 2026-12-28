@@ -20,7 +20,6 @@ export default class StaffMember
     isInScrum: boolean;
     hasCostInvoiceAccess: boolean;
     hasBankAccess: boolean;
-    canLogSiteVisits: boolean;
     canManageSbAccess: boolean;
     isActive: boolean;
     _personName?: string;
@@ -42,7 +41,6 @@ export default class StaffMember
         this.isInScrum = initParamObject.isInScrum;
         this.hasCostInvoiceAccess = initParamObject.hasCostInvoiceAccess;
         this.hasBankAccess = initParamObject.hasBankAccess;
-        this.canLogSiteVisits = initParamObject.canLogSiteVisits;
         this.canManageSbAccess = initParamObject.canManageSbAccess;
         this.isActive = initParamObject.isActive;
         this._personName = initParamObject._personName;

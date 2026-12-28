@@ -134,13 +134,7 @@ const BASE_ROUTES: RoutePattern[] = [
     { method: 'GET', path: '/persons/registering-editors' },
 
     // --- Moduły flagowe. Trasy są przepuszczone, ale faktyczny dostęp daje dopiero
-    // flaga w StaffMembers (CanLogSiteVisits / IsDriver) sprawdzana wewnątrz modułu.
-    { method: 'GET', path: '/site-visits' },
-    { method: 'GET', path: '/site-visits/access' },
-    { method: 'GET', path: '/site-visits/contracts' },
-    { method: 'GET', path: '/site-visits/:id' },
-    { method: 'GET', path: '/site-visits/photo/:gdFileId' },
-    { method: 'POST', path: '/site-visits' },
+    // flaga w StaffMembers (IsDriver) sprawdzana wewnątrz modułu.
     { method: 'GET', path: '/mileage/access' },
     { method: 'GET', path: '/mileage/drivers' },
     { method: 'GET', path: '/mileage/vehicles' },
@@ -150,16 +144,6 @@ const BASE_ROUTES: RoutePattern[] = [
     { method: 'GET', path: '/session' },
     { method: 'POST', path: '/logout' },
     { method: 'POST', path: '/client-error' },
-];
-
-/**
- * Czego klient ma ponad pracownika kontraktowego: przegląd raportów z wizyt na budowie.
- * Same trasy przeglądu zawężają dane do przypisanych projektów (SiteVisitRouters
- * przekazuje req.projectScope do repozytorium) - tutaj rozstrzyga się tylko "czy w ogóle".
- */
-const CLIENT_EXTRA_ROUTES: RoutePattern[] = [
-    { method: 'GET', path: '/site-visits/admin' },
-    { method: 'GET', path: '/site-visits/admin/summary' },
 ];
 
 /**
@@ -233,7 +217,7 @@ const EXTERNAL_USER_ROUTES: RoutePattern[] = [
  */
 const ROUTES_BY_ROLE: Partial<Record<SystemRoleName, RoutePattern[]>> = {
     [SystemRoleName.CONTRACT_WORKER]: BASE_ROUTES,
-    [SystemRoleName.CLIENT]: [...BASE_ROUTES, ...CLIENT_EXTRA_ROUTES],
+    [SystemRoleName.CLIENT]: BASE_ROUTES,
     [SystemRoleName.ENVI_COOPERATOR]: [...BASE_ROUTES, ...COOPERATOR_EXTRA_ROUTES],
     [SystemRoleName.EXTERNAL_USER]: EXTERNAL_USER_ROUTES,
 };
@@ -259,9 +243,9 @@ function normalizePath(path: string): string {
  * '/case/:id' -> /^\/case\/[0-9]+$/
  *
  * `:id` celowo dopasowuje wyłącznie cyfry. Gdyby dopasowywał dowolny segment,
- * wpis `/site-visits/:id` otwierałby też `/site-visits/admin`, czyli przegląd wizyt
- * wszystkich osób - trasę, która ma zostać zamknięta. Identyfikatory nieliczbowe
- * (`:gdFileId`, `:taskId`) nie kolidują z żadną trasą siostrzaną, więc zostają szerokie.
+ * wpis `/modul/:id` otwierałby też `/modul/admin` - trasę, która ma zostać zamknięta.
+ * Identyfikatory nieliczbowe (np. `:taskId`) nie kolidują z żadną trasą siostrzaną,
+ * więc zostają szerokie.
  */
 function patternToRegExp(path: string): RegExp {
     const escaped = normalizePath(path)

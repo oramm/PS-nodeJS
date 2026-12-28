@@ -1,3 +1,10 @@
+## 2026-12-29 – WIZYTY – wizyty na budowie przeniesione do FIDmana
+
+- Kolejność: najpierw działający i odebrany moduł wizyt w FIDmanie (https://nowy.fidman.eu/#/wizyty), potem serwer PS, na końcu strona PS. Nowa strona ze starym serwerem nie zapisze uprawnień pracownika, bo stary serwer wymaga pola `canLogSiteVisits`.
+- Bez migracji, nowych zmiennych i zależności. Tabele `SiteVisits` i `SiteVisitPhotos`, kolumna `StaffMembers.CanLogSiteVisits`, plik `src/siteVisits/migrations/001_create_site_visits.sql` i zdjęcia testowe na Dysku zostają. Pliku migracji nie zmieniać ani nie usuwać (suma kontrolna w rejestrze).
+- Po wydaniu serwera: `GET /site-visits/access` zwraca 410 z adresem FIDmana, zapis uprawnień pracownika ze starej strony przechodzi, kilometrówka działa. Po wydaniu strony: stara ikona i adres `/#/visits` pokazują stronę z przyciskiem do FIDmana (strona może dojść z opóźnieniem do ok. 10 minut), w menu nie ma wizyt. Odświeżyć mapy dostępów SB, bo ubyło 8 tras.
+- Wycofanie w odwrotnej kolejności: najpierw strona, potem serwer. Baza bez zmian, flagi i wpisy testowe są na miejscu.
+
 ## 2026-12-27 – KONTRAKT – notatki robocze, wybór modelu AI, pisma i maile w sprawach
 
 - Przed wydaniem serwera, po kopii bazy, zastosować `src/ai/migrations/001_ai_models.sql` (AiTaskSettings, AiUsage), `src/topics/migrations/002_work_notes.sql` (WorkNotes, WorkNotePhotos) i `003_topic_mails.sql` (Topics_Mails: mail przypisany do sprawy z tablicy). Bez nowych zależności. Serwer wydać przed stroną.

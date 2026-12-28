@@ -174,7 +174,6 @@ describe('projectScopedPolicy', () => {
             ['POST', '/entity'],
             ['POST', '/entities'],
             // moduły flagowe - dostęp rozstrzyga StaffMembers wewnątrz modułu
-            ['GET', '/site-visits/access'],
             ['GET', '/mileage/access'],
         ];
 
@@ -186,33 +185,6 @@ describe('projectScopedPolicy', () => {
                 expect(next).toHaveBeenCalled();
             });
         });
-    });
-
-    describe('przegląd wizyt - jedyna różnica między rolami', () => {
-        const OVERVIEW: [string, string][] = [
-            ['GET', '/site-visits/admin'],
-            ['GET', '/site-visits/admin/summary'],
-        ];
-
-        it.each(OVERVIEW)(
-            'klient dostaje %s %s (dane zawęża req.projectScope)',
-            async (method, path) => {
-                const { res, next } = await run(method, path, CLIENT);
-
-                expect(res.statusCode).toBeUndefined();
-                expect(next).toHaveBeenCalled();
-            }
-        );
-
-        it.each(OVERVIEW)(
-            'pracownik kontraktowy nie dostaje %s %s',
-            async (method, path) => {
-                const { res, next } = await run(method, path, CONTRACT_WORKER);
-
-                expect(res.statusCode).toBe(403);
-                expect(next).not.toHaveBeenCalled();
-            }
-        );
     });
 
     describe('poczta projektu - współpracownik ją ma, pracownik kontraktowy i klient nie (D7)', () => {
@@ -282,7 +254,6 @@ describe('projectScopedPolicy', () => {
             ['PUT', '/letter/12'],
             ['GET', '/mailboxes'],
             ['GET', '/mileage/access'],
-            ['GET', '/site-visits/access'],
             ['POST', '/zupelnie-nowy-modul'],
         ])('odmawia %s %s', (method, path) => {
             expect(externalAllows(method, path)).toBe(false);
@@ -364,25 +335,13 @@ describe('projectScopedPolicy', () => {
             expect(workerAllows('PUT', '/case/12/status')).toBe(false);
         });
 
-        it(':id to tylko cyfry - inaczej /site-visits/:id otworzyłoby /site-visits/admin', () => {
-            expect(workerAllows('GET', '/site-visits/12')).toBe(true);
-            expect(workerAllows('GET', '/site-visits/admin')).toBe(false);
-            expect(workerAllows('GET', '/site-visits/admin/summary')).toBe(
-                false
-            );
-            // Klient ma przegląd z jawnego wpisu, a nie z rozlanego :id - podgląd
-            // pojedynczej wizyty dalej wymaga identyfikatora liczbowego.
-            expect(clientAllows('GET', '/site-visits/admin')).toBe(true);
-            expect(clientAllows('GET', '/site-visits/admin/cokolwiek')).toBe(
-                false
-            );
+        it(':id to tylko cyfry - inaczej /case/:id otworzyłoby trasę siostrzaną', () => {
+            expect(workerAllows('PUT', '/case/admin')).toBe(false);
         });
 
         it('rozróżnia metodę HTTP', () => {
             expect(workerAllows('POST', '/entity')).toBe(true);
             expect(workerAllows('PUT', '/entity/5')).toBe(false);
-            // Przegląd wizyt to wyłącznie odczyt.
-            expect(clientAllows('POST', '/site-visits/admin')).toBe(false);
         });
 
         it('rola spoza mapy nie dostaje niczego z tej warstwy', () => {

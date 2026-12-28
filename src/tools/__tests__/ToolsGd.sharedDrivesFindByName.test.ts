@@ -3,7 +3,7 @@ import { OAuth2Client } from 'google-auth-library';
 /**
  * SKR-5: `getFileMetaDataByNameAndMimeType` stoi w schemacie „znajdź istniejący
  * plik, a jak nie ma, załóż nowy" (spis spraw, rejestr dokumentacji
- * zatwierdzonej, folder wizyt na budowie). Bez flag obsługi Dysków
+ * zatwierdzonej). Bez flag obsługi Dysków
  * współdzielonych zapytanie nie widziało plików leżących na Dysku
  * współdzielonym, więc gałąź „załóż nowy" wchodziła na plik, który już istniał.
  *

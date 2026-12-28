@@ -140,7 +140,7 @@ export default class PersonsController extends BaseController<
     ): Promise<void> {
         if (!personId || !roleWasWritten) return;
         // Role 6 (CONTRACT_WORKER) i 7 (CLIENT) też dostają rekord, ale z wyzerowanymi
-        // flagami - dostęp do kilometrówki i rejestrowania wizyt włącza się im świadomie,
+        // flagami - dostęp do kilometrówki włącza się im świadomie,
         // per osoba.
         if (systemRoleId === undefined || ![1, 2, 3, 6, 7].includes(systemRoleId))
             return;

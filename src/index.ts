@@ -537,6 +537,13 @@ app.use(
     }) as any,
 );
 
+// Wizyty przeniesione do FIDmana. Przed warstwami ról i agenta, żeby każdy dostał ten komunikat, a nie 403.
+app.use('/site-visits', (_req: Request, res: Response) => {
+    res.status(410).send({
+        errorMessage: 'Wizyty na budowie są teraz w FIDmanie: https://nowy.fidman.eu/#/wizyty',
+    });
+});
+
 // LIS-2 — headless agent entry. Must sit after session() and before the routes, so the
 // agent reaches the same controllers as the UI. Inactive without AGENT_API_TOKEN.
 app.use(agentTokenAuth);
@@ -709,7 +716,6 @@ require('./pettyCash/PettyCashRouter');
 
 require('./projects/ProjectsRouters');
 require('./mileage/MileageRouters');
-require('./siteVisits/SiteVisitRouters');
 
 require('./contracts/ContractsRouters');
 require('./contracts/caseListSheet/CaseListSheetRouters');
