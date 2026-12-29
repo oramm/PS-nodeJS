@@ -54,7 +54,7 @@ namespace EnviPodpis
                     check(list.CheckedItems.Count == 2, "local folders: folders cannot be selected for signing");
                     list.Items.Cast<ListViewItem>().Single(i => i.Text == "B.PDF").Checked = false;
                     using (Bitmap bitmap = new Bitmap(form.Width, form.Height)) { form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, form.Size)); bitmap.Save(Path.Combine(args[3], "local-folders.png")); }
-                    Button add = Descendants(form).OfType<Button>().Single(b => b.Text == "Dodaj zaznaczone PDF"); add.PerformClick();
+                    Button add = Descendants(form).OfType<Button>().Single(b => b.Text == "Dodaj zaznaczone pliki"); add.PerformClick();
                 };
                 form.ShowDialog();
                 check(form.SelectedPaths.Length == 1 && Path.GetFileName(form.SelectedPaths[0]) == "A.pdf", "local folders: only explicitly checked subset returned");
@@ -70,7 +70,7 @@ namespace EnviPodpis
                 typeof(LocalForm).GetField("automaticReview", Private).SetValue(form, true);
                 form.Shown += async delegate {
                     try {
-                        await form.AddFiles(new[] { Path.Combine(args[5], "letter.pdf"), Path.Combine(args[5], "multi.pdf") }, null, false);
+                        await form.AddFiles(new[] { Path.Combine(args[5], "letter.pdf"), Path.Combine(args[5], args.Length > 6 ? args[6] : "multi.pdf") }, null, false);
                         DataGridView files = (DataGridView)typeof(LocalForm).GetField("files", Private).GetValue(form);
                         check(files.Rows.Count == 2, "local folders: complete batch added before preview or PIN");
                         files.Rows[0].Cells[1].Value = false;

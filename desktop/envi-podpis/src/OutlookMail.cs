@@ -51,8 +51,8 @@ namespace EnviPodpis
             TableLayoutPanel layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, Padding = new Padding(16) };
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46)); layout.RowStyles.Add(new RowStyle(SizeType.Percent, 55)); layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 30)); layout.RowStyles.Add(new RowStyle(SizeType.Percent, 45)); layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 60)); layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
             FlowLayoutPanel bar = new FlowLayoutPanel { Dock = DockStyle.Fill }; Button search = new Button { Text = "Szukaj", AutoSize = true }, folder = new Button { Text = "Folder Outlooka…", AutoSize = true }; bar.Controls.Add(stores); bar.Controls.Add(query); bar.Controls.Add(search); bar.Controls.Add(folder); layout.Controls.Add(bar, 0, 0); layout.Controls.Add(messages, 0, 1);
-            layout.Controls.Add(new Label { Text = "PDF w wiadomości — miejsce na liście podpisu: " + this.maxDocuments + ". Odznacz zbędne załączniki.", Dock = DockStyle.Fill }, 0, 2); layout.Controls.Add(attachments, 0, 3); layout.Controls.Add(status, 0, 4);
-            Button add = new Button { Text = "Dodaj wybrane PDF do podpisu", AutoSize = true }, fallback = new Button { Text = "Inna poczta (IMAP)…", AutoSize = true };
+            layout.Controls.Add(new Label { Text = "PDF i DOCX w wiadomości — miejsce na liście podpisu: " + this.maxDocuments + ". Odznacz zbędne załączniki.", Dock = DockStyle.Fill }, 0, 2); layout.Controls.Add(attachments, 0, 3); layout.Controls.Add(status, 0, 4);
+            Button add = new Button { Text = "Dodaj wybrane do podpisu", AutoSize = true }, fallback = new Button { Text = "Inna poczta (IMAP)…", AutoSize = true };
             FlowLayoutPanel footer = new FlowLayoutPanel { Dock = DockStyle.Fill }; footer.Controls.Add(add); footer.Controls.Add(fallback); layout.Controls.Add(footer, 0, 5); Controls.Add(layout);
             fallback.Click += delegate { DialogResult = DialogResult.Retry; Close(); };
             search.Click += delegate { LoadMessages(false); }; query.KeyDown += delegate(object sender, KeyEventArgs e) { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; LoadMessages(false); } };
@@ -110,10 +110,10 @@ namespace EnviPodpis
             if (textFilter.Length > 0 && (subject + " " + sender).IndexOf(textFilter, StringComparison.CurrentCultureIgnoreCase) < 0) return false;
             MailMessageContext context = OutlookMailbox.Context(item);
             if (contexts.Any(c => c.OutlookEntryId == context.OutlookEntryId && c.OutlookStoreId == context.OutlookStoreId)) return false;
-            object collection = OutlookMailbox.Get(item, "Attachments"); bool hasPdf = false;
-            try { for (int i = 1, count = Math.Min(100, Convert.ToInt32(OutlookMailbox.Get(collection, "Count"))); i <= count; i++) { object file = OutlookMailbox.Call(collection, "Item", i); try { if (OutlookMailbox.Text(file, "FileName").EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)) { hasPdf = true; break; } } finally { OutlookMailbox.Release(file); } } }
+            object collection = OutlookMailbox.Get(item, "Attachments"); bool hasDocument = false;
+            try { for (int i = 1, count = Math.Min(100, Convert.ToInt32(OutlookMailbox.Get(collection, "Count"))); i <= count; i++) { object file = OutlookMailbox.Call(collection, "Item", i); try { if (WordPdf.Supported(OutlookMailbox.Text(file, "FileName"))) { hasDocument = true; break; } } finally { OutlookMailbox.Release(file); } } }
             finally { OutlookMailbox.Release(collection); }
-            if (!hasPdf) return false;
+            if (!hasDocument) return false;
             contexts.Add(context); messages.Items.Add(OutlookMailbox.Text(item, "ReceivedTime") + "  |  " + sender + "  |  " + subject); return true;
         }
         private void LoadMessages(bool selectedFirst)
@@ -146,7 +146,7 @@ namespace EnviPodpis
                     finally { OutlookMailbox.Release(items); }
                 }
                 finally { OutlookMailbox.Release(folder); }
-                status.Text = "Bieżąca wiadomość z Outlooka jest pierwsza, jeśli ma PDF. Do 40 wyników z 200 ostatnich wiadomości wybranego folderu (domyślnie Odebrane). Szukaj po nadawcy lub temacie.";
+                status.Text = "Bieżąca wiadomość z Outlooka jest pierwsza, jeśli ma PDF lub DOCX. Do 40 wyników z 200 ostatnich wiadomości wybranego folderu (domyślnie Odebrane). Szukaj po nadawcy lub temacie.";
                 if (contexts.Count > 0) messages.SelectedIndex = 0;
             }
             catch { status.Text = "Nie można odczytać wybranej skrzynki. Wybierz skrzynkę z listy lub otwórz wiadomość w Outlooku i ponów otwarcie okna."; }
@@ -160,12 +160,12 @@ namespace EnviPodpis
             try
             {
                 item = Message(); collection = OutlookMailbox.Get(item, "Attachments"); int count = Math.Min(100, Convert.ToInt32(OutlookMailbox.Get(collection, "Count")));
-                for (int i = 1; i <= count; i++) { object file = OutlookMailbox.Call(collection, "Item", i); try { string name = OutlookMailbox.Text(file, "FileName"); if (name.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)) { attachmentIndexes.Add(i); attachments.Items.Add(name); } } finally { OutlookMailbox.Release(file); } }
+                for (int i = 1; i <= count; i++) { object file = OutlookMailbox.Call(collection, "Item", i); try { string name = OutlookMailbox.Text(file, "FileName"); if (WordPdf.Supported(name)) { attachmentIndexes.Add(i); attachments.Items.Add(name); } } finally { OutlookMailbox.Release(file); } }
                 if (attachments.Items.Count <= maxDocuments) {
                     for (int i = 0; i < attachments.Items.Count; i++) attachments.SetItemChecked(i, true);
-                    status.Text = "Wybierz załączniki PDF i kliknij Dodaj wybrane PDF do podpisu.";
+                    status.Text = "Wybierz załączniki PDF lub DOCX i kliknij Dodaj wybrane do podpisu.";
                 }
-                else status.Text = "Wiadomość ma " + attachments.Items.Count + " PDF. Zaznacz maksymalnie " + maxDocuments + "; pozostałe podpiszesz w kolejnej partii.";
+                else status.Text = "Wiadomość ma " + attachments.Items.Count + " plików. Zaznacz maksymalnie " + maxDocuments + "; pozostałe podpiszesz w kolejnej partii.";
             }
             catch { status.Text = "Wiadomość zmieniła się lub zniknęła. Kliknij Szukaj i wybierz ją ponownie."; }
             finally { UseWaitCursor = false; OutlookMailbox.Release(collection); OutlookMailbox.Release(item); }
@@ -173,9 +173,9 @@ namespace EnviPodpis
         private void Download()
         {
             if (maxDocuments == 0) { status.Text = "Lista podpisu jest pełna. Usuń zapisane pliki z listy przed dodaniem kolejnych."; return; }
-            if (messages.SelectedIndex < 0 || attachments.CheckedItems.Count == 0 || attachments.CheckedItems.Count > maxDocuments) { status.Text = "Zaznacz od 1 do " + maxDocuments + " załączników PDF."; return; }
+            if (messages.SelectedIndex < 0 || attachments.CheckedItems.Count == 0 || attachments.CheckedItems.Count > maxDocuments) { status.Text = "Zaznacz od 1 do " + maxDocuments + " załączników PDF lub DOCX."; return; }
             object item = null, collection = null;
-            ShowLoading("Ładowanie wybranych załączników PDF. Poczekaj na podgląd dokumentu…");
+            ShowLoading("Ładowanie wybranych załączników PDF lub DOCX. Poczekaj na podgląd dokumentu…");
             try
             {
                 item = Message(); collection = OutlookMailbox.Get(item, "Attachments"); string directory = MailClient.NewWorkDirectory(); List<MailAttachmentDocument> documents = new List<MailAttachmentDocument>();
@@ -184,11 +184,11 @@ namespace EnviPodpis
                     object file = OutlookMailbox.Call(collection, "Item", attachmentIndexes[index]);
                     try
                     {
-                        if (Convert.ToInt64(OutlookMailbox.Get(file, "Size")) > 32L * 1024 * 1024) throw new IOException("PDF przekracza limit 32 MiB.");
+                        if (Convert.ToInt64(OutlookMailbox.Get(file, "Size")) > 32L * 1024 * 1024) throw new IOException("Plik przekracza limit 32 MiB.");
                         string name = OutlookMailbox.Text(file, "FileName"), path = Path.Combine(directory, Guid.NewGuid().ToString("N").Substring(0, 8) + "-" + MailClient.SafeName(name));
-                        ShowLoading("Ładowanie PDF: " + name + ". Poczekaj…");
+                        ShowLoading("Ładowanie pliku: " + name + ". Poczekaj…");
                         OutlookMailbox.Call(file, "SaveAsFile", path);
-                        using (FileStream input = File.OpenRead(path)) { byte[] header = new byte[5]; if (input.Length > 32L * 1024 * 1024 || input.Read(header, 0, 5) != 5 || Encoding.ASCII.GetString(header) != "%PDF-") throw new IOException("Załącznik nie jest poprawnym PDF lub przekracza 32 MiB."); }
+                        using (FileStream input = File.OpenRead(path)) { byte[] header = new byte[5]; if (input.Length > 32L * 1024 * 1024 || input.Read(header, 0, 5) != 5 || (!WordPdf.IsDocx(path) && Encoding.ASCII.GetString(header) != "%PDF-")) throw new IOException("Załącznik nie jest poprawnym PDF/DOCX lub przekracza 32 MiB."); }
                         documents.Add(new MailAttachmentDocument { Path = path, Name = name, Context = contexts[messages.SelectedIndex] });
                     }
                     finally { OutlookMailbox.Release(file); }

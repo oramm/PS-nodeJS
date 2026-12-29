@@ -46,7 +46,7 @@ namespace EnviPodpis
             if (pages.Count < 1) throw new IOException("PDF nie zawiera stron do podglądu.");
             initialPlacement = Json.Parse(Json.Serialize(doc.Placement));
             requestedPage = ClampPage(Json.GetInt(manual ? initialPlacement : Json.AsObject(doc.Prepared)["placement"], "page", pages.Count), pages.Count);
-            Text = (manual ? "Przesuń grafikę — " : "Sprawdź dokument — ") + Path.GetFileName(doc.Source);
+            Text = (manual ? "Przesuń grafikę — " : "Sprawdź dokument — ") + Path.GetFileName(doc.Source) + (WordPdf.IsDocx(doc.Source) ? " → PDF" : "");
             Font = new Font("Segoe UI", 10);
             StartPosition = FormStartPosition.CenterParent;
             ClientSize = new Size(980, 820); MinimumSize = new Size(760, 560);

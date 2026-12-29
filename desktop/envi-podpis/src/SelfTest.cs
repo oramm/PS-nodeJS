@@ -37,7 +37,7 @@ namespace EnviPodpis
                     else if (mode == "loading") LoadingSelfTest.Run(arg, Check);
                     else if (mode == "extract") InstallerSelfTest.Extract(arg, args[4], Check);
                     else if (mode == "installer") InstallerSelfTest.Run(arg, Check);
-                    else if (mode == "local" || mode == "localui") LocalSelfTest.Run(args, Check);
+                    else if (mode == "docx" || mode == "local" || mode == "localui") LocalSelfTest.Run(args, Check);
                     else if (mode == "oauth" || mode == "oauthui") DriveAuthSelfTest.Run(args, Check);
                     else if (mode == "mail") MailSelfTest.Run(Check);
                     else if (mode == "preview") PreviewSelfTest.Run(Check);

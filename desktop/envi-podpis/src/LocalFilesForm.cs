@@ -25,7 +25,7 @@ namespace EnviPodpis
             TableLayoutPanel root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(16), ColumnCount = 1, RowCount = 6 };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             for (int i = 0; i < 6; i++) root.RowStyles.Add(new RowStyle(i == 3 ? SizeType.Percent : SizeType.AutoSize, i == 3 ? 100 : 0));
-            root.Controls.Add(new Label { Text = "Wybierz folder i zaznacz pliki PDF", AutoSize = true, Font = new Font("Segoe UI Semibold", 16) }, 0, 0);
+            root.Controls.Add(new Label { Text = "Wybierz folder i zaznacz pliki PDF lub DOCX", AutoSize = true, Font = new Font("Segoe UI Semibold", 16) }, 0, 0);
             FlowLayoutPanel pins = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
             pins.Controls.Add(new Label { Text = "Ulubione:", AutoSize = true, Padding = new Padding(0, 7, 0, 0) });
             favorites.Width = 340; favorites.DropDownStyle = ComboBoxStyle.DropDownList; favorites.AccessibleName = "Ulubione foldery lokalne";
@@ -41,14 +41,14 @@ namespace EnviPodpis
             folder.Dock = DockStyle.Fill; folder.AccessibleName = "Ścieżka folderu lokalnego lub synchronizowanego";
             path.Controls.Add(folder, 0, 0); path.Controls.Add(Button("Otwórz folder", delegate { LoadFolder(folder.Text); }), 1, 0);
             path.Controls.Add(Button("Przeglądaj / szukaj…", Browse), 2, 0); root.Controls.Add(path, 0, 2);
-            list.AccessibleName = "Foldery i pliki PDF — zaznacz pliki do podpisu";
+            list.AccessibleName = "Foldery i pliki PDF lub DOCX — zaznacz pliki do podpisu";
             root.Controls.Add(list, 0, 3);
             status.AutoSize = true; status.MaximumSize = new Size(680, 0); status.Padding = new Padding(0, 8, 0, 8); root.Controls.Add(status, 0, 4);
             FlowLayoutPanel actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
             actions.Controls.Add(Button("↑ W górę", delegate { if (current != null) { DirectoryInfo parent = Directory.GetParent(current); if (parent != null) LoadFolder(parent.FullName); } }));
-            actions.Controls.Add(Button("Dodaj zaznaczone PDF", delegate {
+            actions.Controls.Add(Button("Dodaj zaznaczone pliki", delegate {
                 string[] selected = list.CheckedItems.Cast<ListViewItem>().Where(i => File.Exists((string)i.Tag)).Select(i => (string)i.Tag).ToArray();
-                if (selected.Length == 0) { status.Text = "Zaznacz pliki PDF. Dwuklik otwiera folder."; return; }
+                if (selected.Length == 0) { status.Text = "Zaznacz pliki PDF lub DOCX. Dwuklik otwiera folder."; return; }
                 SelectedPaths = selected; DialogResult = DialogResult.OK; Close();
             }));
             Button cancel = Button("Anuluj", delegate { DialogResult = DialogResult.Cancel; Close(); }); actions.Controls.Add(cancel); CancelButton = cancel;
@@ -116,20 +116,20 @@ namespace EnviPodpis
                 // List only this directory; Windows handles recursive searches in the native picker.
                 DirectoryInfo directory = new DirectoryInfo(full);
                 DirectoryInfo[] directories = directory.GetDirectories();
-                FileInfo[] pdfs = directory.GetFiles("*.pdf");
+                FileInfo[] documents = directory.EnumerateFiles().Where(f => WordPdf.Supported(f.Name)).ToArray();
                 ListViewItem[] entries = directories.OrderBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase).Select(p => Entry(p, true))
-                    .Concat(pdfs.OrderBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase).Select(p => Entry(p, false))).ToArray();
+                    .Concat(documents.OrderBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase).Select(p => Entry(p, false))).ToArray();
                 list.Items.Clear(); current = folder.Text = full;
                 list.Items.AddRange(entries);
                 SelectCurrentFavorite();
                 WorkflowStore.Setting("local.lastFolder", full);
-                status.Text = "Zaznacz dowolne PDF. Dwuklik otwiera folder. „Przeglądaj / szukaj…” otwiera wyszukiwarkę Windows. Grafikę wybierzesz na liście przed podpisaniem. Kopie domyślnie trafią obok oryginałów.";
+                status.Text = "Zaznacz PDF lub DOCX. Dwuklik otwiera folder. „Przeglądaj / szukaj…” otwiera wyszukiwarkę Windows. Grafikę wybierzesz na liście przed podpisaniem. Kopie domyślnie trafią obok oryginałów.";
             });
         }
         private static ListViewItem Entry(FileSystemInfo info, bool isFolder)
         {
             DateTime created = info.CreationTimeUtc;
-            return FileListView.Entry(info.Name, isFolder ? "Folder" : "PDF", isFolder,
+            return FileListView.Entry(info.Name, isFolder ? "Folder" : WordPdf.IsDocx(info.Name) ? "DOCX" : "PDF", isFolder,
                 created == DateTime.FromFileTimeUtc(0) ? (DateTimeOffset?)null : new DateTimeOffset(created), info.FullName);
         }
         private sealed class CreationComparer : IComparer
@@ -148,7 +148,7 @@ namespace EnviPodpis
         private void Browse()
         {
             Try(delegate {
-                using (OpenFileDialog dialog = new OpenFileDialog { Title = "Przeglądaj foldery i wyszukuj PDF — zaznacz dowolne pliki", Filter = "PDF (*.pdf)|*.pdf", Multiselect = true, AutoUpgradeEnabled = true, InitialDirectory = current ?? Downloads })
+                using (OpenFileDialog dialog = new OpenFileDialog { Title = "Przeglądaj foldery i wyszukuj PDF i DOCX — zaznacz dowolne pliki", Filter = "PDF i DOCX (*.pdf;*.docx)|*.pdf;*.docx", Multiselect = true, AutoUpgradeEnabled = true, InitialDirectory = current ?? Downloads })
                 {
                     foreach (string path in FavoritePaths()) if (Directory.Exists(path)) dialog.CustomPlaces.Add(path);
                     if (dialog.ShowDialog(this) != DialogResult.OK) return;
@@ -160,7 +160,7 @@ namespace EnviPodpis
                         if (item == null) item = list.Items.Add(Entry(new FileInfo(path), false));
                         item.Checked = true;
                     }
-                    status.Text = "Zaznaczono " + selected.Length + " PDF. Kliknij „Dodaj zaznaczone PDF”, aby przejść dalej.";
+                    status.Text = "Zaznaczono " + selected.Length + " plików. Kliknij „Dodaj zaznaczone pliki”, aby przejść dalej.";
                 }
             });
         }

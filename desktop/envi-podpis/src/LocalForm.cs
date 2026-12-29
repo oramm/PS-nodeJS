@@ -45,15 +45,27 @@ namespace EnviPodpis
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             for (int i = 0; i < root.RowCount; i++) root.RowStyles.Add(new RowStyle(i == 2 ? SizeType.Percent : SizeType.AutoSize, i == 2 ? 100 : 0));
             Label title = new Label { Text = "Sprawdź dokument i podpisz", AutoSize = true, Font = new Font("Segoe UI Semibold", 17) };
-            Label intro = new Label { Text = "Wybierz dokument z komputera, Dysku lub poczty. Sprawdź podgląd i wpisz PIN. Kopie zapiszą się automatycznie; oryginały pozostają bez zmian.", AutoSize = true, Padding = new Padding(0, 6, 0, 12) };
+            Label intro = new Label { Text = "Wybierz PDF lub DOCX. Word zamieni DOCX na PDF. Sprawdź układ w podglądzie przed podpisaniem. Oryginały pozostają bez zmian.", AutoSize = true, Padding = new Padding(0, 6, 0, 12) };
             files.Dock = DockStyle.Fill; files.AllowUserToAddRows = false; files.AllowUserToDeleteRows = false;
             files.AllowUserToResizeRows = false; files.RowHeadersVisible = false; files.AutoGenerateColumns = false;
             files.SelectionMode = DataGridViewSelectionMode.FullRowSelect; files.MultiSelect = false;
             files.BackgroundColor = Color.White; files.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
             files.Columns.Add(new DataGridViewTextBoxColumn { Name = "name", HeaderText = "Wybrany plik", ReadOnly = true, FillWeight = 40 });
             files.Columns.Add(new DataGridViewCheckBoxColumn { Name = "graphic", HeaderText = "Grafika", FillWeight = 10 });
-            files.Columns.Add(new DataGridViewTextBoxColumn { Name = "state", HeaderText = "Stan", ReadOnly = true, FillWeight = 18 });
+            files.Columns.Add(new DataGridViewTextBoxColumn { Name = "state", HeaderText = "Stan", ReadOnly = true, MinimumWidth = 135, FillWeight = 18 });
             files.Columns.Add(new DataGridViewTextBoxColumn { Name = "result", HeaderText = "Wynik / co zrobić", ReadOnly = true, FillWeight = 32 });
+            files.CellContentClick += delegate(object sender, DataGridViewCellEventArgs e)
+            {
+                if (busy || e.RowIndex < 0 || e.ColumnIndex != 3) return;
+                LocalDocument clicked = files.Rows[e.RowIndex].Tag as LocalDocument;
+                if (clicked == null || clicked.OutlookStatus == null) return;
+                OutlookReplyStatus reply = clicked.OutlookStatus;
+                reply.MarkedSent = !reply.MarkedSent;
+                foreach (LocalDocument doc in documents.Where(d => d.OutlookStatus == reply)) RefreshRow(doc);
+                note.Text = reply.MarkedSent
+                    ? "Oznaczono odpowiedź jako wysłaną. Zmieniono tylko status w ENVI Podpis."
+                    : "Cofnięto oznaczenie w ENVI Podpis. Wiadomość w Outlooku pozostała bez zmian.";
+            };
             files.CurrentCellDirtyStateChanged += delegate { if (files.IsCurrentCellDirty) files.CommitEdit(DataGridViewDataErrorContexts.Commit); };
             files.CellValueChanged += delegate(object sender, DataGridViewCellEventArgs e)
             {
@@ -207,8 +219,8 @@ namespace EnviPodpis
             switch (text)
             {
                 case "Z Dysku Google…": hint = "Wybierz dokument z Dysku Google. Podpisana kopia wróci do jego folderu."; break;
-                case "Z poczty…": hint = "Wybierz załączniki PDF z Outlooka lub innej skrzynki. Po podpisaniu przygotujesz odpowiedź."; break;
-                case "Z komputera…": hint = "Dodaj pliki PDF z komputera do listy podpisywania."; break;
+                case "Z poczty…": hint = "Wybierz załączniki PDF lub DOCX z Outlooka lub innej skrzynki. Po podpisaniu przygotujesz odpowiedź."; break;
+                case "Z komputera…": hint = "Dodaj pliki PDF lub DOCX z komputera do listy podpisywania."; break;
                 case "Usuń z listy": hint = "Usuń zaznaczony wpis także po błędzie dostarczenia. Oryginał i zapisane PDF pozostaną; zachowany podpis trafi do lokalnego archiwum."; break;
                 case "Miejsce kopii…": hint = "Wybierz folder podpisanej kopii: dla zaznaczonego pliku z poczty lub Dysku, albo dla plików lokalnych."; break;
                 case "Kopie obok oryginału": hint = "Zapisuj kopie plików lokalnych w folderach ich oryginałów."; break;
@@ -236,11 +248,11 @@ namespace EnviPodpis
                     {
                         if (documents.Any(d => string.Equals(d.Source, Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase))) continue;
                         // shortcut: one live worker per confirmed file; use shared document handles before allowing larger batches.
-                        if (documents.Count >= 8) throw new IOException("Lista mieści do 8 PDF. Usuń z listy zapisane pliki przed dodaniem kolejnych.");
+                        if (documents.Count >= 8) throw new IOException("Lista mieści do 8 plików. Usuń z listy zapisane pliki przed dodaniem kolejnych.");
                         if (documents.Sum(d => d.Original == null ? 0L : (long)d.Original.Length) + new FileInfo(path).Length > 256L * 1024 * 1024)
                             throw new IOException("Lista przekracza 256 MiB. Podpisz mniejszą partię.");
-                        note.Text = "Ładowanie PDF: " + Path.GetFileName(path) + ". Poczekaj na podgląd dokumentu…"; note.Refresh();
-                        doc = LocalDocument.Load(path);
+                        note.Text = (WordPdf.IsDocx(path) ? "Word tworzy PDF: " : "Ładowanie PDF: ") + Path.GetFileName(path) + ". Poczekaj na podgląd dokumentu…"; note.Refresh();
+                        doc = WordPdf.IsDocx(path) ? await Task.Run(() => LocalDocument.Load(path), operation.Token) : LocalDocument.Load(path);
                         using (PdfWorker worker = await PdfWorker.Start(package, operation.Token))
                             doc.Info = await worker.Request(new { op = "inspect", pdf = Convert.ToBase64String(doc.Original) }, operation.Token);
                         doc.TargetDirectory = WorkflowStore.Destination(doc.Source, outputDirectory);
@@ -267,7 +279,7 @@ namespace EnviPodpis
             if (documents.Count >= 8) { note.Text = "Usuń zapisane dokumenty z listy przed dodaniem kolejnych."; return; }
             using (DriveFilesForm picker = new DriveFilesForm(driveAuth) { Capacity = 8 - documents.Count })
             { if (picker.ShowDialog(this) != DialogResult.OK) return; sources = picker.SelectedFiles; }
-            if (sources.Count > 8 - documents.Count) { note.Text = "Na liście mieści się do 8 PDF. Wybierz mniej plików lub usuń zapisane dokumenty z listy."; return; }
+            if (sources.Count > 8 - documents.Count) { note.Text = "Na liście mieści się do 8 plików. Wybierz mniej plików lub usuń zapisane dokumenty z listy."; return; }
             Dictionary<string, DriveFile> downloads = new Dictionary<string, DriveFile>(StringComparer.OrdinalIgnoreCase);
             bool downloadedAll = false;
             await WithOperation(async delegate {
@@ -334,6 +346,7 @@ namespace EnviPodpis
         {
             if (doc.ValidatedCopy == null) throw new IOException("Brak zweryfikowanej kopii do dostarczenia.");
             WorkflowStore.Retain(doc);
+            doc.OutlookStatus = null;
             // Recover from a destination error without ever entering the signing path again.
             if (string.IsNullOrEmpty(doc.Output) || !File.Exists(doc.Output) || new FileInfo(doc.Output).Length > 32L * 1024 * 1024 || LocalDocument.Hash(File.ReadAllBytes(doc.Output)) != LocalDocument.Hash(doc.ValidatedCopy))
             {
@@ -373,8 +386,15 @@ namespace EnviPodpis
                     string draft = OutlookReply.Create(context, group.Select(d => d.Output).ToList(), group.ToDictionary(d => d.Output, d => LocalDocument.Hash(d.ValidatedCopy)));
                     // Native Outlook owns approval/send and its error recovery; preserve a durable local draft.
                     WorkflowStore.Setting("lastOutlookReply", draft);
-                    foreach (LocalDocument doc in group) { WorkflowStore.Complete(doc); doc.Status = "Odpowiedź gotowa w Outlooku"; doc.Error = "Szkic: " + draft; RefreshRow(doc); }
-                    note.Text = "Sprawdź odbiorców i podpisane załączniki w Outlooku, następnie wybierz Wyślij. Szkic lokalny: " + draft;
+                    var status = new OutlookReplyStatus();
+                    foreach (LocalDocument doc in group)
+                    {
+                        WorkflowStore.Complete(doc);
+                        doc.OutlookStatus = status;
+                        doc.Error = "Szkic: " + draft;
+                        RefreshRow(doc);
+                    }
+                    note.Text = "Sprawdź odbiorców i podpisane załączniki w Outlooku, następnie wybierz Wyślij. Po wysłaniu kliknij „Oznacz jako wysłane” przy jednym z załączników. Szkic lokalny: " + draft;
                     continue;
                 }
                 using (MailReplyForm reply = new MailReplyForm(package, context, group.Select(d => d.Output).ToList(), group.ToDictionary(d => d.Output, d => LocalDocument.Hash(d.ValidatedCopy))))
@@ -523,10 +543,30 @@ namespace EnviPodpis
             foreach (DataGridViewRow row in files.Rows)
                 if (row.Tag == doc)
                 {
-                    row.Cells[2].Value = doc.Status;
                     if (error != null) doc.Error = error;
-                    row.Cells[3].Value = doc.Error ?? doc.Output ?? "";
-                    row.Cells[3].ToolTipText = (doc.Error ?? "") + "\r\n" + (doc.Output ?? "");
+                    if (doc.OutlookStatus != null)
+                    {
+                        bool sent = doc.OutlookStatus.MarkedSent;
+                        doc.Status = sent ? "Wysłano" : "Szkic w Outlooku";
+                        Color color = sent ? Color.DarkGreen : Color.SaddleBrown;
+                        row.Cells[2].Style.ForeColor = row.Cells[2].Style.SelectionForeColor = color;
+                        row.Cells[2].Style.BackColor = row.Cells[2].Style.SelectionBackColor = sent ? Color.Honeydew : Color.PapayaWhip;
+                        if (!(row.Cells[3] is DataGridViewLinkCell))
+                            row.Cells[3] = new DataGridViewLinkCell { TrackVisitedState = false,
+                                LinkColor = Color.Navy, Style = new DataGridViewCellStyle { SelectionBackColor = Color.LightCyan } };
+                        row.Cells[3].Value = sent ? "Cofnij oznaczenie" : "Oznacz jako wysłane";
+                    }
+                    else
+                    {
+                        if (row.Cells[3] is DataGridViewLinkCell)
+                        {
+                            row.Cells[3] = new DataGridViewTextBoxCell();
+                            row.Cells[2].Style = null;
+                        }
+                        row.Cells[3].Value = doc.Error ?? doc.Output ?? "";
+                    }
+                    row.Cells[2].Value = doc.Status;
+                    row.Cells[3].ToolTipText = (doc.OutlookStatus == null ? "" : "Zmienia tylko oznaczenie całej odpowiedzi w tym oknie. Nie wysyła wiadomości.\r\n") + (doc.Error ?? "") + "\r\n" + (doc.Output ?? "");
                     row.Cells[1].ReadOnly = doc.SignAttempted;
                 }
         }
@@ -544,7 +584,7 @@ namespace EnviPodpis
             destination.Text = string.IsNullOrEmpty(outputDirectory) ? "Kopie lokalne: obok oryginału. Dysk: folder dokumentu. Poczta: zachowane lokalnie i w odpowiedzi." : "Kopie lokalne: " + outputDirectory + ". Dysk i poczta zachowują własne miejsca.";
             sign.Text = pending.Any(d => !d.Confirmed) ? "Sprawdź i podpisz" : "Podpisz — wpisz PIN";
             if (!busy && Cert() == null) note.Text = "Brak ważnego certyfikatu. Włóż kartę i kliknij Odśwież kartę; lista dokumentów zostanie zachowana.";
-            else if (!busy && documents.Count == 0) note.Text = "Dodaj PDF, wybierz Z Dysku Google lub Z poczty. Podgląd otworzy się automatycznie.";
+            else if (!busy && documents.Count == 0) note.Text = "Dodaj PDF lub DOCX, wybierz Z Dysku Google lub Z poczty. Podgląd otworzy się automatycznie.";
             else if (!busy && selected != null && selected.RecoveryPath != null) note.Text = "Podpis jest zachowany. Zapisz / dostarcz ponownie użyje tej kopii bez karty i PIN-u.";
         }
 

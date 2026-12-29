@@ -14,7 +14,7 @@ function account(c) {
 function attachments(node, result = []) {
     if (!node) return result;
     const name = node.dispositionParameters?.filename || node.parameters?.name || '';
-    if (node.part && (node.type === 'application/pdf' || /\.pdf$/i.test(name)) && result.length < 30 && node.size <= LIMIT) result.push({ part: node.part, name: name || 'dokument.pdf', size: node.size });
+    if (node.part && (node.type === 'application/pdf' || /\.(pdf|docx)$/i.test(name)) && result.length < 30 && node.size <= LIMIT) result.push({ part: node.part, name: name || 'dokument.pdf', size: node.size });
     for (const child of node.childNodes || []) attachments(child, result);
     return result;
 }
@@ -81,10 +81,11 @@ async function run(request, deps = {}) {
         }
         if (request.op !== 'download' || !Number.isSafeInteger(request.uid) || request.uid < 1 || request.validity !== String(client.mailbox.uidValidity) || typeof request.part !== 'string') throw new Error('MESSAGE_CHANGED');
         const item = await client.fetchOne(request.uid, { bodyStructure: true }, { uid: true });
-        if (!item || !attachments(item.bodyStructure).some(a => a.part === request.part)) throw new Error('MESSAGE_CHANGED');
+        const selected = item && attachments(item.bodyStructure).find(a => a.part === request.part);
+        if (!selected) throw new Error('MESSAGE_CHANGED');
         const result = await client.download(request.uid, request.part, { uid: true, maxBytes: LIMIT + 1 });
         const data = await bytes(result.content, LIMIT);
-        if (data.subarray(0, 5).toString() !== '%PDF-') throw new Error('ATTACHMENTS');
+        if (/\.docx$/i.test(selected.name) ? data.subarray(0, 4).toString('hex') !== '504b0304' : data.subarray(0, 5).toString() !== '%PDF-') throw new Error('ATTACHMENTS');
         return { data: data.toString('base64') };
     } finally { if (lock) lock.release(); try { await client.logout(); } catch (_) { client.close(); } }
 }

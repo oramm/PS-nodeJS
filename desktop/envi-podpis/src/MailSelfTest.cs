@@ -9,8 +9,42 @@ namespace EnviPodpis
 {
     internal static class MailSelfTest
     {
+        private static void CheckOutlookStatus(Action<bool, string> check)
+        {
+            using (var form = new LocalForm(""))
+            {
+                const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+                var grid = (DataGridView)typeof(LocalForm).GetField("files", flags).GetValue(form);
+                var docs = (List<LocalDocument>)typeof(LocalForm).GetField("documents", flags).GetValue(form);
+                var refresh = typeof(LocalForm).GetMethod("RefreshRow", flags);
+                var click = typeof(DataGridView).GetMethod("OnCellContentClick", flags);
+                var reply = new OutlookReplyStatus();
+                foreach (var status in new[] { reply, reply, new OutlookReplyStatus(), null })
+                {
+                    var doc = new LocalDocument { Source = "test.pdf", OutlookStatus = status, SignAttempted = true };
+                    docs.Add(doc);
+                    typeof(LocalForm).GetMethod("AddRow", flags).Invoke(form, new object[] { doc });
+                    refresh.Invoke(form, new object[] { doc, null });
+                }
+                check(grid[3, 0] is DataGridViewLinkCell && (string)grid[3, 0].Value == "Oznacz jako wysłane"
+                    && !(grid[3, 3] is DataGridViewLinkCell), "link tylko dla szkicu Outlooka");
+                click.Invoke(grid, new object[] { new DataGridViewCellEventArgs(3, 1) });
+                check(docs[0].Status == "Wysłano" && docs[1].Status == "Wysłano" && docs[2].Status == "Szkic w Outlooku"
+                    && (string)grid[3, 0].Value == "Cofnij oznaczenie", "oznaczenie tylko zalacznikow tej odpowiedzi");
+                click.Invoke(grid, new object[] { new DataGridViewCellEventArgs(3, 0) });
+                check(docs[0].Status == "Szkic w Outlooku" && docs[1].Status == docs[0].Status, "cofniecie z innego zalacznika");
+                docs[0].OutlookStatus = null;
+                refresh.Invoke(form, new object[] { docs[0], "blad dostarczenia" });
+                check(!(grid[3, 0] is DataGridViewLinkCell) && (string)grid[3, 0].Value == "blad dostarczenia",
+                    "ponowna dostawa usuwa link poprzedniego szkicu");
+            }
+        }
+
         internal static void Run(Action<bool, string> check)
         {
+            CheckOutlookStatus(check);
+            check(WordPdf.Supported("plik.DOCX") && !WordPdf.Supported("~$plik.docx") && !WordPdf.Supported("plik.docm")
+                && MailClient.SafeName(new string('x', 160) + ".docx").EndsWith(".docx"), "wybor DOCX i dlugie nazwy zalacznikow");
             string root = Path.Combine(Path.GetTempPath(), "envi-mail-test-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);
             string originalStore = MailClient.DataDirectory; MailClient.DataDirectory = Path.Combine(root, "mail");
             string replyDirectory = null;

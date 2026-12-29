@@ -20,6 +20,8 @@ class FakeImap {
     close() { calls.push('close'); }
 }
 async function main() {
+    assert.equal(attachments({ part: '1', size: 1024, dispositionParameters: { filename: 'Umowa.DOCX' } }).length, 1);
+    assert.equal(attachments({ part: '1', size: 1024, dispositionParameters: { filename: 'Umowa.docm' } }).length, 0);
     assert.deepEqual(attachments(structure).map(a => a.part), ['2', '3']);
     assert.throws(() => addresses(['bad\r\nBcc: other@example.invalid']), /RECIPIENTS/);
     assert.throws(() => addresses(['a@example.invalid', 'b@example.invalid\n']), /RECIPIENTS/);
