@@ -9,7 +9,7 @@ import ProjectScopeGuard from '../../persons/projectAssignments/ProjectScopeGuar
 import ToolsGd from '../../tools/ToolsGd';
 import { ProjectScope, SystemRoleName, UserData } from '../../types/sessionTypes';
 import { canDisplayInline } from '../incomingMails/canDisplayInline';
-import { FileContent, fromName, makeProjectFooter } from './dispatchComposer';
+import { FileContent, fromName, greet, makeProjectFooter } from './dispatchComposer';
 import { Box, checkDrive, Dispatch, Draft, drivePin, DrivePin, isLetterPdf, key, Letter, Location, pdfWarning, Pin, selectPins, suggestCc, view } from './dispatchDraft';
 import { addresses, CHOOSE_REPLY, conflict, DispatchError, dispatchMailboxIds, letterSubject, unavailable } from './dispatchRules';
 import { fromSource, mailBytes, sourcePins } from './dispatchSource';
@@ -145,10 +145,10 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
             ctx = await this.access(actor, d);
         } else Validator.active(d);
         if (d.state === 'DRAFT') {
-            const person = await this.repository.person(actor.user.enviId);
+            const person = await this.repository.person(actor.user.enviId, ctx.box.projectId, ctx.effectiveContractId ?? d.contractId ?? ctx.box.contractId);
             if (!person) throw unavailable();
             const name = fromName(person);
-            const footer = makeProjectFooter(person, ctx.box.address);
+            const footer = greet(makeProjectFooter(person, ctx.box.address), d.bodyText);
             if (d.fromName !== name || d.footer !== footer)
                 Object.assign(d, { fromName: name, footer, messageId: null, rawSha256: null, rawSize: null, dateHeader: null });
         }
@@ -281,7 +281,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
             break;
         }
         if (!box) throw unavailable();
-        const person = await this.repository.person(actor.user.enviId);
+        const person = await this.repository.person(actor.user.enviId, box.projectId, box.contractId);
         if (!person) throw unavailable();
         const d: Draft = {
             kind, letterId, sourceMailId, ...Validator.links(b), mailboxId: box.id,
@@ -319,6 +319,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
                 : await this.repository.mailboxAddresses(await MailboxController.readableMailboxIds(actor.user));
             Object.assign(d, await fromSource(box, location, kind, d.warnings, own));
         }
+        d.footer = greet(d.footer, d.bodyText);
         Validator.storage(d);
         let id: number;
         try { id = await this.writeDraft(actor, d, ctx, (conn, current) => {
@@ -361,6 +362,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         const warning = await this.warning(next, ctx);
         if (b.pdfOlderAck && b.pdfOlderAck !== warning) throw conflict();
         next.pdfOlderAck = (b.pdfOlderAck === undefined ? d.pdfOlderAck : b.pdfOlderAck) === warning ? warning : null;
+        next.footer = greet(next.footer, next.bodyText);
         Validator.storage(next);
         const content = (v: Draft) => JSON.stringify([v.subject, v.bodyText, v.to, v.cc, v.attachments]);
         try {

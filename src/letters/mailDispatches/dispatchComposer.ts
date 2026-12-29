@@ -2,7 +2,7 @@ import MailComposer from 'nodemailer/lib/mail-composer';
 import { createHash } from 'crypto';
 import { Address, checkSize } from './dispatchRules';
 
-export type Sender = { name: string; phone: string | null };
+export type Sender = { name: string; phone: string | null; role?: string | null };
 const phone = (raw: string | null) => {
     const digits = (raw ?? '').replace(/\D/g, '');
     return digits.length === 9 ? digits.replace(/(\d{3})(\d{3})(\d{3})/, '$1 $2 $3') : (raw ?? '').trim();
@@ -11,11 +11,23 @@ export const fromName = (sender: Sender) => sender.name + ' | ENVI Konsulting';
 /** Jak podpis zespołu w Outlooku; e-mail to skrzynka projektu, żeby odpowiedzi trafiały do niej. */
 export const makeProjectFooter = (sender: Sender, address: string) => [
     sender.name,
+    // Rejestr funkcji ma samo „Kierownik zespołu”; w umowach to Inżynier Kontraktu.
+    sender.role?.trim().replace(/^kierownik zespołu$/i, 'Inżynier Kontraktu – Kierownik zespołu'),
+    'Envi Konsulting',
+    'ul. Jana Brzechwy 3, 49-305 Brzeg',
     phone(sender.phone) && 'kom.      ' + phone(sender.phone),
     'e-mail    ' + address,
     'www       www.envi.com.pl   www.FIDman.eu   www.e-Aquamatic.pl',
-    'ENVI KONSULTING Marek Gazda, Lucyna Stecuła s.c., ul. Jana Brzechwy 3, 49-305 Brzeg',
+    '\nWiadomość wysłana z systemu ERP ENVI',
 ].filter(Boolean).join('\n');
+
+const GREETING = 'Pozdrawiam,\n';
+/** „Pozdrawiam,” przed podpisem, chyba że nadawca sam zakończył treść (pisma mają „Z poważaniem”). Cytat to cudze słowa. */
+export const greet = (footer: string, bodyText: string) => {
+    const last = bodyText.split(/\r\n?|\n/).filter(line => line.trim() && !line.startsWith('>')).slice(-2).join('\n');
+    const signature = footer.startsWith(GREETING) ? footer.slice(GREETING.length) : footer;
+    return /pozdrawiam|pozdrowieni|poważaniem|szacunkiem/i.test(last) ? signature : GREETING + signature;
+};
 
 export const sha256 = (raw: Buffer) => createHash('sha256').update(raw).digest('hex');
 export type Message = {

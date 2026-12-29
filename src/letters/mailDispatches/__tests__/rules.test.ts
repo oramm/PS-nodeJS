@@ -1,6 +1,6 @@
 import { simpleParser } from 'mailparser';
 import { addresses, checkSize, envelope, letterSubject, MAX_RAW, quote, references, Snapshot, stalled, transition } from '../dispatchRules';
-import { compose, makeProjectFooter } from '../dispatchComposer';
+import { compose, greet, makeProjectFooter } from '../dispatchComposer';
 import { classifySmtpOutcome } from '../smtpOutcome';
 
 const to = 'a@test.pl', cc = 'dw@test.pl';
@@ -64,6 +64,21 @@ test('ostateczna koperta, limity, cytowanie, wątek', () => {
     expect(quote('a\nb')).toBe('> a\n> b');
     expect(references(Array.from({ length: 23 }, (_, i) => '<' + i + '>').join(' '), '<z>').split(' ')).toHaveLength(20);
     expect(letterSubject('42', 'x'.repeat(250))).toHaveLength(200);
+});
+test('stopka: firma bez wspólników, osoba, adres projektu i jedno pożegnanie', () => {
+    const footer = makeProjectFooter({ name: 'Jan Testowy', phone: '600100200' }, 'projekt@envi.com.pl');
+    expect(greet(footer, 'Treść')).toBe('Pozdrawiam,\nJan Testowy\nEnvi Konsulting\nul. Jana Brzechwy 3, 49-305 Brzeg\nkom.      600 100 200\n' +
+        'e-mail    projekt@envi.com.pl\nwww       www.envi.com.pl   www.FIDman.eu   www.e-Aquamatic.pl\n\nWiadomość wysłana z systemu ERP ENVI');
+    const role = (name: string | null) => makeProjectFooter({ name: 'Jan', phone: null, role: name }, 'p@envi.com.pl').split('\n').slice(0, 3);
+    expect(role('Asystent Inżyniera')).toEqual(['Jan', 'Asystent Inżyniera', 'Envi Konsulting']);
+    expect(role('Kierownik Zespołu')).toEqual(['Jan', 'Inżynier Kontraktu – Kierownik zespołu', 'Envi Konsulting']);
+    expect(role(null)[1]).toBe('Envi Konsulting');
+    for (const body of ['Pismo.\n\nZ poważaniem', 'Tekst.\nPozdrawiam,\nJan', 'Tekst\r\nPOZDRAWIAM\r\n\r\n> cytat'])
+        expect(greet(footer, body)).toBe(footer);
+    expect(greet(footer, 'Odpowiedź\n\n> Pozdrawiam')).toBe('Pozdrawiam,\n' + footer);
+    // Zapis szkicu liczy pożegnanie od nowa.
+    expect(greet(greet(footer, ''), 'Z poważaniem')).toBe(footer);
+    expect(greet(greet(footer, ''), '')).toBe('Pozdrawiam,\n' + footer);
 });
 test('MIME: nagłówki, polskie znaki i stopka projektu', async () => {
     const raw = await compose({

@@ -158,8 +158,15 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
              FROM MailboxMessages WHERE ${activeLocationSql('?', '?')} ORDER BY (Direction='OUT') DESC,Id ${conn ? 'FOR UPDATE' : ''}`,
             conn, [source, mailbox])) as Location[];
     }
-    async person(id: number) {
-        const [row] = await ToolsDb.getQueryCallbackAsync("SELECT CONCAT_WS(' ',Name,Surname) name, Cellphone phone FROM Persons WHERE Id=?", undefined, [id]) as any[];
+    /** `role`: funkcja osoby w projekcie skrzynki; najpierw z umowy, której dotyczy mail, potem z umowy ENVI. */
+    async person(id: number, projectId: number, contractId: number | null) {
+        const [row] = await ToolsDb.getQueryCallbackAsync(
+            `SELECT CONCAT_WS(' ',TRIM(p.Name),TRIM(p.Surname)) name, p.Cellphone phone,
+                (SELECT r.Name FROM Roles r JOIN Projects j ON j.Id=? LEFT JOIN Contracts c ON c.Id=r.ContractId
+                 WHERE r.PersonId=p.Id AND r.GroupName='Inżynier' AND j.OurId IN (r.ProjectOurId,c.ProjectOurId)
+                 ORDER BY r.ContractId<=>? DESC, COALESCE(c.Status,'') IN ('Zakończony','Archiwalny'),
+                    EXISTS (SELECT 1 FROM OurContractsData o WHERE o.Id=r.ContractId) DESC, r.ContractId IS NULL DESC, r.Id DESC LIMIT 1) role
+             FROM Persons p WHERE p.Id=?`, undefined, [projectId, contractId, id]) as any[];
         return row as Sender | undefined;
     }
     async insertDraft(d: Draft, editor: number, conn: Conn) {
