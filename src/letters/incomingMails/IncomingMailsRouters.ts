@@ -8,6 +8,8 @@ import { pipeline } from 'stream/promises';
 import { sendCompressed } from '../../tools/sendCompressed';
 import CorrespondenceController from './CorrespondenceController';
 import CorrespondenceValidator from './CorrespondenceValidator';
+import { requireStaffRole } from '../../setup/Sessions/requireUserManagementRole';
+import { decideContact, suggestContacts } from '../mailContacts/ContactSuggestions';
 
 /**
  * Rejestruje kopertę (mail przychodzący) albo oddaje tę, która już jest.
@@ -155,6 +157,18 @@ app.get('/correspondenceMessages/:id', async (req: Request, res: Response, next)
     } catch (error) {
         next(error);
     }
+});
+
+/** Osoby z maila, których nie ma w kontaktach; książkę kontaktów prowadzi pracownik. */
+app.get('/correspondenceMessages/:id/contacts', requireStaffRole, async (req: Request, res: Response, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try { res.send(await suggestContacts(user(req), messageId(req))); }
+    catch (error) { next(error); }
+});
+
+app.put('/correspondenceContacts', requireStaffRole, async (req: Request, res: Response, next) => {
+    try { res.send(await decideContact(user(req), req.parsedBody)); }
+    catch (error) { next(error); }
 });
 
 /**

@@ -30,6 +30,9 @@ export const REFERENCE_COLUMNS_WITHOUT_FK: PersonReferenceColumn[] = [
  */
 export const REFERENCE_COLUMNS_IGNORED: PersonReferenceColumn[] = [
     { table: 'PersonAccounts', column: 'PersonId' },
+    // Ślad po automacie i dodatkowe adresy: baza czyści je sama, więc nie blokują skasowania kontaktu.
+    { table: 'MailContactChecks', column: 'PersonId' },
+    { table: 'ContactAddresses', column: 'PersonId' },
 ];
 
 const columnKey = (col: PersonReferenceColumn): string =>

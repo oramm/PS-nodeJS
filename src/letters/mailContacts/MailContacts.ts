@@ -11,14 +11,18 @@ const query = async (sql: string, params: unknown[] = []) => (await ToolsDb.getQ
 const DAYS = 90;
 const PER_RUN = 50;
 /** Podmiot z rejestru dla osób bez firmy: Persons.EntityId jest wymagane. */
-const NO_COMPANY = 'brak';
+export const NO_COMPANY = 'brak';
 type Person = Known & { surname: string; position: string; cellphone: string; phone: string; email: string; entityId: number; entity: string };
 type Outcome = { personId?: number; entityId?: number; personAdded?: boolean; result: string };
 
 const PERSON = `SELECT p.Id id, p.Name name, p.Surname surname, p.Position position, p.Cellphone cellphone, p.Phone phone, p.Email email, p.EntityId entityId, e.Name entity
     FROM Persons p JOIN Entities e ON e.Id=p.EntityId`;
 const has = (field: string, address: string) => (field ?? '').toLowerCase().split(/[\s,;<>()]+/).includes(address);
-const people = async (address: string) => (await query(`${PERSON} WHERE LOCATE(?, LOWER(p.Email))`, [address]) as Person[]).filter(p => has(p.email, address));
+/** Także osoby, którym człowiek dopisał ten adres jako kolejny. */
+const people = async (address: string): Promise<Person[]> => [
+    ...(await query(`${PERSON} WHERE LOCATE(?, LOWER(p.Email))`, [address]) as Person[]).filter(p => has(p.email, address)),
+    ...await query(`${PERSON} JOIN ContactAddresses a ON a.PersonId=p.Id WHERE a.Address=?`, [address]),
+];
 const isComplete = (p: Person) => !!p.position?.trim() && !!(p.cellphone?.trim() || p.phone?.trim()) && p.entity !== NO_COMPANY;
 
 /** Znany nadawca: domena jest w PS, ktoś od nas do niego pisał albo mail zarejestrowano jako pismo. */
@@ -31,7 +35,7 @@ async function isKnown(address: string, mailId: number) {
     return !!Number(row.wrote) || !!Number(row.letter) || !!Number(row.domain);
 }
 
-async function findEntity(address: string, { nip, company }: Signature) {
+export async function findEntity(address: string, { nip, company }: Pick<Signature, 'nip' | 'company'>) {
     const domain = companyDomain(address);
     const at = '@' + domain;
     const [byPersons, all] = await Promise.all([

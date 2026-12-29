@@ -401,6 +401,8 @@ export const AGENT_ROUTE_TABLE: readonly AgentRouteRow[] = [
     ['POST', '/correspondenceMessages', 'odczyt', 'Wyszukuje wątki poczty projektów (Odebrane, Wysłane, Wymagające reakcji).'],
     ['GET', '/correspondenceMessages/:id', 'odczyt', 'Pokazuje wątek wiadomości poczty projektu z treścią i listą załączników.'],
     ['GET', '/correspondenceMessages/:id/attachments/:part', 'odczyt', 'Pobiera załącznik wiadomości z serwera poczty.'],
+    ['GET', '/correspondenceMessages/:id/contacts', 'zamkniete', 'Podpowiedzi nowych kontaktów w aplikacji.'],
+    ['PUT', '/correspondenceContacts', 'zamkniete', 'O kontakcie z maila decyduje człowiek.'],
     ['PUT', '/correspondenceMessages/:id/case', 'zapis', 'Przypisuje wiadomość poczty do sprawy albo zdejmuje przypisanie.'],
     ['PUT', '/correspondenceMessages/:id/letter', 'zapis', 'Powiązuje wiadomość poczty z pismem albo odpina pismo.'],
     ['POST', '/correspondenceMessages/:id/confirmSent', 'zapis', 'Potwierdza, że nasze pismo wyszło tym mailem (status Wysłany, data nadania).'],

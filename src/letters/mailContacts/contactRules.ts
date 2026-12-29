@@ -19,7 +19,7 @@ export const companyDomain = (address: string) => {
 /** Wspólna skrzynka firmy: tylko taki adres pasuje do pola e-mail podmiotu. */
 export const isOffice = (address: string) => /^(biuro|sekretariat|info|kontakt|office|urzad|gmina|poczta|firma|um|ug)\b/.test(address);
 
-const fold = (text: string) => text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ł/g, 'l');
+export const fold = (text: string) => text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ł/g, 'l');
 const letters = (text: string) => fold(text).replace(/[^a-z0-9]/g, '');
 /** Nazwa bez formy prawnej i znaków: „WUPRINŻ Spółka Akcyjna” i „Wuprinż S.A.” to ta sama firma. */
 export const companyKey = (name: string) => letters(fold(name)
