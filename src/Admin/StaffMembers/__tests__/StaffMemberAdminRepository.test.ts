@@ -213,18 +213,17 @@ describe('StaffMemberAdminRepository - uprawnienie do zarządzania dostępem SB'
                 isInScrum: false,
                 hasCostInvoiceAccess: true,
                 hasBankAccess: false,
-                canLogSiteVisits: true,
                 canManageSbAccess: value,
                 isActive: true,
             }), conn);
 
             expect(executeSpy).toHaveBeenCalledWith(
-                expect.stringContaining('HasBankAccess, CanLogSiteVisits, CanManageSbAccess)'),
-                [7, 1, 0, 1, 0, 1, value ? 1 : 0],
+                expect.stringContaining('HasBankAccess, CanManageSbAccess)'),
+                [7, 1, 0, 1, 0, value ? 1 : 0],
                 conn,
             );
             const sql = String(executeSpy.mock.calls[0][0]);
-            expect(sql).toContain('VALUES (?, ?, ?, ?, ?, ?, ?)');
+            expect(sql).toContain('VALUES (?, ?, ?, ?, ?, ?)');
             expect(sql).toContain('CanManageSbAccess = VALUES(CanManageSbAccess)');
             // U2: „Aktywny” to konto logowania - panel flag go nie zapisuje.
             expect(sql).not.toContain('IsActive');

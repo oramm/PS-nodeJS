@@ -26,7 +26,6 @@ const flags = {
     isInScrum: true,
     hasCostInvoiceAccess: false,
     hasBankAccess: false,
-    canLogSiteVisits: false,
 };
 
 describe('StaffMembersController.editFromDto()', () => {

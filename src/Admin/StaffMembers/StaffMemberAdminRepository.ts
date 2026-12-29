@@ -81,7 +81,6 @@ export default class StaffMemberAdminRepository extends BaseRepository<StaffMemb
                 COALESCE(StaffMembers.IsInScrum, 0) AS IsInScrum,
                 COALESCE(StaffMembers.HasCostInvoiceAccess, 0) AS HasCostInvoiceAccess,
                 COALESCE(StaffMembers.HasBankAccess, 0) AS HasBankAccess,
-                COALESCE(StaffMembers.CanLogSiteVisits, 0) AS CanLogSiteVisits,
                 COALESCE(StaffMembers.CanManageSbAccess, 0) AS CanManageSbAccess,
                 /* „Aktywny” w panelu = konto logowania (U2); StaffMembers.IsActive nie jest już czytane. */
                 COALESCE(PersonAccounts.IsActive, 1) AS IsActive,
@@ -188,14 +187,13 @@ export default class StaffMemberAdminRepository extends BaseRepository<StaffMemb
     ): Promise<any> {
         const sql = `INSERT INTO StaffMembers
                 (PersonId, IsDriver, IsInScrum, HasCostInvoiceAccess,
-                 HasBankAccess, CanLogSiteVisits, CanManageSbAccess)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+                 HasBankAccess, CanManageSbAccess)
+            VALUES (?, ?, ?, ?, ?, ?)
             ON DUPLICATE KEY UPDATE
                 IsDriver = VALUES(IsDriver),
                 IsInScrum = VALUES(IsInScrum),
                 HasCostInvoiceAccess = VALUES(HasCostInvoiceAccess),
                 HasBankAccess = VALUES(HasBankAccess),
-                CanLogSiteVisits = VALUES(CanLogSiteVisits),
                 CanManageSbAccess = VALUES(CanManageSbAccess)`;
 
         return await ToolsDb.executeSQL(
@@ -206,7 +204,6 @@ export default class StaffMemberAdminRepository extends BaseRepository<StaffMemb
                 entity.isInScrum ? 1 : 0,
                 entity.hasCostInvoiceAccess ? 1 : 0,
                 entity.hasBankAccess ? 1 : 0,
-                entity.canLogSiteVisits ? 1 : 0,
                 entity.canManageSbAccess ? 1 : 0,
             ],
             externalConn
@@ -232,7 +229,6 @@ export default class StaffMemberAdminRepository extends BaseRepository<StaffMemb
             isInScrum: !!row.IsInScrum,
             hasCostInvoiceAccess: !!row.HasCostInvoiceAccess,
             hasBankAccess: !!row.HasBankAccess,
-            canLogSiteVisits: !!row.CanLogSiteVisits,
             canManageSbAccess: !!row.CanManageSbAccess,
             isActive: !!row.IsActive,
             _personName: row.Name,

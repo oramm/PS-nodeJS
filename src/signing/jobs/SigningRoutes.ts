@@ -35,8 +35,8 @@ import { SystemRoleName } from '../../types/sessionTypes';
  *      POST /contract/:id/signedPdf           (multipart, pole "file") - "Wgraj podpisany" dla umowy
  *      GET  /contract/:id/signatures          podpisane dokumenty umowy
  *    Zadna trasa podpisu nie jest na allowliscie rol zakresowych (projectScopedPolicy): te role dostaja 403.
- *    Agent osoby (isPersonAgent) wchodzi tylko na trzy trasy pisma: signedPdf, signatures i signatureSummary;
- *    resztę (zlecenia, podglad, oferta, umowa, program) ma zamknieta, bo wymagaja karty czlowieka.
+ *    Agent osoby (isPersonAgent) może odczytać wersję i pobrać instalator oraz korzystać z trzech tras pisma:
+ *    signedPdf, signatures i signatureSummary. Zlecenia podpisu nadal wymagają sesji człowieka.
  *    Wspolny token agenta (bez isPersonAgent) nie wchodzi nigdzie.
  *      GET  /signing/program/download         instalator ENVI Podpis (assets/signing/EnviPodpis.exe)
  *      GET  /signing/program/info             { available, version } - wersja tego instalatora
@@ -68,8 +68,8 @@ const SIGNING_ROLES: ReadonlySet<SystemRoleName> = new Set([
 
 /**
  * Zwraca osobe z sesji. Tozsamosc maszynowa nie podpisuje: karta jest czlowieka. Wyjatek tylko tam,
- * gdzie `allowPersonAgent`: agent osoby (jej klucz, nie wspolny token) rejestruje podpis zlozony
- * przez te osobe, a o certyfikacie rozstrzyga kontroler.
+ * gdzie `allowPersonAgent`: agent osoby (jej klucz, nie wspolny token) pobiera instalator,
+ * sprawdza wersję lub obsługuje podpisy pism. O certyfikacie rozstrzyga kontroler.
  */
 function requirePerson(req: Request, res: Response, allowPersonAgent = false): number {
     const userData = req.session?.userData;
@@ -439,7 +439,7 @@ export function registerSigningRoutes(
     app.get(
         '/signing/program/download',
         wrap(async (req, res) => {
-            requirePerson(req, res);
+            requirePerson(req, res, true);
             if (!fs.existsSync(programExePath))
                 throw new SigningJobError(
                     'NOT_FOUND',
@@ -460,7 +460,7 @@ export function registerSigningRoutes(
     app.get(
         '/signing/program/info',
         wrap(async (req, res) => {
-            requirePerson(req, res);
+            requirePerson(req, res, true);
             res.setHeader('Cache-Control', 'no-cache');
             if (!fs.existsSync(programExePath)) {
                 res.send({ available: false, version: null });

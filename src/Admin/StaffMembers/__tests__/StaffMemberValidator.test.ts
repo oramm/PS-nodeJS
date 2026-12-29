@@ -8,7 +8,6 @@ const allFlags = {
     isInScrum: false,
     hasCostInvoiceAccess: false,
     hasBankAccess: false,
-    canLogSiteVisits: true,
 };
 
 describe('StaffMemberValidator', () => {
@@ -27,6 +26,11 @@ describe('StaffMemberValidator', () => {
     it('„Aktywny” (isActive) nie jest flagą panelu - brak przechodzi, podany jest pomijany (U2)', () => {
         const result = StaffMemberValidator.validateUpdatePayload({ personId: 42, ...allFlags, isActive: false });
         expect(result).not.toHaveProperty('isActive');
+    });
+
+    it('stara strona wysyła jeszcze canLogSiteVisits - zapis przechodzi, pole jest pomijane', () => {
+        const result = StaffMemberValidator.validateUpdatePayload({ personId: 42, ...allFlags, canLogSiteVisits: true });
+        expect(result).not.toHaveProperty('canLogSiteVisits');
     });
 
     it.each([true, false])('przepuszcza opcjonalną flagę SB: %p', (value) => {

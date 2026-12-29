@@ -27,6 +27,38 @@ namespace EnviPodpis
         internal static void Run(string[] args, Action<bool, string> check)
         {
             string package = args[3], fixtures = args[4];
+            if (args[2] == "docx")
+            {
+                Task.Run(async delegate {
+                    using (var cert = Identity())
+                    using (var doc = LocalDocument.Load(fixtures))
+                    {
+                        check(System.Text.Encoding.ASCII.GetString(doc.Original, 0, 5) == "%PDF-", "Word: PDF z DOCX");
+                        doc.Graphic = false;
+                        await doc.Prepare(package, cert, new List<string> { Convert.ToBase64String(cert.RawData) }, CancellationToken.None);
+                        var preview = await doc.Worker.Request(new { op = "render", page = 1 }, CancellationToken.None);
+                        check(Convert.FromBase64String(Json.GetString(preview, "png")).Length > 100, "podglad PDF");
+                        doc.Confirmed = true;
+                        await doc.SignAndSave(cert, null, Path.GetDirectoryName(fixtures), CancellationToken.None);
+                        check(LocalDocument.Hash(File.ReadAllBytes(fixtures)) == doc.Digest, "DOCX bez zmian");
+                        check(doc.Output.EndsWith(".pdf") && System.Text.Encoding.ASCII.GetString(doc.ValidatedCopy).Contains("ETSI.CAdES.detached"), "podpisany PDF PAdES");
+                        var outlook = new MailSelfTest.FakeOutlook();
+                        var context = new MailMessageContext { OutlookEntryId = "synthetic-entry", OutlookStoreId = "synthetic-store" };
+                        string old = MailClient.DataDirectory;
+                        try
+                        {
+                            MailClient.DataDirectory = Path.Combine(Path.GetDirectoryName(fixtures), "mock-outlook");
+                            OutlookReply.Create(context, new[] { doc.Output }, new Dictionary<string, string> {
+                                { doc.Output, LocalDocument.Hash(doc.ValidatedCopy) } }, () => outlook);
+                            var response = outlook.Session.Original.Response;
+                            check(response.Displayed && response.Attachments.Payloads.Single().SequenceEqual(doc.ValidatedCopy),
+                                "DOCX: szkic odpowiedzi zawiera tylko podpisany PDF");
+                        }
+                        finally { MailClient.DataDirectory = old; }
+                    }
+                }).GetAwaiter().GetResult();
+                return;
+            }
             if (args[2] == "localui")
             {
                 LocalForm form = new LocalForm(package);

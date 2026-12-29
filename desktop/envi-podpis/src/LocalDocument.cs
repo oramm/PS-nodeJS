@@ -8,6 +8,12 @@ using System.Threading.Tasks;
 
 namespace EnviPodpis
 {
+    // Shared only by the attachments of one displayed Outlook reply.
+    internal sealed class OutlookReplyStatus
+    {
+        public bool MarkedSent;
+    }
+
     internal sealed class LocalDocument : IDisposable
     {
         public string Source;
@@ -16,6 +22,7 @@ namespace EnviPodpis
         public object SourceContext;
         public object UploadContext;
         public string RecoveryPath;
+        // Original is the PDF shown and signed. Digest always identifies the source file on disk.
         public byte[] Original;
         public string Digest;
         public bool Graphic = true;
@@ -28,28 +35,30 @@ namespace EnviPodpis
         public bool SignAttempted;
         public byte[] ValidatedCopy;
         public string Output;
+        public OutlookReplyStatus OutlookStatus;
         public string Error;
         public string Status = "Oczekuje";
 
         public static LocalDocument Load(string path)
         {
-            if (!string.Equals(Path.GetExtension(path), ".pdf", StringComparison.OrdinalIgnoreCase))
-                throw new IOException("Dodaj plik PDF; inne formaty nie są obsługiwane.");
+            if (!WordPdf.Supported(path))
+                throw new IOException("Dodaj plik PDF lub DOCX; inne formaty nie są obsługiwane.");
             LocalDocument doc = new LocalDocument();
             doc.Source = Path.GetFullPath(path);
             using (FileStream file = File.Open(doc.Source, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
-                if (file.Length < 5 || file.Length > 32 * 1024 * 1024) throw new IOException("PDF musi mieć od 5 bajtów do 32 MiB.");
+                if (file.Length < 5 || file.Length > 32 * 1024 * 1024) throw new IOException("Plik musi mieć od 5 bajtów do 32 MiB.");
                 doc.Original = new byte[(int)file.Length];
                 int at = 0;
                 while (at < doc.Original.Length)
                 {
                     int n = file.Read(doc.Original, at, doc.Original.Length - at);
-                    if (n == 0) throw new IOException("Nie można odczytać całego pliku PDF.");
+                    if (n == 0) throw new IOException("Nie można odczytać całego pliku.");
                     at += n;
                 }
             }
             doc.Digest = Hash(doc.Original);
+            if (WordPdf.IsDocx(path)) doc.Original = WordPdf.ConvertDocx(doc.Original);
             return doc;
         }
 
@@ -64,7 +73,7 @@ namespace EnviPodpis
             FileStream file = File.Open(Source, FileMode.Open, FileAccess.Read, FileShare.Read);
             try
             {
-                if (file.Length != Original.Length) throw new IOException("Oryginał zmienił się od podglądu. Usuń go z listy i dodaj ponownie.");
+                if (file.Length > 32L * 1024 * 1024) throw new IOException("Oryginał zmienił się od podglądu. Usuń go z listy i dodaj ponownie.");
                 using (SHA256 hash = SHA256.Create())
                     if (Convert.ToBase64String(hash.ComputeHash(file)) != Digest)
                         throw new IOException("Oryginał zmienił się od podglądu. Usuń go z listy i dodaj ponownie.");

@@ -49,7 +49,7 @@ namespace EnviPodpis
         private readonly ListBox messages = new ListBox { Dock = DockStyle.Fill, HorizontalScrollbar = true };
         private readonly CheckedListBox files = new CheckedListBox { Dock = DockStyle.Fill, CheckOnClick = true, HorizontalScrollbar = true };
         private readonly Label status = new Label { Dock = DockStyle.Fill, AutoSize = true };
-        private readonly Button search = new Button { Text = "Szukaj", AutoSize = true }, settings = new Button { Text = "Ustawienia poczty", AutoSize = true }, add = new Button { Text = "Dodaj wybrane PDF do podpisu", AutoSize = true };
+        private readonly Button search = new Button { Text = "Szukaj", AutoSize = true }, settings = new Button { Text = "Ustawienia poczty", AutoSize = true }, add = new Button { Text = "Dodaj wybrane do podpisu", AutoSize = true };
         private readonly List<object> results = new List<object>();
         private readonly int maxDocuments;
         private readonly Dictionary<string, MailAttachmentDocument> downloaded = new Dictionary<string, MailAttachmentDocument>();
@@ -66,7 +66,7 @@ namespace EnviPodpis
             layout.Controls.Add(new Label { Text = "Nadawca lub temat. Do 40 wyników z ostatnich 2000 wiadomości w Odebranych (180 dni).", Dock = DockStyle.Fill }, 0, 0);
             TableLayoutPanel bar = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3 }; bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize)); bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             query.Dock = DockStyle.Fill; bar.Controls.Add(query, 0, 0); bar.Controls.Add(search, 1, 0); bar.Controls.Add(settings, 2, 0); layout.Controls.Add(bar, 0, 1);
-            layout.Controls.Add(messages, 0, 2); layout.Controls.Add(new Label { Text = "PDF w wybranej wiadomości — odznacz zbędne. Miejsce na liście podpisu: " + this.maxDocuments + " PDF (maks. 8 w partii).", Dock = DockStyle.Fill }, 0, 3); layout.Controls.Add(files, 0, 4); layout.Controls.Add(status, 0, 5); layout.Controls.Add(add, 0, 6); Controls.Add(layout);
+            layout.Controls.Add(messages, 0, 2); layout.Controls.Add(new Label { Text = "PDF i DOCX w wybranej wiadomości — odznacz zbędne. Miejsce na liście podpisu: " + this.maxDocuments + " plików (maks. 8 w partii).", Dock = DockStyle.Fill }, 0, 3); layout.Controls.Add(files, 0, 4); layout.Controls.Add(status, 0, 5); layout.Controls.Add(add, 0, 6); Controls.Add(layout);
             search.Click += async delegate { await Search(); }; query.KeyDown += async delegate(object sender, KeyEventArgs e) { if (e.KeyCode == Keys.Enter && !busy) { e.SuppressKeyPress = true; await Search(); } };
             settings.Click += delegate { using (MailAccountForm form = new MailAccountForm()) if (form.ShowDialog(this) == DialogResult.OK) { ClearResults(); status.Text = "Konto zapamiętane. Kliknij Szukaj, aby odczytać wiadomości z tego konta."; } };
             messages.SelectedIndexChanged += delegate { SelectMessage(); }; add.Click += async delegate { await Download(); };
@@ -79,7 +79,7 @@ namespace EnviPodpis
         private async Task Search()
         {
             if (!MailClient.Configured) { using (MailAccountForm form = new MailAccountForm()) if (form.ShowDialog(this) != DialogResult.OK) return; }
-            Busy(true); status.Text = "Szukanie wiadomości z załącznikami PDF…";
+            Busy(true); status.Text = "Szukanie wiadomości z załącznikami PDF lub DOCX…";
             try
             {
                 string identity = MailClient.AccountIdentity(MailClient.ReadAccount());
@@ -88,7 +88,7 @@ namespace EnviPodpis
                 ClearResults(); searchIdentity = identity;
                 results.Clear(); results.AddRange(Json.GetList(response, "messages")); messages.Items.Clear(); files.Items.Clear();
                 foreach (object result in results) messages.Items.Add(Json.GetString(result, "date") + "  |  " + Json.GetString(result, "from") + "  |  " + Json.GetString(result, "subject"));
-                status.Text = results.Count == 0 ? "Brak pasujących PDF w ostatnich 2000 wiadomościach / 180 dniach. Zmień temat lub nadawcę i kliknij Szukaj." : "Wybierz wiadomość i sprawdź załączniki. Oryginały i znaczniki przeczytania pozostają bez zmian.";
+                status.Text = results.Count == 0 ? "Brak pasujących PDF lub DOCX w ostatnich 2000 wiadomościach / 180 dniach. Zmień temat lub nadawcę i kliknij Szukaj." : "Wybierz wiadomość i sprawdź załączniki. Oryginały i znaczniki przeczytania pozostają bez zmian.";
                 if (results.Count > 0) messages.SelectedIndex = 0;
             }
             catch (Exception ex) { status.Text = ex.Message; }
@@ -99,17 +99,17 @@ namespace EnviPodpis
             files.Items.Clear(); if (messages.SelectedIndex < 0) return;
             List<object> attachments = Json.GetList(results[messages.SelectedIndex], "attachments");
             foreach (object attachment in attachments) files.Items.Add(Json.GetString(attachment, "name") + " (" + (Json.GetInt(attachment, "size", 0) / 1024) + " KB)", attachments.Count <= maxDocuments);
-            if (attachments.Count > maxDocuments) status.Text = "Wiadomość ma " + attachments.Count + " PDF. Zaznacz najwyżej " + maxDocuments + " dokumentów; pozostałe podpiszesz w kolejnej partii.";
+            if (attachments.Count > maxDocuments) status.Text = "Wiadomość ma " + attachments.Count + " plików. Zaznacz najwyżej " + maxDocuments + " dokumentów; pozostałe podpiszesz w kolejnej partii.";
         }
         private async Task Download()
         {
             try { if (searchIdentity == null || searchIdentity != MailClient.AccountIdentity(MailClient.ReadAccount())) { ClearResults(); status.Text = "Konto pocztowe zmieniło się. Kliknij Szukaj i wybierz wiadomość z bieżącego konta."; return; } }
             catch (IOException ex) { ClearResults(); status.Text = ex.Message; return; }
             if (maxDocuments == 0) { status.Text = "Lista podpisu jest pełna. Zamknij okno i usuń zapisane pliki z listy przed dodaniem kolejnych."; return; }
-            if (messages.SelectedIndex < 0 || files.CheckedIndices.Count == 0) { status.Text = "Wybierz wiadomość, a poniżej zaznacz co najmniej jeden załącznik PDF."; return; }
-            if (files.CheckedIndices.Count > maxDocuments) { status.Text = "Możesz dodać jeszcze " + maxDocuments + " PDF. Odznacz nadmiarowe dokumenty; niczego nie pominiemy automatycznie."; return; }
+            if (messages.SelectedIndex < 0 || files.CheckedIndices.Count == 0) { status.Text = "Wybierz wiadomość, a poniżej zaznacz co najmniej jeden załącznik PDF lub DOCX."; return; }
+            if (files.CheckedIndices.Count > maxDocuments) { status.Text = "Możesz dodać jeszcze " + maxDocuments + " plików. Odznacz nadmiarowe dokumenty; niczego nie pominiemy automatycznie."; return; }
             object message = results[messages.SelectedIndex]; List<object> attachments = Json.GetList(message, "attachments"); int[] selected = files.CheckedIndices.Cast<int>().ToArray();
-            Busy(true); status.Text = "Pobieranie wybranych PDF do prywatnego katalogu…";
+            Busy(true); status.Text = "Pobieranie wybranych plików do prywatnego katalogu…";
             try
             {
                 if (downloadDirectory == null) downloadDirectory = MailClient.NewWorkDirectory();
@@ -124,7 +124,7 @@ namespace EnviPodpis
                     {
                         object response = await client.Request(new Dictionary<string, object> { { "op", "download" }, { "uid", Json.GetInt(message, "uid", 0) }, { "validity", Json.GetString(message, "validity") }, { "part", Json.GetString(attachment, "part") } }, searchIdentity);
                         byte[] data = Convert.FromBase64String(Json.GetString(response, "data"));
-                        if (data.Length > 32 * 1024 * 1024 || data.Length < 5 || Encoding.ASCII.GetString(data, 0, 5) != "%PDF-") throw new IOException("Załącznik nie jest poprawnym PDF lub przekracza 32 MiB.");
+                        if (data.Length > 32 * 1024 * 1024 || data.Length < 5 || (!WordPdf.IsDocx(Json.GetString(attachment, "name")) && Encoding.ASCII.GetString(data, 0, 5) != "%PDF-")) throw new IOException("Załącznik nie jest poprawnym PDF/DOCX lub przekracza 32 MiB.");
                         string name = MailClient.SafeName(Json.GetString(attachment, "name")); string path = Path.Combine(downloadDirectory, Guid.NewGuid().ToString("N").Substring(0, 8) + "-" + name);
                         using (FileStream file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { file.Write(data, 0, data.Length); file.Flush(true); }
                         document = new MailAttachmentDocument { Path = path, Name = name, Context = context }; downloaded.Add(key, document);

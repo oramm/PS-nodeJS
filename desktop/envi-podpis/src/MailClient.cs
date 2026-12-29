@@ -99,10 +99,10 @@ namespace EnviPodpis
         internal static string SafeName(string name)
         {
             string safe = new string((name ?? "dokument").Select(c => Path.GetInvalidFileNameChars().Contains(c) || c < 32 ? '_' : c).ToArray()).Trim(' ', '.');
-            if (safe.Length > 140) safe = safe.Substring(0, 140);
+            if (safe.Length > 140) safe = safe.Substring(0, 135) + (WordPdf.IsDocx(safe) ? ".docx" : ".pdf");
             if (safe.Length == 0) safe = "dokument";
             // Prefix also prevents Windows device names such as CON and COM1.
-            return "pismo-" + safe + (safe.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) ? "" : ".pdf");
+            return "pismo-" + safe + (WordPdf.Supported(safe) ? "" : ".pdf");
         }
 
         internal static string Friendly(string code)

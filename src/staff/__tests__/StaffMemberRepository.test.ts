@@ -29,7 +29,6 @@ describe('StaffMemberRepository - listy osób z flagą (UPR-2)', () => {
     it.each([
         ['getScrumPersonIds', 'IsInScrum'],
         ['getDriverPersonIds', 'IsDriver'],
-        ['getSiteVisitorPersonIds', 'CanLogSiteVisits'],
     ] as const)('%s bierze tylko osoby z aktywnym kontem logowania', async (method, flag) => {
         const query = jest
             .spyOn(ToolsDb, 'getQueryCallbackAsync')

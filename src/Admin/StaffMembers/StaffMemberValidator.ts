@@ -15,7 +15,6 @@ export default class StaffMemberValidator {
         'isInScrum',
         'hasCostInvoiceAccess',
         'hasBankAccess',
-        'canLogSiteVisits',
     ] as const;
     // „Aktywny” (isActive) to aktywność konta - zapisuje ją trasa konta, nie ta (U2); w treści jest ignorowany.
 

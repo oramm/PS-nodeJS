@@ -55,7 +55,6 @@ export interface StaffMemberData extends RepositoryDataItem {
     isInScrum: boolean;
     hasCostInvoiceAccess: boolean;
     hasBankAccess: boolean;
-    canLogSiteVisits: boolean;
     canManageSbAccess: boolean;
     /** Aktywność KONTA logowania (PersonAccounts.IsActive) - odczyt; zapis wyłącznie trasą konta (U2). */
     isActive: boolean;

@@ -139,7 +139,9 @@ describe('SigningRoutes', () => {
 
     describe('agent osoby (klucz agenta tej osoby, isPersonAgent)', () => {
         const AGENT = { ...PERSON, isPersonAgent: true };
-        const OPEN_FOR_AGENT = ['POST /letter/:id/signedPdf', 'GET /letter/:id/signatures', 'POST /letters/signatureSummary'];
+        const LETTER_ROUTES = ['POST /letter/:id/signedPdf', 'GET /letter/:id/signatures', 'POST /letters/signatureSummary'];
+        const INSTALLER_ROUTES = ['GET /signing/program/info', 'GET /signing/program/download'];
+        const OPEN_FOR_AGENT = [...LETTER_ROUTES, ...INSTALLER_ROUTES];
         const agentReq = (extra: any = {}) => ({
             params: { id: '5', index: '0', gdFileId: 'abcdefghijklmnopqrstuvwxyz', page: '1' },
             body: { letterIds: [5] },
@@ -150,7 +152,7 @@ describe('SigningRoutes', () => {
         it('wchodzi na trzy trasy pisma, jako ta osoba i ze znakiem agenta', async () => {
             const scope = { projectOurIds: ['A'] };
 
-            for (const key of OPEN_FOR_AGENT) {
+            for (const key of LETTER_ROUTES) {
                 const next = await call(routes[key], agentReq({ projectScope: scope }), makeRes({ authenticatedMachine: true }));
                 expect(next).not.toHaveBeenCalled();
             }
@@ -158,6 +160,12 @@ describe('SigningRoutes', () => {
             expect(controller.registerSignedFromDrive).toHaveBeenCalledWith(125, 5, { letterIds: [5] }, scope, true);
             expect(controller.listLetterSignatures).toHaveBeenCalledWith(5, scope);
             expect(controller.summarizeLetterSignatures).toHaveBeenCalledWith({ letterIds: [5] }, scope);
+        });
+
+        it.each(INSTALLER_ROUTES)('odmawia agentowi osoby zewnętrznej na %s', async (key) => {
+            const req = agentReq({ session: { userData: { ...AGENT, systemRoleName: 'EXTERNAL_USER' } } });
+            const next = await call(routes[key], req, makeRes({ authenticatedMachine: true }));
+            expect(next.mock.calls[0][0]).toMatchObject({ status: 403 });
         });
 
         it('na wszystkich pozostałych trasach sesyjnych dostaje 403, a kontroler nie jest wołany', async () => {
@@ -171,7 +179,7 @@ describe('SigningRoutes', () => {
             for (const fn of Object.values(controller)) expect(fn).not.toHaveBeenCalled();
         });
 
-        it('wspólny token agenta (bez isPersonAgent) ma 403 także na trzech trasach pisma', async () => {
+        it('wspólny token agenta (bez isPersonAgent) ma 403 również na trasach dostępnych agentowi osoby', async () => {
             for (const key of OPEN_FOR_AGENT) {
                 const next = await call(
                     routes[key],
@@ -340,6 +348,22 @@ describe('SigningRoutes', () => {
     describe('pobranie instalatora ENVI Podpis', () => {
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'envi-podpis-test-'));
         afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+        it.each(['ADMIN', 'ENVI_MANAGER', 'ENVI_EMPLOYEE'])('agent %s odczytuje wersję i pobiera instalator', async (systemRoleName) => {
+            const exe = path.join(dir, 'agent.exe');
+            const bytes = versionedExe(1, 4, 12, 0);
+            fs.writeFileSync(exe, bytes);
+            const withFile = collect(controller, { programExePath: exe });
+            const req = { params: {}, session: { userData: { ...PERSON, systemRoleName, isPersonAgent: true } } };
+            const info = makeRes({ authenticatedMachine: true });
+            const download = makeRes({ authenticatedMachine: true });
+
+            await call(withFile['GET /signing/program/info'], req, info);
+            await call(withFile['GET /signing/program/download'], req, download);
+
+            expect(info.body).toEqual({ available: true, version: '1.4.12' });
+            expect(download.body).toEqual(bytes);
+        });
 
         it('oddaje plik jako zalacznik EnviPodpis.exe, bez cache`owania posredniego', async () => {
             const exe = path.join(dir, 'EnviPodpis.exe');
