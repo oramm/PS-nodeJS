@@ -468,6 +468,7 @@ export const AGENT_ROUTE_TABLE: readonly AgentRouteRow[] = [
     ['DELETE', '/mailInvitation/:id', 'zamkniete', 'Usuwa zapisane zaproszenie z maila.'],
     ['GET', '/sbInstaller/paczka', 'zamkniete', 'Pobiera instalator Second Brain i wydaje nowy klucz urządzenia, stary przestaje działać.'],
     ['GET', '/sbInstaller/info', 'zamkniete', 'Techniczna trasa instalatora, zwraca numer wersji.'],
+    ['POST', '/fidmanLetters/list', 'zamkniete', 'Lista pism wyłącznie dla serwera FIDmana.'],
     ['POST', '/eagAccess/check', 'zamkniete', 'Sprawdza dostęp do EAG wyłącznie dla serwera aplikacji.'],
     ['GET', '/sbAccess/eag', 'zamkniete', 'Pokazuje zarządzającym dostęp do EAG.'],
     ['PUT', '/sbAccess/eag/:personId', 'zamkniete', 'Zmienia dostęp do EAG.'],

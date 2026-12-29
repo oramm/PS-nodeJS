@@ -1,14 +1,16 @@
 import { ProjectScope, SystemRoleName, UserData } from '../types/sessionTypes';
 import { makeProjectScopeCondition } from '../tools/ProjectScope';
 
-function externalJoin(userData: UserData) {
+type LetterReader = Pick<UserData, 'enviId' | 'systemRoleName'>;
+
+function externalJoin(userData: LetterReader) {
     if (userData.systemRoleName !== SystemRoleName.EXTERNAL_USER) return '';
     return `JOIN Persons_Contracts ON Persons_Contracts.ContractId = Contracts.Id
             AND Persons_Contracts.PersonId = ${userData.enviId}`;
 }
 
 /** Wspólny zbiór rejestru i korespondencji przed filtrami użytkownika. */
-export function letterListAccess(userData: UserData, scope: ProjectScope | undefined, milestoneParentType: 'CONTRACT' | 'OFFER') {
+export function letterListAccess(userData: LetterReader, scope: ProjectScope | undefined, milestoneParentType: 'CONTRACT' | 'OFFER') {
     const milestoneParentTypeCondition =
         milestoneParentType === 'CONTRACT'
             ? 'Milestones.ContractId IS NOT NULL'

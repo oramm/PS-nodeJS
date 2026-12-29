@@ -1,3 +1,9 @@
+## 2026-12-30 – Pisma z PS w FIDmanie
+
+- Bez migracji. Po zgodzie na wydanie ustawić wyłącznie na obu serwerach niezależny losowy `FIDMAN_LETTERS_TOKEN` (32–512 drukowalnych znaków ASCII bez spacji). Brak, błędny format lub powtórzenie któregokolwiek klucza EAG zamyka odczyt pism.
+- Kolejno wydać serwer PS, stronę PS i FIDmana. Sprawdzić odmowę bez klucza, listę powiązanej umowy i otwarcie pisma po zalogowaniu. Nie logować klucza ani danych pism.
+- Wycofanie w odwrotnej kolejności. Usunięcie klucza po stronie PS wyłącza odczyt.
+
 ## 2026-12-29 – WIZYTY – wizyty na budowie przeniesione do FIDmana
 
 - Kolejność: najpierw działający i odebrany moduł wizyt w FIDmanie (https://nowy.fidman.eu/#/wizyty), potem serwer PS, na końcu strona PS. Nowa strona ze starym serwerem nie zapisze uprawnień pracownika, bo stary serwer wymaga pola `canLogSiteVisits`.
