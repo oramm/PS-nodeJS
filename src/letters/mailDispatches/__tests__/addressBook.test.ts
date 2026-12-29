@@ -5,13 +5,13 @@ import Controller from '../MailDispatchController';
 
 test('osoba, podmiot i poczta dają jeden wpis; śmieci z pól odpadają', () => {
     const book = mergeAddresses({
-        persons: [{ name: 'Jan', surname: 'Kowalski', email: 'Jan@firma.pl', entity: 'Firma Sp. z o.o.' }],
+        persons: [{ name: 'Jan', surname: 'Kowalski', email: 'Jan@firma.pl', position: 'Prezes', entity: 'Firma Sp. z o.o.' }],
         entities: [{ name: 'Firma Sp. z o.o.', email: 'biuro@firma.pl; sekretariat@firma.pl' }, { name: 'Zły', email: 'x@y.p (dopisek)' }, { name: 'Firma', email: 'jan@firma.pl. ' }],
         mails: [{ mailboxId: 4, from: 'Kowalski Jan <jan@firma.pl>', to: "'Anna Nowak' <anna@gmina.pl>, brak", cc: null },
             { mailboxId: 4, from: 'anna@gmina.pl <anna@gmina.pl>', to: null, cc: 'no-reply@x.pl, "Lis, Ewa" <ewa@x.pl>' }, { mailboxId: 9, from: 'jan@firma.pl', to: '', cc: '' }],
     });
     expect(book).toEqual([
-        { address: 'jan@firma.pl', name: 'Jan Kowalski', note: 'Firma Sp. z o.o.', boxes: { 4: 1, 9: 1 } },
+        { address: 'jan@firma.pl', name: 'Jan Kowalski', note: 'Prezes · Firma Sp. z o.o.', boxes: { 4: 1, 9: 1 } },
         { address: 'biuro@firma.pl', name: 'Firma Sp. z o.o.', note: '', boxes: {} },
         { address: 'sekretariat@firma.pl', name: 'Firma Sp. z o.o.', note: '', boxes: {} },
         { address: 'x@y.p', name: 'Zły', note: '', boxes: {} },

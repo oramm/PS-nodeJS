@@ -21,6 +21,9 @@ test('ze stopki wchodzi tylko to, co naprawdę jest w mailu', () => {
     expect(readSignature(answer({ nip: '123-456-32-19' }), source + ' 123-456-32-19').nip).toBe('');
     expect(readSignature(answer({ name: '', surname: '', cellphone: '501-222-333' }), source).cellphone).toBe('');
     expect(readSignature('nie wiem', source).surname).toBe('');
+    const group = 'TESTBUD S.A. - Lider Konsorcjum\nINNA S.A. - Partner Konsorcjum';
+    for (const company of ['TESTBUD S.A. - Lider Konsorcjum', 'TESTBUD S.A. - Lider Konsorcjum; INNA S.A. - Partner Konsorcjum'])
+        expect(readSignature(answer({ company }), group).company).toBe('TESTBUD S.A.');
     expect(readSignature(answer({ company: 'Envi Konsulting', address: 'ul. Próbna 5' }), 'Envi Konsulting ul. Próbna 5')).toMatchObject({ company: '', address: '' });
 });
 

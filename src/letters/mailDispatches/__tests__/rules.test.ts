@@ -51,6 +51,10 @@ test('ostateczna koperta, limity, cytowanie, wątek', () => {
     const list = addresses('A <a@test.pl>, A@TEST.pl');
     expect(list).toHaveLength(1);
     expect(() => addresses('zły adres')).toThrow();
+    // Bez separatora Anna nie dostałaby maila, a nikt by o tym nie wiedział.
+    expect(() => addresses("Anna anna@test.pl 'Dariusz' < > <dariusz@test.pl>")).toThrow('Oddziel adresy przecinkiem');
+    expect(() => addresses('jan@test.pl ola@test.pl')).toThrow('Oddziel adresy przecinkiem');
+    expect(addresses('"jan@test.pl" <jan@test.pl>')).toHaveLength(1);
     expect(() => envelope(to, list, [])).toThrow();
     expect(() => envelope(to, list, addresses(cc), 'a@test.pl')).toThrow();
     expect(envelope(to, list, [], '.*@test\\.pl').to).toEqual([to]);

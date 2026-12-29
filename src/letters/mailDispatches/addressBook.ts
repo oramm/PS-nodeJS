@@ -2,10 +2,10 @@ import addressparser from 'nodemailer/lib/addressparser';
 import ToolsDb from '../../tools/ToolsDb';
 import { ADDRESS } from './dispatchRules';
 
-/** Adres do podpowiedzi: `note` to podmiot, `boxes` mówi, ile razy adres wystąpił w której skrzynce. */
+/** Adres do podpowiedzi: `note` to stanowisko i podmiot, `boxes` mówi, ile razy adres wystąpił w której skrzynce. */
 export type BookEntry = { address: string; name: string; note: string; boxes: Record<number, number> };
 export type BookSources = {
-    persons: { name: string; surname: string; email: string; entity: string | null }[];
+    persons: { name: string; surname: string; email: string; position?: string | null; entity: string | null }[];
     entities: { name: string; email: string }[];
     mails: { mailboxId: number; from: string | null; to: string | null; cc: string | null }[];
 };
@@ -26,7 +26,7 @@ export function mergeAddresses({ persons, entities, mails }: BookSources): BookE
     };
     // W polu e-mail rejestru bywa kilka adresów albo dopisek.
     const each = (field: string) => (field.match(/[^\s,;<>()"]+@[^\s,;<>()"]+/g) ?? []).map(a => a.replace(/\.+$/, '')).filter(a => ADDRESS.test(a));
-    for (const p of persons) for (const address of each(p.email)) add(address, text(`${p.name} ${p.surname}`), text(p.entity ?? ''));
+    for (const p of persons) for (const address of each(p.email)) add(address, text(`${p.name} ${p.surname}`), [p.position, p.entity].map(text).filter(Boolean).join(' · '));
     for (const e of entities) for (const address of each(e.email)) add(address, text(e.name));
     for (const m of mails) for (const { name, address } of [m.from, m.to, m.cc].flatMap(field => addressparser(field ?? '', { flatten: true }))) {
         if (!address || !ADDRESS.test(address) || /no-?reply/i.test(address)) continue;
@@ -41,7 +41,7 @@ export function mergeAddresses({ persons, entities, mails }: BookSources): BookE
 export async function addressBook(mailboxIds: number[]): Promise<BookEntry[]> {
     const query = (sql: string, params: unknown[] = []) => ToolsDb.getQueryCallbackAsync(sql, undefined, params) as Promise<any[]>;
     const [persons, entities, mails] = await Promise.all([
-        query(`SELECT p.Name name, p.Surname surname, p.Email email, e.Name entity FROM Persons p LEFT JOIN Entities e ON e.Id=p.EntityId WHERE p.Email LIKE '%@%' ORDER BY p.Id DESC`),
+        query(`SELECT p.Name name, p.Surname surname, p.Email email, p.Position position, e.Name entity FROM Persons p LEFT JOIN Entities e ON e.Id=p.EntityId WHERE p.Email LIKE '%@%' ORDER BY p.Id DESC`),
         query(`SELECT Name name, Email email FROM Entities WHERE Email LIKE '%@%' ORDER BY Id DESC`),
         query(`SELECT mm.MailboxId mailboxId, im.\`From\` \`from\`, mm.ToText \`to\`, mm.CcText cc FROM MailboxMessages mm JOIN IncomingMails im ON im.Id=mm.IncomingMailId
             WHERE mm.MailboxId IN (?) AND im.IsHidden=0 ORDER BY mm.Id DESC LIMIT ${MAILS}`, [mailboxIds]),
