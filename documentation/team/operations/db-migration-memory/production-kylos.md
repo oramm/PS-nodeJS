@@ -2,6 +2,9 @@
 
 Live schema is the source of truth; this is a dated verification record.
 
+- 2026-12-29 (podpowiedzi kontaktow przy mailach, Claude, zgoda wlasciciela w czacie): oczekiwala dokladnie 1 migracja `src/letters/migrations/014_contact_addresses.sql`. Runner apply, `verify` PASS (repo 132, pending 0, drift 0). SHA256 f04701bcbad465e4a4d5d2ed9adc5b4901ad488d9bdf23b11e83fcbd06498fc8.
+- Backup: C:/systems-dev/ps-envi/backups/pre-adresy-014_20261229.sql (pelna baza, 155 tabel, Dump completed; odtworzenia nie probowano). Rollback: stary kod; tabela jest nowa, mozna ja zostawic.
+
 - 2026-12-28 (kontakty z przyjetych maili, Claude, zgoda wlasciciela w czacie): oczekiwala dokladnie 1 migracja `src/letters/migrations/013_mail_contact_checks.sql`. Runner apply, `verify` PASS (repo 131, pending 0, drift 0). SHA256 0c93ad3dd31080e9890a25c6be985b203989647524eaf903935ca8d09d41960c.
 - Backup: C:/systems-dev/ps-envi/backups/pre-kontakty-013_20261228.sql (pelna baza, 154 tabele, Dump completed; odtworzenia nie probowano). Rollback: stary kod; tabela jest nowa, mozna ja zostawic.
 
