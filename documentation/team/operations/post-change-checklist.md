@@ -2025,3 +2025,9 @@ Copy the block below for each new change:
 - Migracja `src/scrumboard/migrations/006_planning_reviews.sql` (+ `_down.sql`): nowa tabela `PlanningReviews`. Zastępuje `ScrumboardContractStatuses` (stara zostaje nieużywana, do osobnego usunięcia). Sprawdzona up/down/up na `localhost/envikons_local`.
 - [ ] Na produkcji migracja przed wydaniem serwera (za zgodą właściciela): bez tabeli nie działa też znacznik „Omówiony na planowaniu” w Scrumboardzie i raport godzin.
 - Znacznik w Scrumboardzie dotyczy odtąd bieżącego tygodnia i w poniedziałek zaczyna się od zera. Bez nowych zmiennych środowiska.
+
+## 2026-12-30 — poufne rozmowy
+
+- Lokalnie zastosowano letters/015_mail_privacy. Zweryfikowano rejestr migracji, klucz główny MailThreadPrivacy, pola decyzji szkicu, indeks wątku prób i uzupełnienie identyfikatorów wcześniejszych prób.
+- Przed udostępnieniem zastosować migrację przed serwerem, uaktualnić wszystkie procesy synchronizacji, wycofać stare hasła IMAP i bazy oraz kopie osób bez uprawnień. Sprawdzić dostęp do plików poza PS.
+- Cofanie po wyłączeniu dostępu osób spoza ENVI i zabezpieczeniu decyzji. Plik 015_mail_privacy_down.sql usuwa oznaczenia.

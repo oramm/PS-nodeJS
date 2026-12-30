@@ -1,3 +1,4 @@
+import { lockMailThread, mergeThreads } from './threadPrivacy';
 import { createHash } from 'crypto';
 import NamedLockRepository from '../../repositories/NamedLockRepository';
 import mysql from 'mysql2/promise';
@@ -182,32 +183,37 @@ export default class MailboxMessageRepository extends NamedLockRepository {
      * Wątek pierwszej znanej wiadomości z listy (kolejność = pierwszeństwo: In-Reply-To, potem References
      * od początku wątku). NULL w ThreadKey = sam MessageId.
      */
-    async parentThreadKey(conn: Conn, candidates: string[]): Promise<string | null> {
+    async parentThreadKey(conn: mysql.PoolConnection, candidates: string[]): Promise<string | null> {
         if (!candidates.length) return null;
         const rows = (await ToolsDb.getQueryCallbackAsync(
-            'SELECT MessageId, COALESCE(ThreadKey, MessageId) AS ThreadKey FROM IncomingMails WHERE MessageId IN (?)',
-            conn,
-            [candidates],
+            `SELECT MessageId, COALESCE(ThreadKey, MessageId) AS ThreadKey FROM IncomingMails WHERE MessageId IN (?) FOR UPDATE`,
+            conn, [candidates],
         )) as any[];
-        const byId = new Map(rows.map((r) => [r.MessageId as string, r.ThreadKey as string]));
-        return candidates.map((c) => byId.get(c)).find((k) => k !== undefined) ?? null;
+        const attempts = (await ToolsDb.getQueryCallbackAsync(
+            'SELECT MessageId, ThreadKey FROM MailDispatchAttempts WHERE MessageId IN (?) AND ThreadKey IS NOT NULL FOR UPDATE',
+            conn, [candidates],
+        )) as any[];
+        const byId = new Map([...rows, ...attempts].map((r) => [r.MessageId as string, r.ThreadKey as string]));
+        const keys = [...new Set(candidates.map(c => byId.get(c)).filter((k): k is string => !!k))];
+        if (keys.length > 1) {
+            // In-Reply-To może wskazywać późniejszą kopię niż poufny przodek w References.
+            const [flags] = await conn.query<mysql.RowDataPacket[]>(
+                'SELECT ThreadKey FROM MailThreadPrivacy WHERE ThreadKey IN (?) AND Confidential=1 FOR UPDATE', [keys]);
+            if (flags.length) return keys.find(k => flags.some(row => row.ThreadKey === k))!;
+        }
+        return keys[0] ?? null;
     }
 
     /** Rodzic przyszedł po dzieciach: dzieci (i ich wątki) przejmują jego klucz wątku. */
-    async adoptChildren(conn: Conn, messageId: string, threadKey: string): Promise<void> {
+    async adoptChildren(conn: mysql.PoolConnection, messageId: string, threadKey: string): Promise<void> {
         const like = `%${messageId.replace(/[\\%_]/g, '\\$&')}%`;
         const rows = (await ToolsDb.getQueryCallbackAsync(
             `SELECT DISTINCT COALESCE(ThreadKey, MessageId) AS ThreadKey FROM IncomingMails
-             WHERE MessageId <> ? AND (InReplyTo = ? OR ReferencesHeader LIKE ?) AND COALESCE(ThreadKey, MessageId) <> ?`,
+             WHERE MessageId <> ? AND (InReplyTo = ? OR ReferencesHeader LIKE ?) AND COALESCE(ThreadKey, MessageId) <> ? FOR UPDATE`,
             conn,
             [messageId, messageId, like, threadKey],
         )) as any[];
-        if (!rows.length) return;
-        await ToolsDb.getQueryCallbackAsync(
-            'UPDATE IncomingMails SET ThreadKey = ? WHERE COALESCE(ThreadKey, MessageId) IN (?)',
-            conn,
-            [threadKey, rows.map((r) => r.ThreadKey)],
-        );
+        if (rows.length) await mergeThreads(conn, rows.map(r => r.ThreadKey), threadKey);
     }
 
     /**
@@ -215,7 +221,7 @@ export default class MailboxMessageRepository extends NamedLockRepository {
      * Wiersz agenta nigdy nie traci tematu, treści ani autora: synchronizacja uzupełnia puste kolumny według planu
      * `FillPlan`. Kolizja zapisuje wiadomość pod kluczem `collisionId`.
      */
-    async storeMessage(conn: Conn, message: SyncedMessage, location: SyncedLocation, collisionId: (messageId: string) => string): Promise<StoreResult> {
+    async storeMessage(conn: mysql.PoolConnection, message: SyncedMessage, location: SyncedLocation, collisionId: (messageId: string) => string): Promise<StoreResult> {
         const [known] = (await ToolsDb.getQueryCallbackAsync(
             `SELECT ${MAIL_COLUMNS} FROM MailboxMessages mm JOIN IncomingMails im ON im.Id = mm.IncomingMailId
              WHERE mm.MailboxId = ? AND mm.Folder = ? AND mm.UidValidity = ? AND mm.Uid = ? FOR UPDATE`,
@@ -231,6 +237,12 @@ export default class MailboxMessageRepository extends NamedLockRepository {
         }
         if (decision.action === 'collision') throw new Error(`Kolizja Message-ID ${message.messageId}: ${MAX_COLLISION_DEPTH} kolejne klucze pochodne zajęte inną treścią.`);
         const current = { ...message, messageId: decision.messageId, threadKey: decision.threadKey };
+        // Także kopia z obciętymi nagłówkami i uzupełnienie wcześniejszej koperty.
+        const previous = decision.action === 'update' ? await lockMailThread(conn, decision.id) : null;
+        const reserved = await this.parentThreadKey(conn, [message.messageId]);
+        if (reserved && (current.threadKey === message.messageId || current.threadKey === current.messageId))
+            current.threadKey = reserved;
+        await mergeThreads(conn, [previous, reserved].filter((k): k is string => !!k), current.threadKey);
         const id = decision.action === 'update' ? (await this.fillExisting(conn, decision.id, current, decision.fill), decision.id) : await this.insert(conn, current);
         // Również przy uzupełnianiu koperty po UID. Klucz kolizji nadal rozdziela treści.
         if (current.messageId !== message.messageId) {
