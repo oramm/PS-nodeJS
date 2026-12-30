@@ -8,7 +8,8 @@ import ToolsDb from '../../tools/ToolsDb';
 import { fidmanLetters } from '../fidmanLetters';
 import LettersController from '../LettersController';
 
-jest.mock('../../tools/ToolsDb', () => ({ getQueryCallbackAsync: jest.fn() }));
+jest.mock('../../tools/ToolsDb', () => ({ getQueryCallbackAsync: jest.fn(), sqlToString: (value: string) => value }));
+jest.mock('../../mailboxes/MailboxController', () => ({ __esModule: true, default: { readableMailboxIds: async () => [5] } }));
 jest.mock('../LettersController', () => ({ __esModule: true, default: { find: jest.fn() } }));
 
 const find = jest.mocked(LettersController.find);
@@ -98,9 +99,9 @@ it('składa wiersz jak na liście PS, bez spraw innych umów i pól spoza listy'
     const parent = (id: number, name: string) => ({ name, _type: { name: 'Administracja' }, _contract: { id } });
     find.mockResolvedValueOnce([
         { id: 7, number: 7, isOur: true, status: 'Wysłany', creationDate: '2026-01-01', registrationDate: '2026-01-02',
-            _entitiesMain: [], _entitiesCc: [], _cases: [] },
+            responseDueDate: new Date(NaN), _entitiesMain: [], _entitiesCc: [], _cases: [] },
         { id: 8, number: 'A/1', isOur: false, description: 'Test', status: 'Wymaga odpowiedzi', private: 'ukryte',
-            creationDate: '2026-02-01', registrationDate: '2026-02-02', responseDueDate: new Date(NaN),
+            creationDate: '2026-02-01', registrationDate: '2026-02-02', responseDueDate: new Date('2026-02-20'),
             _entitiesMain: [{ name: 'A', taxNumber: 'ukryte' }], _entitiesCc: [{ name: 'B' }],
             _cases: [{ _displayNumber: 'S01', name: ' Sprawa ', _type: { name: 'Zmiany' }, _parent: parent(2, 'Etap') },
                 { _displayNumber: 'S02', name: 'obca', _type: { name: 'Zmiany' }, _parent: parent(5, '.') }],
@@ -109,8 +110,9 @@ it('składa wiersz jak na liście PS, bez spraw innych umów i pól spoza listy'
     ] as never);
     query.mockResolvedValueOnce(rows({ ...account, role: 'ENVI_MANAGER' }))
         .mockResolvedValueOnce(rows({ id: 8, total: 52 }, { id: 7, total: 52 }))
-        .mockResolvedValueOnce(rows({ LetterId: 8, SignedName: 'a.pdf', SignedGdFileId: 'f', CertSubjectCn: 'Jan', SignedAt: new Date(0) }))
-        .mockResolvedValueOnce(rows({ letterId: 7, state: 'SENT', sentAt: '2026-01-02T08:00:00.000Z' }));
+        .mockResolvedValueOnce(rows({ LetterId: 8, SignedName: 'a.pdf', SignedGdFileId: 'f', Method: 'MANUAL_UPLOAD', CertSubjectCn: 'Jan', SignedAt: new Date(0) }))
+        .mockResolvedValueOnce(rows({ letterId: 7, mailboxId: 5, state: 'SENT', sentAt: '2026-01-02T08:00:00.000Z' },
+            { letterId: 8, mailboxId: 6, state: 'SENT', sentAt: '2026-01-02T08:00:00.000Z' }));
     const response = await post({ ...input, page: 2, searchText: ' !%_ abc ', direction: 'IN', dateFrom: '2026-02-01', dateTo: '2026-02-01' });
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('no-store');
@@ -119,18 +121,18 @@ it('składa wiersz jak na liście PS, bez spraw innych umów i pól spoza listy'
     expect(body.letters[0]).toEqual({
         id: 8, number: 'A/1', description: 'Test', status: 'Wymaga odpowiedzi', direction: 'IN', main: ['A'], cc: ['B'],
         cases: [{ milestone: 'Administracja - Etap', number: 'S01', type: 'Zmiany', name: 'Sprawa' }],
-        created: '2026-02-01', registered: '2026-02-02', due: null,
+        created: '2026-02-01', registered: '2026-02-02', due: '2026-02-20',
         event: { type: 'CREATED', at: '2026-02-02T10:00:00.000Z', by: 'Jan Test' },
         byAgent: false, approvedDocumentation: false, relatedNumber: null, responseNumber: null,
         documentUrl: 'https://drive.google.com/open?id=x', folderUrl: null,
-        signatures: [{ name: 'a.pdf', url: 'https://drive.google.com/open?id=f', by: 'Jan', at: '1970-01-01T00:00:00.000Z' }], delivery: null,
+        signatures: [{ name: 'a.pdf', url: 'https://drive.google.com/open?id=f', by: 'Jan', at: '1970-01-01T00:00:00.000Z', manual: true }], delivery: null,
     });
-    expect(body.letters[1]).toMatchObject({ id: 7, direction: 'OUT', signatures: [], delivery: { state: 'SENT', at: '2026-01-02T08:00:00.000Z' } });
+    expect(body.letters[1]).toMatchObject({ id: 7, direction: 'OUT', due: null, signatures: [], delivery: { state: 'SENT', at: '2026-01-02T08:00:00.000Z' } });
     expect(find.mock.calls[0]).toEqual([[{ ids: [8, 7] }], 'CONTRACT', { enviId: 1, systemRoleName: 'ENVI_MANAGER' }]);
     const [sql, , params] = query.mock.calls[1];
     expect(sql).toContain('SELECT DISTINCT Letters.Id');
     expect(sql).toContain('ORDER BY letterDay DESC, Id DESC LIMIT ? OFFSET ?');
     expect(sql).not.toContain('abc');
-    expect(params).toEqual([2, 3, 0, '2026-02-01', '2026-02-01', ...Array(4).fill('%!!!%!_%'), ...Array(4).fill('%abc%'), 50, 50, 2, 3]);
+    expect(params).toEqual([2, 3, 0, '2026-02-01', '2026-02-01', ...Array(9).fill('%!!!%!_%'), ...Array(9).fill('%abc%'), 50, 50, 2, 3]);
     expect(query.mock.calls[3][2]).toEqual([[8, 7]]);
 });

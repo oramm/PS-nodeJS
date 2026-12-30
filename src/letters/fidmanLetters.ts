@@ -5,6 +5,8 @@ import { SystemRoleName, UserData } from '../types/sessionTypes';
 import FidmanLettersRepository from './FidmanLettersRepository';
 import FidmanLettersValidator, { LettersQuery } from './FidmanLettersValidator';
 import LettersController from './LettersController';
+import MailboxController from '../mailboxes/MailboxController';
+import ToolsDb from '../tools/ToolsDb';
 import ToolsGd from '../tools/ToolsGd';
 
 const digest = (value: string) => createHash('sha256').update(value).digest();
@@ -39,11 +41,15 @@ function stamp(value?: Date | string | null) {
 /** Te same dane wiersza, które pokazuje lista pism PS, zawężone do pól potrzebnych FIDmanowi. */
 async function describe(ids: number[], q: LettersQuery, systemRoleName: SystemRoleName) {
     if (!ids.length) return [];
-    const [found, signed, deliveries] = await Promise.all([
-        LettersController.find([{ ids }], 'CONTRACT', { enviId: q.personId, systemRoleName } as UserData),
+    const user = { enviId: q.personId, systemRoleName } as UserData;
+    const [found, signed, sent] = await Promise.all([
+        LettersController.find([{ ids }], 'CONTRACT', user),
         new SigningJobRepository().listSignaturesByLetterIds(ids),
         FidmanLettersRepository.deliveries(ids),
     ]);
+    // Jak w PS: stan wysyłki widzi osoba, która ma tę skrzynkę.
+    const boxes = sent.length ? await MailboxController.readableMailboxIds(user) : [];
+    const deliveries = sent.filter(item => boxes.includes(item.mailboxId));
     const byId = new Map(found.map(letter => [letter.id, letter]));
     return ids.flatMap(id => {
         const letter = byId.get(id);
@@ -59,7 +65,7 @@ async function describe(ids: number[], q: LettersQuery, systemRoleName: SystemRo
             cases: letter._cases.filter(item => item._parent?._contract?.id === q.contractId).map(item => ({
                 milestone: [item._parent?._type?.name, (item._parent?.name?.trim().length ?? 0) > 1 && item._parent?.name?.trim()]
                     .filter(Boolean).join(' - ') || null,
-                number: text(item._displayNumber), type: text(item._type?.name), name: text(item.name?.trim()),
+                number: text(item._displayNumber), type: text(item._type?.name), name: text(ToolsDb.sqlToString(item.name?.trim() ?? '')),
             })),
             created: text(letter.creationDate), registered: text(letter.registrationDate),
             due: stamp(letter.responseDueDate)?.slice(0, 10) ?? null,
@@ -70,6 +76,7 @@ async function describe(ids: number[], q: LettersQuery, systemRoleName: SystemRo
             documentUrl: text(letter._documentOpenUrl), folderUrl: text(letter._gdFolderUrl),
             signatures: signed.filter(item => item.letterId === id).map(item => ({
                 name: item.signedName, url: ToolsGd.createDocumentOpenUrl(item.signedGdFileId), by: item.certSubjectCn, at: stamp(item.signedAt),
+                manual: item.method === 'MANUAL_UPLOAD',
             })),
             delivery: delivery ? { state: delivery.state, at: stamp(delivery.sentAt) } : null,
         }];

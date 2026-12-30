@@ -40,9 +40,12 @@ export default class FidmanLettersRepository {
         for (const word of q.searchText?.split(/\s+/).filter(Boolean) ?? []) {
             const pattern = '%' + word.replace(/[!%_]/g, '!$&') + '%';
             where.push(`(Letters.Number LIKE ? ESCAPE '!' OR Letters.Description LIKE ? ESCAPE '!'
+                OR Letters.Status LIKE ? ESCAPE '!' OR Letters.RelatedLetterNumber LIKE ? ESCAPE '!'
+                OR Cases.Name LIKE ? ESCAPE '!' OR CaseTypes.Name LIKE ? ESCAPE '!'
+                OR CONCAT(IF(Cases.Number >= 10, 'S', 'S0'), COALESCE(Cases.Number, 0)) LIKE ? ESCAPE '!'
                 OR EXISTS (SELECT 1 FROM Letters_Entities le JOIN Entities e ON e.Id = le.EntityId
                     WHERE le.LetterId = Letters.Id AND (e.Name LIKE ? ESCAPE '!' OR e.ShortName LIKE ? ESCAPE '!')))`);
-            params.push(pattern, pattern, pattern, pattern);
+            params.push(...Array<string>(9).fill(pattern));
         }
 
         // Para, licznik i strona w jednym obrazie bazy. LEFT JOIN zachowuje licznik także poza końcem listy.
@@ -66,9 +69,9 @@ export default class FidmanLettersRepository {
     /** Wysyłki mailem bez szkiców. */
     static async deliveries(letterIds: number[]) {
         return await ToolsDb.getQueryCallbackAsync(
-            `SELECT d.LetterId letterId, d.State state, ${deliveryTimeSql} sentAt
+            `SELECT d.LetterId letterId, d.MailboxId mailboxId, d.State state, ${deliveryTimeSql} sentAt
              FROM MailDispatches d WHERE d.LetterId IN (?) AND d.DeletedAt IS NULL AND d.State <> 'DRAFT'`,
             undefined, [letterIds],
-        ) as { letterId: number; state: 'SENDING' | 'SENT' | 'TO_CLARIFY'; sentAt: Date | string | null }[];
+        ) as { letterId: number; mailboxId: number; state: 'SENDING' | 'SENT' | 'TO_CLARIFY'; sentAt: Date | string | null }[];
     }
 }
