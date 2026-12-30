@@ -2,23 +2,7 @@ import ToolsDb from '../tools/ToolsDb';
 import type { SystemRoleName } from '../types/sessionTypes';
 import type { LettersQuery } from './FidmanLettersValidator';
 import { letterListAccess } from './letterListAccess';
-
-type Letter = {
-    id: number;
-    number: string | null;
-    description: string | null;
-    date: string | null;
-    direction: 'IN' | 'OUT';
-    status: string | null;
-    main: string[];
-    cc: string[];
-};
-type Row = Omit<Letter, 'main' | 'cc' | 'id'> & {
-    id: number | null;
-    total: number;
-    name: string | null;
-    role: 'MAIN' | 'CC' | null;
-};
+import { deliveryTimeSql } from './mailDispatches/MailDispatchRepository';
 
 // Data samego pisma jak w feedPage, bez zdarzeń pocztowych.
 const day = 'COALESCE(Letters.RegistrationDate, Letters.CreationDate)';
@@ -36,7 +20,7 @@ export default class FidmanLettersRepository {
         return account;
     }
 
-    static async find(q: LettersQuery, systemRoleName: SystemRoleName) {
+    static async findIds(q: LettersQuery, systemRoleName: SystemRoleName) {
         // Wszystkie trzy role zespołu mają w PS nieograniczony zakres projektów.
         const access = letterListAccess({ enviId: q.personId, systemRoleName }, undefined, 'CONTRACT');
         const where = [access.where, 'Milestones.ContractId = ?', 'Contracts.FidmanContractId = ?'];
@@ -69,27 +53,22 @@ export default class FidmanLettersRepository {
              ), pageIds AS (
                 SELECT * FROM matches ORDER BY letterDay DESC, Id DESC LIMIT ? OFFSET ?
              )
-             SELECT (SELECT COUNT(*) FROM matches) total, l.Id id, l.Number number, l.Description description,
-                    DATE_FORMAT(pg.letterDay,'%Y-%m-%d') date, IF(l.IsOur,'OUT','IN') direction,
-                    l.Status status, le.LetterRole role, e.Name name
-             FROM Contracts c
-             LEFT JOIN pageIds pg ON 1
-             LEFT JOIN Letters l ON l.Id = pg.Id
-             LEFT JOIN Letters_Entities le ON le.LetterId = pg.Id
-             LEFT JOIN Entities e ON e.Id = le.EntityId
+             SELECT (SELECT COUNT(*) FROM matches) total, pg.Id id
+             FROM Contracts c LEFT JOIN pageIds pg ON 1
              WHERE c.Id = ? AND c.FidmanContractId = ?
-             ORDER BY pg.letterDay DESC, pg.Id DESC, e.Name, e.Id`,
+             ORDER BY pg.letterDay DESC, pg.Id DESC`,
             undefined, [...params, pageSize, ((q.page ?? 1) - 1) * pageSize, q.contractId, q.fidmanContractId],
-        ) as Row[];
+        ) as { id: number | null; total: number }[];
         if (!rows.length) return undefined;
-        const letters = new Map<number, Letter>();
-        for (const { id, number, description, date, direction, status, role, name } of rows) {
-            if (id === null) continue;
-            const letter: Letter = letters.get(id) ?? { id, number, description, date, direction, status, main: [], cc: [] };
-            if (name && role === 'MAIN') letter.main.push(name);
-            if (name && role === 'CC') letter.cc.push(name);
-            letters.set(id, letter);
-        }
-        return { letters: [...letters.values()], total: Number(rows[0].total) };
+        return { ids: rows.flatMap(row => row.id ?? []), total: Number(rows[0].total) };
+    }
+
+    /** Wysyłki mailem bez szkiców. */
+    static async deliveries(letterIds: number[]) {
+        return await ToolsDb.getQueryCallbackAsync(
+            `SELECT d.LetterId letterId, d.State state, ${deliveryTimeSql} sentAt
+             FROM MailDispatches d WHERE d.LetterId IN (?) AND d.DeletedAt IS NULL AND d.State <> 'DRAFT'`,
+            undefined, [letterIds],
+        ) as { letterId: number; state: 'SENDING' | 'SENT' | 'TO_CLARIFY'; sentAt: Date | string | null }[];
     }
 }
