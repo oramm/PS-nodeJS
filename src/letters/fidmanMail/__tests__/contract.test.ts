@@ -42,3 +42,24 @@ test('only text and safe formatting survive HTML conversion', () => {
     expect(mailHtml('<svg><a href="x">x</a></svg>&lt;img src=x&gt;')).toBe('&lt;img src=x&gt;');
     expect(mailHtml(null)).toBeNull();
 });
+
+test.each(['https://example.invalid/a?x=1&amp;y=2', 'http://example.invalid/a', 'mailto:a@example.invalid'])(
+    'safe link %s',
+    (url) => {
+        expect(mailHtml('<a style="color:red" onclick="bad()" href="' + url + '">Pobierz</a>')).toBe(
+            '<a href="' + url + '" target="_blank" rel="noopener noreferrer">Pobierz</a>',
+        );
+    },
+);
+test.each(['javascript:x', 'java&#x09;script:x', '//example.invalid', 'data:text/html,test', 'file:///c:/', 'https://'])(
+    'drops %s',
+    (url) => {
+        expect(mailHtml('<a href="' + url + '">tekst</a>')).toBe('tekst');
+    },
+);
+test('forward requires source and accepts only existing attachment keys', () => {
+    const q = examples.state.request;
+    expect(Validator.valid('draft/create', { ...q, kind: 'FORWARD' })).toBe(false);
+    expect(Validator.valid('draft/save', { ...q, draftId: 1, version: 1, selection: [{ key: 'MAIL:2.1' }] })).toBe(true);
+    expect(Validator.valid('draft/save', { ...q, draftId: 1, version: 1, selection: [{ key: 'MAIL:src' }] })).toBe(false);
+});

@@ -59,8 +59,8 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         if (actor.fidman && (d.mailboxId !== actor.fidman.mailboxId || d.contractId !== actor.fidman.contractId ||
             d.caseId || d.letterId || d.regardingLetterId || d.repliesToLetterId || d.isByAgent ||
             ('createdBy' in d && d.createdBy !== actor.user.enviId) ||
-            !['NEW', 'REPLY', 'REPLY_ALL'].includes(d.kind) ||
-            d.attachments.some(p => p.kind === 'DRIVE' ? p.source !== 'CONTRACT' : p.kind !== 'UPLOAD'))) throw unavailable();
+            !['NEW', 'REPLY', 'REPLY_ALL', 'FORWARD'].includes(d.kind) ||
+            d.attachments.some(p => p.kind === 'DRIVE' ? p.source !== 'CONTRACT' : p.kind === 'MAIL' && d.kind !== 'FORWARD'))) throw unavailable();
         const box = (boxes ?? await this.boxes(actor)).find(b => b.id === d.mailboxId && b.address === d.fromAddress);
         if (!box || (d.confidential && !canReadConfidential(actor.user.systemRoleName))) throw unavailable();
         let letter: Letter | undefined;

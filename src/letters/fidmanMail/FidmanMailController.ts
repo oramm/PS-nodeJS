@@ -16,6 +16,23 @@ import type { Identity, Input } from './FidmanMailValidator';
 import { mailHtml } from './mailHtml';
 
 const delivery = new DeliveryController();
+const refreshing = new Map<number, Promise<{ syncedAt: string | null; ok: boolean }>>();
+async function refresh(controller: CorrespondenceController, user: UserData, mailboxId: number) {
+    const running = refreshing.get(mailboxId);
+    if (running) return running;
+    const job = controller
+        .sync(user, { mailboxIds: [mailboxId] })
+        .then((report) => {
+            const box = report.mailboxes.find((item) => item.id === mailboxId);
+            return {
+                syncedAt: box?.lastSuccessAt ? new Date(box.lastSuccessAt).toISOString() : null,
+                ok: !!box?.lastSuccessAt && !box.busy && !box.error && !report.remaining,
+            };
+        })
+        .finally(() => refreshing.delete(mailboxId));
+    refreshing.set(mailboxId, job);
+    return job;
+}
 const denied = () => new DispatchError('FORBIDDEN', 403);
 const parse = (s?: string | null) => addressparser(s ?? '', { flatten: true });
 function file(pin: Pin & { unavailable?: boolean }) {
@@ -111,13 +128,16 @@ export default class FidmanMailController {
             return found;
         };
         switch (op) {
+            case 'refresh':
+                return refresh(correspondence, user, mailboxId);
             case 'state': {
-                const unread = await repo.unread();
+                const [unread, status] = await Promise.all([repo.unread(), correspondence.status(user, { mailboxId })]);
                 const sum = (id: number | null) =>
                     unread.reduce((n, r) => n + (r.contractId === id ? Number(r.unread) : 0), 0);
                 return {
                     address,
                     canSend,
+                    syncedAt: status.mailboxes.find((box) => box.id === mailboxId)?.lastSuccessAt ?? null,
                     unread: { contract: sum(contractId), general: sum(null) },
                     contracts: await repo.contracts(),
                 };

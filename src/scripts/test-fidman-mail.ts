@@ -77,12 +77,27 @@ const meta = (uid: number, messageId: string) => ({
         to: [{ address: sender }],
         date: new Date(),
     },
-    bodyStructure: { type: 'text/plain', part: '1', size: 4 },
+    bodyStructure: {
+        type: 'multipart/mixed',
+        childNodes: [
+            { type: 'text/plain', part: '1', size: 4 },
+            {
+                type: 'text/plain',
+                part: '2',
+                disposition: 'attachment',
+                dispositionParameters: { filename: 'a.txt' },
+                size: 4,
+            },
+        ],
+    },
     referencesHeader: null,
     internalDate: new Date(),
     size: 4,
 });
+const connected: number[] = [];
 const gateway = {
+    searchUidsFrom: async () => [],
+    searchAllUids: async () => [],
     openReadOnly: async () => ({ uidValidity: '1', uidNext: 10 }),
     logout: async () => {},
     sentFolderPath: async () => 'Sent',
@@ -113,7 +128,11 @@ function mockMail() {
         return driveFile;
     };
     drive.getFileBytes = async () => bytes;
-    require('../letters/incomingMails/ImapMailboxGateway').connectMailbox = async () => gateway;
+    require('../letters/incomingMails/ImapMailboxGateway').connectMailbox = async (mb: { id: number }) => {
+        connected.push(mb.id);
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        return gateway;
+    };
     ImapSentAppender.connect = async () =>
         ({
             reader: { ...gateway, fetchMeta: async ([uid]: number[]) => [meta(uid, sentId)] },
@@ -332,6 +351,13 @@ async function main() {
             });
             return id;
         };
+        assert.equal((await call('state')).syncedAt, null);
+        const refreshes = await Promise.all([call('refresh'), call('refresh')]);
+        assert.deepEqual(connected, [primary]);
+        assert.equal(refreshes[0].ok, true);
+        assert.ok(refreshes[0].syncedAt);
+        assert.deepEqual(refreshes[0], refreshes[1]);
+        assert.equal((await call('state')).syncedAt, refreshes[0].syncedAt);
         const initial = await mail(primary, 'first'),
             next = await mail(primary, 'next'),
             hidden = await mail(primary, 'secret'),
@@ -395,6 +421,14 @@ async function main() {
         }))
             await call('draft/' + op, { draftId: secretDraft.id, ...extra }, 404);
         const messageId = initial;
+        await call('draft/create', { kind: 'FORWARD', sourceMailId: hidden }, 404);
+        const forward = await call('draft/create', { kind: 'FORWARD', sourceMailId: messageId });
+        assert.equal(forward.kind, 'FORWARD');
+        assert.equal(forward.attachments[0].key, 'MAIL:2');
+        const forwarded = { draftId: forward.id, version: forward.version };
+        assert.equal(await call('draft/file', { ...forwarded, index: 0 }), 'Test');
+        await call('draft/save', { ...forwarded, selection: [{ key: 'MAIL:7' }] }, 404);
+        assert.deepEqual((await call('draft/save', { ...forwarded, selection: [] })).attachments, []);
         const thread = await call('thread', { messageId });
         assert.equal(thread.messages[0].html, '<p>ok</p>');
         assert.equal(thread.reply.to[0].address, 'sender@example.invalid');
@@ -603,7 +637,13 @@ async function main() {
                 [boxes],
             );
             await sql('DELETE FROM MailDispatches WHERE MailboxId IN (?)', [boxes]);
-            for (const table of ['MailboxMessages', 'MailContractAssignments', 'MailPersonReads', 'MailPersonVisits'])
+            for (const table of [
+                'MailboxSyncStates',
+                'MailboxMessages',
+                'MailContractAssignments',
+                'MailPersonReads',
+                'MailPersonVisits',
+            ])
                 await sql('DELETE FROM ?? WHERE MailboxId IN (?)', [table, boxes]);
             await sql('DELETE FROM Mailboxes WHERE Id IN (?)', [boxes]);
             if (drafts.length)

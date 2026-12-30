@@ -11,7 +11,7 @@ export type Input = Identity & {
     draftId: number;
     version: number;
     index: number;
-    kind: 'NEW' | 'REPLY' | 'REPLY_ALL';
+    kind: 'NEW' | 'REPLY' | 'REPLY_ALL' | 'FORWARD';
     sourceMailId?: number;
     subject?: string;
     bodyText?: string;
@@ -53,6 +53,7 @@ const search = { searchText: optional(text(200)) };
 const upload = /^[a-zA-Z0-9_-]{1,80}$/;
 const operations: Record<string, Record<string, Rule>> = {
     state: {},
+    refresh: {},
     addresses: search,
     threads: { view: (v) => v === 'contract' || v === 'general', page: optional(id), ...search },
     thread: message,
@@ -64,7 +65,7 @@ const operations: Record<string, Record<string, Rule>> = {
     'draft/files': draft,
     'draft/remove': change,
     'draft/send': change,
-    'draft/create': { kind: (v) => ['NEW', 'REPLY', 'REPLY_ALL'].includes(v), sourceMailId: optional(id) },
+    'draft/create': { kind: (v) => ['NEW', 'REPLY', 'REPLY_ALL', 'FORWARD'].includes(v), sourceMailId: optional(id) },
     'draft/file': { ...change, index: (v) => Number.isSafeInteger(v) && v >= 0 },
     'draft/save': {
         ...change,
@@ -75,7 +76,7 @@ const operations: Record<string, Record<string, Rule>> = {
         selection: optional(
             list(
                 schema({
-                    key: (v) => text(256)(v) && /^(DRIVE|UPLOAD):[\w-]+$/.test(v),
+                    key: (v) => text(256)(v) && /^(?:(?:DRIVE|UPLOAD):[\w-]+|MAIL:\d+(?:\.\d+)*)$/.test(v),
                     version: optional(text(100)),
                     refresh: optional((v) => typeof v === 'boolean'),
                 }),

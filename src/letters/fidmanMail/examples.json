@@ -19,7 +19,19 @@
           "name": "Budowa hali",
           "number": null
         }
-      ]
+      ],
+      "syncedAt": "2026-12-30T09:00:00.000Z"
+    }
+  },
+  "refresh": {
+    "request": {
+      "personId": 11,
+      "contractId": 22,
+      "fidmanContractId": 33
+    },
+    "response": {
+      "syncedAt": "2026-12-30T09:03:00.000Z",
+      "ok": true
     }
   },
   "threads": {
@@ -78,7 +90,7 @@
           "subject": "Test",
           "direction": "IN",
           "body": "Test",
-          "html": "<p>Test</p>",
+          "html": "<p><a href=\"https://example.invalid/file\" target=\"_blank\" rel=\"noopener noreferrer\">Pobierz</a></p>",
           "attachments": [
             {
               "part": "2",
@@ -159,7 +171,8 @@
       "personId": 11,
       "contractId": 22,
       "fidmanContractId": 33,
-      "kind": "NEW"
+      "kind": "FORWARD",
+      "sourceMailId": 41
     },
     "response": {
       "id": 51,
@@ -167,14 +180,23 @@
       "state": "DRAFT",
       "clarifyReason": null,
       "copyState": "NONE",
-      "kind": "NEW",
-      "sourceMailId": null,
-      "subject": "",
-      "bodyText": "",
+      "kind": "FORWARD",
+      "sourceMailId": 41,
+      "subject": "Fwd: Test",
+      "bodyText": "\n\n----- Przekazana wiadomość -----\nTest",
       "footer": "Podpis projektu",
       "to": [],
       "cc": [],
-      "attachments": [],
+      "attachments": [
+        {
+          "key": "MAIL:2",
+          "name": "a.txt",
+          "contentType": "text/plain",
+          "size": 4,
+          "version": null,
+          "unavailable": false
+        }
+      ],
       "estimatedSize": 32,
       "warnings": [],
       "preparationFailed": false
