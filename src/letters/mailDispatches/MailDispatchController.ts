@@ -1,3 +1,4 @@
+import { canReadConfidential } from '../../mailboxes/mailboxAccessPolicy';
 import SbAccessRepository from '../../sbAccess/SbAccessRepository';
 import { PROJECT_SCOPED_ROLES, roleReachesRoute } from '../../setup/Sessions/projectScopedPolicy';
 import { AGENT_SYSTEM_EMAIL } from '../../setup/Sessions/agentSystemIdentity';
@@ -45,7 +46,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
     async addresses(actor: Actor) {
         const boxes = await this.boxes(actor);
         if (!boxes.length) throw new DispatchError('Brak dostępu do wysyłki poczty.', 403);
-        return addressBook(boxes.map(box => box.id));
+        return addressBook(boxes.map(box => box.id), actor.user);
     }
     private async scoped(id: number, actor: Actor, conn?: Conn) {
         try { await ProjectScopeGuard.assertLetterInScope(id, actor.scope, conn); }
@@ -54,7 +55,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
 
     protected async access(actor: Actor, d: Draft, boxes?: Box[], checkFiles = true, conn?: Conn, stored = true): Promise<Context> {
         const box = (boxes ?? await this.boxes(actor)).find(b => b.id === d.mailboxId && b.address === d.fromAddress);
-        if (!box) throw unavailable();
+        if (!box || (d.confidential && !canReadConfidential(actor.user.systemRoleName))) throw unavailable();
         let letter: Letter | undefined;
         if (d.letterId) {
             await this.scoped(d.letterId, actor, conn);
@@ -81,7 +82,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
                 if (!('state' in d) || d.state === 'DRAFT' || !(e instanceof DispatchError && e.status === 404)) throw e;
             }
         }
-        const locations = d.sourceMailId ? await this.repository.locations(d.sourceMailId, box.id, conn) : [];
+        const locations = d.sourceMailId ? await this.repository.locations(d.sourceMailId, box.id, conn, actor.user) : [];
         if (d.sourceMailId && !locations.length) {
             if (!('state' in d)) throw new DispatchError('Wiadomość zmieniła się. Odśwież widok.', 409);
             throw unavailable();
@@ -137,7 +138,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
     }
 
     protected async load(actor: Actor, id: unknown, mode: 'normal' | 'restore' | 'remove' | 'edit' = 'normal') {
-        const [d] = await this.repository.find({ id: Validator.id(id) });
+        const [d] = await this.repository.find({ id: Validator.id(id), summaryFor: actor });
         if (!d) throw unavailable();
         let ctx = await this.access(actor, d, undefined, !d.deletedAt && mode === 'normal');
         if (mode === 'restore') {
@@ -168,10 +169,23 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         return this.dto(d, ctx, d.state === 'DRAFT' ? await this.warning(d, ctx) : null);
     }
 
+    private setPrivacy(actor: Actor, d: Draft, ctx: Context, body: unknown, creating = false) {
+        const value = Validator.confidentiality(body);
+        const source = !!ctx.locations?.[0]?.confidential;
+        const locked = source && d.kind !== 'FORWARD';
+        if (locked && value === false) throw new DispatchError('Odpowiedź w poufnej rozmowie pozostaje poufna.', 409);
+        const selected = (creating && source && d.kind === 'FORWARD') || value === true;
+        if (locked || (!creating && value === undefined) || selected === !!d.confidential) return;
+        if (!canReadConfidential(actor.user.systemRoleName)) throw unavailable();
+        Object.assign(d, { confidential: selected, privacyChangedBy: actor.user.enviId, privacyChangedAt: new Date() });
+    }
+
     private dto(d: Dispatch, ctx: Context, warning: string | null) {
+        const confidentialityLocked = d.kind !== 'FORWARD' && !!ctx.locations?.[0]?.confidential;
         const attachments = d.attachments.map(pin => ctx.unavailable?.includes(key(pin)) ? { ...pin, unavailable: true } : pin);
         return {
             ...view({ ...d, attachments, warnings: [...d.warnings, ...(ctx.detached ?? [])] }, warning),
+            confidential: confidentialityLocked || !!d.confidential, confidentialityLocked,
             ...ctx.labels, effectiveContractId: ctx.effectiveContractId,
             repliesToLetterId: ctx.incoming ? d.repliesToLetterId : null,
             regardingLetter: letterSummary(ctx.regarding), letter: letterSummary(ctx.letter), repliesToLetter: letterSummary(ctx.incoming),
@@ -188,6 +202,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
             catch (e) { if (e instanceof DispatchError && e.status === 404) continue; throw e; }
             const { id, kind, mailboxId, letterId: linked, subject, state, version, copyState, clarifyReason, sourceMailId } = d;
             result.push({ id, kind, mailboxId, letterId: linked, subject, state, version, copyState, clarifyReason, sourceMailId,
+                ...((d.confidential || (d.kind !== 'FORWARD' && ctx.locations?.[0]?.confidential)) && { confidential: true }),
                 ...(state === 'DRAFT' && { ...ctx.labels, fromAddress: ctx.box.address,
                     letter: letterSummary(ctx.letter), regardingLetter: letterSummary(ctx.regarding), caseId: d.caseId, regardingLetterId: d.regardingLetterId,
                     createdBy: d.createdBy, updatedBy: d.updatedBy, isByAgent: d.isByAgent }),
@@ -294,6 +309,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
             Object.assign(d, Validator.fields(d, fields));
         }
         const ctx = await this.access(actor, d, boxes);
+        this.setPrivacy(actor, d, ctx, b, true);
         const letter = ctx.letter;
         if (letter) {
             const entities = await this.repository.recipients(letter.id);
@@ -346,6 +362,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         const { d, ctx: before } = await this.load(actor, id, 'edit');
         const next = { ...d, ...Validator.edit(d, b) };
         const ctx = await this.access(actor, next, undefined, false, undefined, false);
+        this.setPrivacy(actor, next, ctx, b);
         next.attachments = d.attachments.filter(p => {
             if (p.kind === 'MAIL') return true;
             if (p.source === 'CASE') return !d.caseId || d.caseId === next.caseId;

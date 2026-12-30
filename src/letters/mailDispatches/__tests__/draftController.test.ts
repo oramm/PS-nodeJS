@@ -62,7 +62,7 @@ test.each(['REPLY', 'REPLY_ALL', 'FORWARD'])('%s bez aktywnej kopii w wybranej s
         person: async () => ({ name: 'Jan', phone: null }) } as any);
     await expect(controller.createDraft(actor, { kind, sourceMailId: 7, mailboxId: 5 }))
         .rejects.toMatchObject({ status: 409, message: 'Wiadomość zmieniła się. Odśwież widok.' });
-    expect(locations).toHaveBeenCalledWith(7, 5, undefined);
+    expect(locations).toHaveBeenCalledWith(7, 5, undefined, actor.user);
     expect(insertDraft).not.toHaveBeenCalled();
 });
 
@@ -87,6 +87,7 @@ test.each([
     ['IN', 'REPLY', 'a@test.pl', 'kontakt@test.pl', ['kontakt@test.pl'], []],
     ['IN', 'REPLY_ALL', 'a@test.pl', 'kontakt@test.pl', ['kontakt@test.pl'], ['anna@test.pl', 'dw@test.pl']],
 ] as const)('szkic %# %s %s od %s zachowuje właściwych adresatów', async (direction, kind, sender, replyTo, to, cc, ownOnly: boolean = false) => {
+    let confidential = false;
     const other = { ...box, id: 6, address: OTHER };
     const real = (address: string) => (address === OURS ? box.address : address);
     (MailboxController.readableMailboxIds as jest.Mock).mockResolvedValue([5, 6]);
@@ -105,7 +106,7 @@ test.each([
             expect(ids).toEqual([5, 6]);
             return [box.address, other.address];
         }, person: async () => ({ name: 'Jan', phone: null }),
-        locations: async () => [{ direction, uid: 1, uidValidity: '1', mailboxId: 5, sourceMailId: 7 }],
+        locations: async () => [{ confidential, direction, uid: 1, uidValidity: '1', mailboxId: 5, sourceMailId: 7 }],
         insertDraft: async (draft: object) => {
             saved = { ...draft, id: 1, state: 'DRAFT', version: 1, attempt: 0 };
             return 1;
@@ -123,4 +124,34 @@ test.each([
     }
     expect(draft.to.map(a => a.address)).toEqual(to);
     expect(draft.cc.map(a => a.address)).toEqual(cc);
+
+    confidential = true;
+    const staff = { user: { ...actor.user, systemRoleName: 'ENVI_EMPLOYEE' } };
+    const locked = kind !== 'FORWARD';
+    const privateDraft = await controller.createDraft(staff, { kind, sourceMailId: 7, mailboxId: 5 });
+    expect(privateDraft).toMatchObject({ confidential: true, confidentialityLocked: locked });
+    const uncheck = controller.save(staff, 1, { version: 1, confidential: false });
+    if (locked) await expect(uncheck).rejects.toMatchObject({ status: 409 });
+    else await expect(uncheck).resolves.toMatchObject({ confidential: false });
+});
+
+test('nowy szkic może oznaczyć i odznaczyć pracownik, współpracownik nie może', async () => {
+    let saved: any;
+    const controller = new Controller({
+        boxes: async () => [box], person: async () => ({ name: 'Jan', phone: null }),
+        find: async () => [saved],
+        insertDraft: async (draft: object) => {
+            saved = { ...draft, id: 1, state: 'DRAFT', version: 1, attempt: 0 };
+            return 1;
+        },
+        updateDraft: async (draft: any) => { saved = { ...draft, version: draft.version + 1 }; return 1; },
+    } as any);
+    const staff = { user: { ...actor.user, systemRoleName: 'ENVI_EMPLOYEE' } };
+    const coop = { user: { ...actor.user, systemRoleName: 'ENVI_COOPERATOR' } };
+    const create = { kind: 'NEW', mailboxId: 5, confidential: true };
+    await expect(controller.createDraft(coop, create)).rejects.toMatchObject({ status: 404 });
+    await expect(controller.createDraft(staff, create)).resolves.toMatchObject({ confidential: true });
+    expect(saved).toMatchObject({ privacyChangedBy: 7, privacyChangedAt: expect.any(Date) });
+    await expect(controller.get(coop, 1)).rejects.toMatchObject({ status: 404 });
+    await expect(controller.save(staff, 1, { version: 1, confidential: false })).resolves.toMatchObject({ confidential: false });
 });

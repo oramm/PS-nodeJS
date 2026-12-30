@@ -40,8 +40,13 @@ export default class MailDispatchValidator {
         this.version(d, b?.version);
         return this.fields(d, b);
     }
+    static confidentiality(b: unknown) {
+        const value = (b as { confidential?: unknown })?.confidential;
+        if (value !== undefined && typeof value !== 'boolean') throw invalid();
+        return value;
+    }
     static fields(d: Draft & { attempt?: number }, b: any) {
-        if (Object.keys(b).some(k => !['version', 'to', 'cc', 'subject', 'bodyText', 'selection', 'pdfOlderAck', 'caseId', 'contractId', 'regardingLetterId', 'letterId', 'repliesToLetterId'].includes(k))) throw invalid();
+        if (Object.keys(b).some(k => !['confidential', 'version', 'to', 'cc', 'subject', 'bodyText', 'selection', 'pdfOlderAck', 'caseId', 'contractId', 'regardingLetterId', 'letterId', 'repliesToLetterId'].includes(k))) throw invalid();
         const subject = b.subject === undefined ? d.subject : b.subject;
         const bodyText = b.bodyText === undefined ? d.bodyText : b.bodyText;
         if (typeof subject !== 'string' || /[\r\n]/.test(subject) || typeof bodyText !== 'string') throw invalid();

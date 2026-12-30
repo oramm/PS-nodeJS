@@ -1,3 +1,4 @@
+import { privateLetter, visible } from '../mailboxes/mailPrivacy';
 import { ProjectScope, SystemRoleName, UserData } from '../types/sessionTypes';
 import { makeProjectScopeCondition } from '../tools/ProjectScope';
 
@@ -27,7 +28,7 @@ export function letterListAccess(userData: LetterReader, scope: ProjectScope | u
             JOIN Letters_Entities ON Letters_Entities.LetterId = Letters.Id
             JOIN Entities ON Letters_Entities.EntityId = Entities.Id
             ${externalJoin(userData)}`,
-        where: `${milestoneParentTypeCondition}
+        where: `${visible(userData, privateLetter('Letters'))} AND ${milestoneParentTypeCondition}
             AND ${makeProjectScopeCondition('Contracts.ProjectOurId', scope)}
             AND ${makeProjectScopeCondition('Projects.OurId', scope)}`,
     };

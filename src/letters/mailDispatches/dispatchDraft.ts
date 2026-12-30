@@ -19,12 +19,13 @@ export function sameReplySource(before: Letter | undefined, now: Letter | undefi
     return !!before && !!now && !now.isOur && isDeepStrictEqual(before, now)
         && !(claimedAt && now.lastUpdated > claimedAt);
 }
-export type Location = { direction?: 'IN' | 'OUT'; sourceMailId: number; mailboxId: number; uidValidity: string; folder: string; uid: number };
+export type Location = { confidential?: number; direction?: 'IN' | 'OUT'; sourceMailId: number; mailboxId: number; uidValidity: string; folder: string; uid: number };
 export type DrivePin = { kind: 'DRIVE'; source?: 'LETTER' | 'CASE' | 'CONTRACT'; gdFileId: string; name: string; mimeType: string; size: number; md5Checksum: string; version: string; modifiedTime: string };
 export type MailPin = Location & AttachmentMeta & { kind: 'MAIL' };
 export type Pin = DrivePin | MailPin;
 export type Links = { mailboxId: number; letterId: number | null; repliesToLetterId: number | null; sourceMailId: number | null };
 export type Draft = Message & Links & {
+    confidential?: boolean; privacyChangedBy?: number | null; privacyChangedAt?: Date | null;
     caseId?: number | null; contractId?: number | null; regardingLetterId?: number | null; isByAgent?: number;
     kind: 'NEW' | 'LETTER' | 'REPLY' | 'REPLY_ALL' | 'FORWARD'; attachments: Pin[]; warnings: string[]; pdfOlderAck: string | null;
 };
