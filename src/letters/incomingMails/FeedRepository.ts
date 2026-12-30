@@ -1,4 +1,4 @@
-import { privateDispatch, privateLetter, privateMail, visible } from '../../mailboxes/mailPrivacy';
+import { letterReference, privateDispatch, privateLetter, privateMail, visible } from '../../mailboxes/mailPrivacy';
 import { caseLabel } from './caseLabel';
 import mysql from 'mysql2/promise';
 import ToolsDb from '../../tools/ToolsDb';
@@ -101,7 +101,8 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
         GROUP BY Letters.Id
     ), ${name} AS (
         SELECT l.Id,l.ProjectId,l.IsOur,l.Number,l.Description,l.Status,l.RegistrationDate,l.CreationDate,
-            l.IncomingMailId,l.RelatedLetterNumber,l.ResponseIKNumber,l.ReviewedBy,l.ReviewedAt,a.hit,a.contractId,a.caseId,a.caseIds
+            l.IncomingMailId,${linked ? letterReference(user, 'l.RelatedLetterNumber') : 'NULL'} RelatedLetterNumber,
+            ${linked ? letterReference(user, 'l.ResponseIKNumber') : 'NULL'} ResponseIKNumber,l.ReviewedBy,l.ReviewedAt,a.hit,a.contractId,a.caseId,a.caseIds
         FROM Letters l JOIN ${name}Hits a ON a.Id=l.Id
     )`;
     const ctes = [`accessibleCases AS (
@@ -131,7 +132,7 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
         SELECT DISTINCT Letters.Id ${access.from}
         LEFT JOIN (SELECT LetterId, MAX(Id) Id FROM LetterEvents GROUP BY LetterId) lastEvent ON lastEvent.LetterId=Letters.Id
         LEFT JOIN LetterEvents ev ON ev.Id=lastEvent.Id LEFT JOIN Persons LastEventEditor ON LastEventEditor.Id=ev.EditorId
-        WHERE ${access.where} AND ${register.makeAndConditions({ searchText: q.searchText })}
+        WHERE ${access.where} AND ${register.makeAndConditions({ searchText: q.searchText }, user)}
             ${narrowed && (mine || q.dateFrom || q.dateTo || q.projectOurId || q.contractId || q.caseId) ? 'AND Letters.Id IN (SELECT Id FROM accessibleLettersHits)' : ''}
     )`);
     const links = (json: string) => linked ? `JSON_OBJECT(${json})` : 'NULL';

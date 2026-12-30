@@ -44,6 +44,7 @@ jest.mock('../../contracts/milestones/consolidation/ConsolidationWriteGuardContr
 jest.mock('../LetterRepository', () => ({
     __esModule: true,
     default: class {
+        references = async () => ({ relatedLetterNumber: null, responseIKNumber: null });
         editInDb = editInDb;
         findEditContextById = findEditContextById;
     },
@@ -75,7 +76,7 @@ jest.mock('../../tools/ToolsMail', () => ({
 import LettersController from '../LettersController';
 
 const auth = {} as OAuth2Client;
-const userData = { enviId: 613 } as any;
+const userData = { systemRoleName: 'ENVI_EMPLOYEE', enviId: 613 } as any;
 
 const BLAD_DYSKU = new Error('Google Drive: 429 Too Many Requests');
 
@@ -113,10 +114,20 @@ const dbContext = {
 beforeEach(() => {
     jest.clearAllMocks();
     findEditContextById.mockResolvedValue(dbContext);
-    findCasesByLetterId
+    findCasesByLetterId.mockReset()
         .mockResolvedValueOnce([{ id: 10, gdFolderId: 'case-folder-10' }])
         .mockResolvedValue([{ id: 20, gdFolderId: 'case-folder-20' }]);
     editInDb.mockResolvedValue({});
+});
+
+it.each([true, false])('pomija ukryte numery przy zapisie współpracownika (pełny formularz %s)', async full => {
+    const letter = { ...makeLetter(jest.fn()), relatedLetterNumber: '', responseIKNumber: '' };
+    await LettersController.edit(letter, full ? undefined : ['description', 'relatedLetterNumber', 'responseIKNumber'],
+        { ...userData, systemRoleName: 'ENVI_COOPERATOR' });
+    const [saved, , , columns] = editInDb.mock.calls[0];
+    expect(saved).not.toHaveProperty('relatedLetterNumber');
+    expect(saved).not.toHaveProperty('responseIKNumber');
+    expect(columns).toEqual(full ? undefined : ['description']);
 });
 
 describe('editLetter — błąd kroku Dysku', () => {

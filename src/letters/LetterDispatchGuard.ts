@@ -1,19 +1,23 @@
+import type { MailReader } from '../mailboxes/mailPrivacy';
 import { withLockConnection } from '../tools/lockConnection';
 import { DispatchError } from './mailDispatches/dispatchRules';
 import NamedLockRepository, { LockHandle } from '../repositories/NamedLockRepository';
 import LetterDispatchRepository from './LetterDispatchRepository';
 
+export const managedByEnvi = () => new DispatchError('Wysyłkę tego pisma prowadzi ENVI', 409);
+
 export function assertMutable(state?: string, deleting = false) {
+    if (state === 'PRIVATE') throw managedByEnvi();
     if (state === 'SENDING' || state === 'TO_CLARIFY' || (deleting && state))
         throw new DispatchError('Pismo ma zlecenie wysyłki. Zakończ je przed zmianą pisma.', 409);
 }
 
 /** Łączy operacje DB i plikowe z przejęciem zlecenia. Nie utrzymuje transakcji podczas pracy z Dyskiem. */
-export async function withMutableLetter<T>(id: number | undefined | null, work: (conn?: LockHandle['conn'], state?: string) => Promise<T>, deleting = false, envelope = false): Promise<T> {
+export async function withMutableLetter<T>(id: number | undefined | null, work: (conn?: LockHandle['conn'], state?: string) => Promise<T>, deleting = false, envelope = false, user?: MailReader): Promise<T> {
     if (id == null) return work();
     if (!Number.isSafeInteger(Number(id)) || Number(id) <= 0) throw new DispatchError('Nieprawidłowy numer pisma.', 400);
     return withLetterDependencies([Number(id)], async conn => {
-        const state = await LetterDispatchRepository.dispatchState(conn!, id, deleting);
+        const state = await LetterDispatchRepository.dispatchState(conn!, id, deleting, user);
         assertMutable(state, deleting);
         if (envelope && (state === 'SENT' || state === 'ATTEMPTED')) throw new DispatchError('Kopertą pisma zarządza wysyłka PS.', 409);
         return withLockConnection(conn!, () => work(conn, state));

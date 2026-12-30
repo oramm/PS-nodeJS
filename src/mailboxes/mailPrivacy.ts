@@ -27,3 +27,15 @@ export const privateLetter = (l: string) =>
 
 export const visible = (reader: MailReader, confidential: string) =>
     canReadConfidential(reader?.systemRoleName) ? '1' : `NOT (${confidential})`;
+
+// Pole może zawierać opis i kilka numerów. Chronimy całą wartość, również po zmianach
+// wielkości liter, odstępów i separatorów. DISTINCT materializuje zbiór raz na zapytanie.
+export function letterReference(user: MailReader, field: string) {
+    if (canReadConfidential(user?.systemRoleName)) return field;
+    const norm = (column: string) => `REGEXP_REPLACE(LOWER(${column}), '[^[:alnum:]]', '')`;
+    return `IF(${field}<>'' AND EXISTS (
+        SELECT 1 FROM (SELECT DISTINCT ${norm('secret.Number')} AS num
+            FROM Letters secret WHERE secret.Number<>'' AND ${privateLetter('secret')}) hiddenNumbers
+        WHERE LOCATE(hiddenNumbers.num, ${norm(field)}) > 0
+    ), NULL, ${field})`;
+}

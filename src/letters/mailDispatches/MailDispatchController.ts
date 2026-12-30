@@ -3,7 +3,7 @@ import SbAccessRepository from '../../sbAccess/SbAccessRepository';
 import { PROJECT_SCOPED_ROLES, roleReachesRoute } from '../../setup/Sessions/projectScopedPolicy';
 import { AGENT_SYSTEM_EMAIL } from '../../setup/Sessions/agentSystemIdentity';
 import ToolsDb from '../../tools/ToolsDb';
-import { withLetterDependencies } from '../LetterDispatchGuard';
+import { managedByEnvi, withLetterDependencies } from '../LetterDispatchGuard';
 import BaseController from '../../controllers/BaseController';
 import MailboxController from '../../mailboxes/MailboxController';
 import ProjectScopeGuard from '../../persons/projectAssignments/ProjectScopeGuard';
@@ -262,6 +262,8 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         const boxes = await this.repository.boxes([d.mailboxId], conn);
         if (previous) await this.access(actor, previous, boxes, false, conn);
         const now = await this.access(actor, d, boxes, false, conn, false);
+        if (d.kind === 'FORWARD' && !!now.locations[0]?.confidential !== !!ctx.locations[0]?.confidential)
+            throw conflict();
         if (now.box.projectId !== ctx.box.projectId || now.box.contractId !== ctx.box.contractId ||
             now.letter?.folder !== ctx.letter?.folder || now.regarding?.folder !== ctx.regarding?.folder ||
             now.caseFolder !== ctx.caseFolder ||
@@ -279,14 +281,18 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         });
     }
 
+    private existingDraft(actor: Actor, existing: Dispatch) {
+        if (existing.confidential && !canReadConfidential(actor.user.systemRoleName)) throw managedByEnvi();
+        return this.get(actor, existing.id);
+    }
+
     async createDraft(actor: Actor, b: unknown) {
         const input = Validator.create(b);
         const { letterId, sourceMailId, kind } = input;
-        if (letterId) {
-            const [existing] = await this.repository.find({ letterId });
-            if (existing) return this.get(actor, existing.id);
-            await this.scoped(letterId, actor);
-        }
+        const [existing] = letterId ? await this.repository.find({ letterId }) : [];
+        if (existing && (!existing.confidential || canReadConfidential(actor.user.systemRoleName)))
+            return this.get(actor, existing.id);
+        if (letterId) await this.scoped(letterId, actor);
         const boxes = await this.boxes(actor);
         let box: Box | undefined;
         for (const candidate of boxes) {
@@ -296,6 +302,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
             break;
         }
         if (!box) throw unavailable();
+        if (existing) throw managedByEnvi();
         const person = await this.repository.person(actor.user.enviId, box.projectId, box.contractId);
         if (!person) throw unavailable();
         const d: Draft = {
@@ -346,7 +353,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
             if (!letterId || e.code !== 'ER_DUP_ENTRY') throw e;
             const [existing] = await this.repository.find({ letterId });
             if (!existing) throw conflict();
-            id = existing.id;
+            return this.existingDraft(actor, existing);
         }
         return this.get(actor, id);
     }

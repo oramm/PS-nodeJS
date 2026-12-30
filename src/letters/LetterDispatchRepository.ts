@@ -1,13 +1,17 @@
+import { MailReader, privateDispatch, visible } from '../mailboxes/mailPrivacy';
 import mysql from 'mysql2/promise';
 import Setup from '../setup/Setup';
 import ToolsDb from '../tools/ToolsDb';
 
 /** Operacje na piśmie pod blokadą w transakcji kontrolera. */
 export default class LetterDispatchRepository {
-    static async dispatchState(conn: mysql.PoolConnection, letterId: number, deleting = false) {
+    static async dispatchState(conn: mysql.PoolConnection, letterId: number, deleting = false, user?: MailReader) {
         const [rows] = await conn.query<mysql.RowDataPacket[]>(
-            "SELECT IF(State='DRAFT' AND Attempt>0,'ATTEMPTED',State) State FROM MailDispatches WHERE LetterId=? OR (? AND (RepliesToLetterId=? OR (RegardingLetterId=? AND State='DRAFT'))) LIMIT 1", [letterId, deleting, letterId, letterId]);
-        return rows[0]?.State as string | undefined;
+            `SELECT IF(${deleting ? visible(user, privateDispatch('d')) : '1'},
+                IF(State='DRAFT' AND Attempt>0,'ATTEMPTED',State), 'PRIVATE') EffectiveState
+             FROM MailDispatches d WHERE LetterId=? OR (? AND (RepliesToLetterId=? OR (RegardingLetterId=? AND State='DRAFT')))
+             ORDER BY (EffectiveState='PRIVATE') DESC LIMIT 1`, [letterId, deleting, letterId, letterId]);
+        return rows[0]?.EffectiveState as string | undefined;
     }
 
     async lockLetter(conn: mysql.PoolConnection, letterId: number) {

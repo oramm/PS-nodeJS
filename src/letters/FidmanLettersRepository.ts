@@ -1,3 +1,4 @@
+import { letterReference } from '../mailboxes/mailPrivacy';
 import ToolsDb from '../tools/ToolsDb';
 import type { SystemRoleName } from '../types/sessionTypes';
 import type { LettersQuery } from './FidmanLettersValidator';
@@ -40,7 +41,7 @@ export default class FidmanLettersRepository {
         for (const word of q.searchText?.split(/\s+/).filter(Boolean) ?? []) {
             const pattern = '%' + word.replace(/[!%_]/g, '!$&') + '%';
             where.push(`(Letters.Number LIKE ? ESCAPE '!' OR Letters.Description LIKE ? ESCAPE '!'
-                OR Letters.Status LIKE ? ESCAPE '!' OR Letters.RelatedLetterNumber LIKE ? ESCAPE '!'
+                OR Letters.Status LIKE ? ESCAPE '!' OR ${letterReference({ systemRoleName }, 'Letters.RelatedLetterNumber')} LIKE ? ESCAPE '!'
                 OR Cases.Name LIKE ? ESCAPE '!' OR CaseTypes.Name LIKE ? ESCAPE '!'
                 OR CONCAT(IF(Cases.Number >= 10, 'S', 'S0'), COALESCE(Cases.Number, 0)) LIKE ? ESCAPE '!'
                 OR EXISTS (SELECT 1 FROM Letters_Entities le JOIN Entities e ON e.Id = le.EntityId
