@@ -15,14 +15,24 @@ import { dataScopeProjectOurIds } from '../../persons/projectAssignments/project
 import Repo from './FidmanMailRepository';
 import type { Identity, Input } from './FidmanMailValidator';
 import { mailHtml } from './mailHtml';
+import { slots } from './slots';
 
 const delivery = new DeliveryController();
+const acquireSync = slots(2);
 const refreshing = new Map<number, Promise<{ syncedAt: string | null; ok: boolean }>>();
 async function refresh(controller: CorrespondenceController, user: UserData, mailboxId: number) {
     const running = refreshing.get(mailboxId);
     if (running) return running;
-    const job = controller
-        .sync(user, { mailboxIds: [mailboxId] })
+    // Wpis do mapy obejmuje także oczekiwanie na miejsce dla nowej skrzynki.
+    const job = acquireSync()
+        .then(async (release) => {
+            if (!release) throw new DispatchError('UNAVAILABLE', 503);
+            try {
+                return await controller.sync(user, { mailboxIds: [mailboxId] });
+            } finally {
+                release();
+            }
+        })
         .then((report) => {
             const box = report.mailboxes.find((item) => item.id === mailboxId);
             return {
@@ -120,7 +130,7 @@ export async function context({ personId, contractId, fidmanContractId }: Identi
 }
 
 export default class FidmanMailController {
-    static async execute(op: string, q: Input) {
+    static async execute(op: string, q: Input, releaseAccess?: () => void) {
         const { actor, user, scope, repo, mailboxId, address, readable, canSend } = await context(q);
         const { contractId, draftId, version, messageId } = q;
         const correspondence = CorrespondenceController.forReadableMailbox(mailboxId, user);
@@ -132,6 +142,8 @@ export default class FidmanMailController {
         };
         switch (op) {
             case 'refresh':
+                // Każda osoba przechodzi context. Na wspólny wynik czeka już bez miejsca w kolejce operacji.
+                releaseAccess?.();
                 return refresh(correspondence, user, mailboxId);
             case 'state': {
                 const unread = await repo.unread();

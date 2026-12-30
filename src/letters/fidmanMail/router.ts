@@ -1,50 +1,24 @@
 import express, { ErrorRequestHandler } from 'express';
+import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import { fidmanAuth } from '../fidmanAuth';
 import Controller from './FidmanMailController';
 import Validator from './FidmanMailValidator';
 import { DispatchError } from '../mailDispatches/dispatchRules';
 import { CorrespondenceError } from '../incomingMails/CorrespondenceController';
+import { slots } from './slots';
 
-// Oba limity są lokalne dla procesu. Jedno żądanie zajmuje tylko jedno miejsce,
-// także przy odświeżaniu wspólnej skrzynki. Oczekujący nie pobierają połączenia SQL.
-function slots(available: number) {
-    const queue = new Set<() => void>();
-    function release() {
-        const [next] = queue;
-        if (next) next();
-        else available++;
-    }
-    return async () => {
-        if (available > 0) {
-            available--;
-            return release;
-        }
-        if (queue.size >= 48) return null;
-        return new Promise<typeof release | null>((resolve) => {
-            const enter = () => {
-                clearTimeout(timer);
-                queue.delete(enter);
-                resolve(release);
-            };
-            const timer = setTimeout(() => {
-                queue.delete(enter);
-                resolve(null);
-            }, 3000);
-            queue.add(enter);
-        });
-    };
-}
-
-const regular = slots(4);
+// Do trzech operacji (w tym kontrole dostępu przed refresh), dwóch transferów
+// i dwóch wspólnych synchronizacji. Domyślna pula PS ma osiem połączeń.
+const regular = slots(3);
 const transfers = slots(2);
-const slow = new Set(['refresh', 'attachment', 'draft/file', 'draft/files', 'draft/upload', 'draft/create', 'draft/save', 'draft/send']);
+const files = new Set(['attachment', 'draft/file', 'draft/files', 'draft/upload']);
 
 export const fidmanMail = express.Router({ strict: true, caseSensitive: true });
 fidmanMail.use(fidmanAuth('FIDMAN_MAIL_TOKEN'));
 for (const op of Validator.routes) {
     const limit = op === 'draft/upload' ? '34mb' : op === 'draft/save' ? '17mb' : '8kb';
-    const acquire = slow.has(op) ? transfers : regular;
+    const acquire = files.has(op) ? transfers : regular;
     const parse = express.json({ limit, inflate: false });
     fidmanMail.post('/' + op, async (req, res, next) => {
         const release = await acquire();
@@ -57,20 +31,25 @@ for (const op of Validator.routes) {
             if (res.destroyed) return;
             if (!req.is('application/json') || !Validator.valid(op, req.body))
                 return void res.status(400).json({ error: 'INVALID' });
-            const result = await Controller.execute(op, req.body);
+            const result = await Controller.execute(op, req.body, release);
             if (!('content' in result)) return void res.json(result);
             try {
+                if (res.destroyed) return;
+                // Brak postępu na gnieździe, nie całkowity czas pobierania.
+                res.setTimeout(30_000, () => res.destroy());
+                res.once('close', release);
                 res.set('X-Content-Type-Options', 'nosniff');
                 res.set('X-Inline', result.inline ? '1' : '0');
                 res.set('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent(result.filename));
                 res.set('Content-Type', result.inline ? result.contentType : 'application/octet-stream');
-                if (Buffer.isBuffer(result.content)) res.end(result.content);
-                else await pipeline(result.content, res);
+                const source = Buffer.isBuffer(result.content) ? Readable.from([result.content]) : result.content;
+                await pipeline(source, res);
             } finally {
+                release();
                 if ('close' in result) await result.close();
             }
         } catch (e) {
-            if (res.headersSent) return res.destroy();
+            if (res.destroyed || res.headersSent) return res.destroy();
             const known = e instanceof DispatchError || e instanceof CorrespondenceError;
             const status = known ? e.status : 503;
             const error =
