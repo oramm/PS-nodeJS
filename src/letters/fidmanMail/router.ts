@@ -13,7 +13,8 @@ import { slots } from './slots';
 // Zapisy mogą czekać na blokadę tej samej skrzynki. Zostaw przynajmniej jedno miejsce dla odczytu.
 const regular = slots(3, 2);
 const writes = new Set(['read', 'assign', 'draft/remove', 'draft/save', 'draft/send', 'draft/create']);
-const transfers = slots(2);
+// Miniatury zostawiają jedno miejsce na pobranie lub wgranie pliku przez użytkownika.
+const transfers = slots(2, 1);
 const files = new Set(['attachment', 'draft/file', 'draft/files', 'draft/upload']);
 
 export const fidmanMail = express.Router({ strict: true, caseSensitive: true });
@@ -25,7 +26,8 @@ for (const op of Validator.routes) {
     fidmanMail.post('/' + op, async (req, res, next) => {
         const client = new AbortController();
         res.once('close', () => client.abort());
-        const release = await acquire(writes.has(op), client.signal);
+        const thumbnail = (op === 'attachment' || op === 'draft/file') && req.get('X-Mail-Thumb') === '1';
+        const release = await acquire(writes.has(op) || thumbnail, client.signal);
         if (!release && client.signal.aborted) return;
         if (!release) return void res.status(503).json({ error: 'UNAVAILABLE' });
         try {

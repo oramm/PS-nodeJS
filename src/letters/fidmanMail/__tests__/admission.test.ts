@@ -34,6 +34,8 @@ jest.mock('../../mailDispatches/DeliveryController', () => ({
     __esModule: true, default: class {
         async createDraft() { return { attachments: [] }; }
         async save() { return { attachments: [] }; }
+        async upload() { return { attachments: [] }; }
+        async preview() { return { filename: 'draft.txt', content: Buffer.from('draft file') }; }
         async send() { return { state: 'SENDING' }; }
     },
 }));
@@ -63,10 +65,10 @@ afterAll(() => {
     if (old === undefined) delete process.env.FIDMAN_MAIL_TOKEN;
     else process.env.FIDMAN_MAIL_TOKEN = old;
 });
-const call = (op: string, extra = {}, signal?: AbortSignal) =>
+const call = (op: string, extra = {}, signal?: AbortSignal, headers = {}) =>
     fetch('http://127.0.0.1:' + (server.address() as AddressInfo).port + '/fidmanMail/' + op, {
         signal, method: 'POST',
-        headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+        headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', ...headers },
         body: JSON.stringify({ personId: 1, contractId: 1, fidmanContractId: 1, ...extra }),
     });
 const file = (signal?: AbortSignal) => call('attachment', { messageId: 1, part: '2' }, signal);
@@ -157,6 +159,31 @@ test('trzecia skrzynka czeka, współdzielone odświeżenie nie uruchamia kolejn
     expect(sync).toHaveBeenCalledTimes(3);
     expect(all.every((r) => r.status === 200)).toBe(true);
 });
+
+test('miniatury wiadomości i szkicu dzielą jedno miejsce, pobranie i upload korzystają z drugiego', async () => {
+    const thumb = { 'X-Mail-Thumb': '1' };
+    const mail = { messageId: 1, part: '2' };
+    const draft = { draftId: 1, version: 1, index: 0 };
+    const active = await call('attachment', mail, undefined, thumb);
+    expect(active.status).toBe(200);
+    const queued = [
+        call('draft/file', draft, undefined, thumb),
+        call('attachment', mail, undefined, thumb),
+        call('draft/file', draft, undefined, thumb),
+    ];
+    const download = await call('draft/file', draft);
+    const upload = await call('draft/upload', {
+        draftId: 1, version: 1, uploadId: 'a', contentType: 'text/plain', filename: 'a', base64: 'YQ==',
+    });
+    const extra = await Promise.all(queued);
+    expect([download.status, upload.status, ...extra.map((r) => r.status)]).toEqual([200, 200, 503, 503, 503]);
+    expect(await download.text()).toBe('draft file');
+    for (const r of extra) expect(await r.json()).toEqual({ error: 'UNAVAILABLE' });
+    expect(Repo.account).toHaveBeenCalledTimes(3);
+    streams[0].end();
+    expect(await active.text()).toBe('A');
+    expect((await call('draft/file', draft, undefined, thumb)).status).toBe(200);
+}, 12000);
 
 test('nadmiarowy upload dostaje 503, zwykły odczyt przechodzi', async () => {
     await Promise.all([file(), file()]);
