@@ -437,11 +437,32 @@ async function main() {
         await call('read', { messageId });
         assert.equal((await call('state')).unread.general, 1);
         assert.equal((await call('state', { personId: second })).unread.general, 2);
+        const reply = await call('draft/create', { kind: 'REPLY', sourceMailId: messageId });
+        const stillGeneral = async () => {
+            for (const who of [personId, second]) {
+                assert.equal((await call('thread', { messageId, personId: who })).contractId, null);
+                // Druga osoba nie odwiedza listy (test powiadomień poniżej).
+                if (who === personId) assert((await call('threads', { view: 'general' })).threads.some((t: any) => t.messageId === messageId));
+            }
+        };
+        await stillGeneral();
+        assert((await call('drafts')).drafts.some((d: any) => d.id === reply.id));
+        assert.equal((await call('draft/get', { draftId: reply.id })).sourceMailId, messageId);
+        await call('draft/remove', { draftId: reply.id, version: reply.version });
+        await stillGeneral();
+        const active = await call('draft/create', { kind: 'REPLY_ALL', sourceMailId: messageId });
+        // Osobna gałąź wyboru umowy po kluczu próby działa także przed nadejściem kopii.
+        await add('MailDispatchAttempts', { DispatchId: active.id, Attempt: 1, MessageId: '<reply-' + tag + '@example.invalid>', ThreadKey: keys[0], ClaimedAt: new Date() });
+        for (const state of ['SENDING', 'TO_CLARIFY', 'DRAFT']) {
+            await sql('UPDATE MailDispatches SET State=? WHERE Id=?', [state, active.id]);
+            await stillGeneral();
+            assert((await call('drafts')).drafts.some((d: any) => d.id === active.id && d.state === state));
+        }
         milestone = await add('Milestones', { Name: tag, ContractId: other.contractId, Status: 'Test' });
         caseId = await add('Cases', { MilestoneId: milestone });
         await sql('UPDATE IncomingMails SET CaseId=? WHERE Id=?', [caseId, messageId]);
         assert.equal((await call('thread', { messageId })).contractId, other.contractId);
-        await call('draft/create', { kind: 'REPLY_ALL', sourceMailId: messageId });
+        await sql("UPDATE MailDispatches SET State='SENT' WHERE Id=?", [active.id]);
         assert.equal((await call('thread', { messageId })).contractId, first.contractId);
         await call('assign', { messageId, targetContractId: foreign.contractId }, 404);
         await call('assign', { messageId, targetContractId: first.contractId });
@@ -450,6 +471,14 @@ async function main() {
         assert.equal((await call('threads', { view: 'contract', ...other })).threads[0].count, 2);
         assert.equal((await call('threads', { view: 'contract' })).threads.length, 0);
         assert.equal((await one('SELECT CaseId FROM IncomingMails WHERE Id=?', [initial])).CaseId, caseId);
+        await ToolsDb.transaction((c) => mergeThreads(c, [keys[2]], keys[0]));
+        for (const id of [initial, next, hidden]) {
+            await call('thread', { messageId: id }, 404);
+            await call('read', { messageId: id }, 404);
+        }
+        await senders('ENVI_EMPLOYEE');
+        assert.equal((await call('thread', { messageId: initial })).messages.length, 3);
+        await senders('ENVI_COOPERATOR');
         await mail(primary, 'fresh');
         await notify();
         assert.equal(notices.length, 3);

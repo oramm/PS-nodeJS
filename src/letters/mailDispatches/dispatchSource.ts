@@ -58,6 +58,9 @@ export function replyRecipients(address: string, env: Pick<import('imapflow').Me
     return { to, cc, outgoing };
 }
 
+const warsawDate = new Intl.DateTimeFormat('pl-PL', { dateStyle: 'long', timeZone: 'Europe/Warsaw' });
+const warsawTime = new Intl.DateTimeFormat('pl-PL', { timeStyle: 'short', timeZone: 'Europe/Warsaw', hourCycle: 'h23' });
+
 export async function fromSource(box: Box, loc: Location, kind: Draft['kind'], warnings: string[], ownAddresses: string[] = []) {
     const { pins, text, envelope: env, header } = await source(box, loc, true);
     const forward = kind === 'FORWARD';
@@ -68,8 +71,11 @@ export async function fromSource(box: Box, loc: Location, kind: Draft['kind'], w
         if (!outgoing) throw sourceError(box, loc, false);
         warnings.push(EMPTY_REPLY_TO);
     }
-    const subject = ((forward ? 'Fwd: ' : 'Re: ') + (env.subject ?? '')).replace(/[\r\n]/g, ' ').slice(0, 500);
-    const block = ['----- Przekazana wiadomość -----', 'Od: ' + formatAddresses(env.from), 'Data: ' + (env.date?.toISOString() ?? ''),
+    const original = (env.subject ?? '').replace(/[\r\n]/g, ' ').trimStart();
+    const prefixed = forward ? /^(?:fwd|pd):/i : /^(?:re|odp):/i;
+    const subject = (prefixed.test(original) ? original : (forward ? 'Fwd: ' : 'Re: ') + original).slice(0, 500);
+    const date = env.date ? warsawDate.format(env.date) + ', ' + warsawTime.format(env.date) : '';
+    const block = ['----- Przekazana wiadomość -----', 'Od: ' + formatAddresses(env.from), 'Data: ' + date,
         'Temat: ' + (env.subject ?? ''), 'Do: ' + formatAddresses(env.to), 'DW: ' + formatAddresses(env.cc)].join('\n');
     return {
         to, cc, subject, bodyText: '\n\n' + (forward ? block + '\n\n' + text : quote(text)),

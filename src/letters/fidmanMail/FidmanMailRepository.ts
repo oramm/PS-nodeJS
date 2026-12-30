@@ -89,10 +89,10 @@ export default class FidmanMailRepository {
             UNION ALL
             SELECT m.tk,d.ContractId,2,d.Id FROM MailDispatches d JOIN messages m
                 ON m.id=d.IncomingMailId OR (d.Kind IN ('REPLY','REPLY_ALL') AND m.id=d.SourceMailId)
-                WHERE d.MailboxId=? AND d.DeletedAt IS NULL AND ${visible(this.user, privateDispatch('d'))}
+                WHERE d.MailboxId=? AND d.State='SENT' AND d.DeletedAt IS NULL AND ${visible(this.user, privateDispatch('d'))}
             UNION ALL
             SELECT a.ThreadKey,d.ContractId,2,d.Id FROM MailDispatchAttempts a JOIN MailDispatches d ON d.Id=a.DispatchId
-                WHERE d.MailboxId=? AND d.DeletedAt IS NULL AND ${visible(this.user, privateDispatch('d'))}
+                WHERE d.MailboxId=? AND d.State='SENT' AND d.DeletedAt IS NULL AND ${visible(this.user, privateDispatch('d'))}
             UNION ALL
             SELECT m.tk,ms.ContractId,3,m.id FROM messages m JOIN Cases cs ON cs.Id=m.CaseId JOIN Milestones ms ON ms.Id=cs.MilestoneId
             UNION ALL
