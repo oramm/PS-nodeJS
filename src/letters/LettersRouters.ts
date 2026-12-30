@@ -81,7 +81,7 @@ app.post(
                 res.send({
                     hasConflicts: false,
                     suggestedNumber:
-                        await LettersController.previewIncomingNumber(contractId),
+                        await LettersController.previewIncomingNumber(contractId, req.session.userData),
                     conflicts: [],
                 });
                 return;
@@ -89,7 +89,7 @@ app.post(
             res.send(
                 await LettersController.checkIncomingNumber(
                     number,
-                    req.projectScope
+                    req.projectScope, req.session.userData
                 )
             );
         } catch (error) {
@@ -201,7 +201,7 @@ app.post(
 
             if (initParamsFromClient.isOur === false) {
                 await LettersController.prepareIncomingNumber(
-                    initParamsFromClient
+                    initParamsFromClient, req.session.userData
                 );
             }
 

@@ -1,3 +1,4 @@
+import { privateDispatch, privateLetter, privateMail, visible } from '../../mailboxes/mailPrivacy';
 import { caseLabel } from './caseLabel';
 import mysql from 'mysql2/promise';
 import ToolsDb from '../../tools/ToolsDb';
@@ -43,7 +44,7 @@ function draftsFrom(user: UserData, scope: ProjectScope | undefined, pilot: numb
         SELECT 1 ${access.from}
         WHERE Letters.Id=d.${field} AND Letters.ProjectId=b.projectId ${own == null ? '' : 'AND Letters.IsOur=' + own}
         AND ${access.where} AND (b.contractId IS NULL OR Contracts.Id=b.contractId)))`;
-    return `FROM MailDispatches d WHERE d.DeletedAt IS NULL AND d.State='DRAFT' AND d.IncomingMailId IS NULL
+    return `FROM MailDispatches d WHERE ${visible(user, privateDispatch('d'))} AND d.DeletedAt IS NULL AND d.State='DRAFT' AND d.IncomingMailId IS NULL
         AND ${mysql.format('d.MailboxId IN (?)', [pilot])} AND ${sourceAccess}
         AND EXISTS (SELECT 1 FROM (${mysql.format(dispatchBoxesSql, [pilot])}) b
             WHERE b.id=d.MailboxId AND BINARY b.address=BINARY d.FromAddress
@@ -136,7 +137,7 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
     const links = (json: string) => linked ? `JSON_OBJECT(${json})` : 'NULL';
     const parts = [`SELECT 'letter' kind,l.Id id,l.hit inScope,${words.length ? 'txt.Id IS NOT NULL' : '1'} textMatch,NULL numberMatch,NULL sentAt,NULL hiddenBy,NULL hiddenByName,NULL hiddenAt,
         ${ids.length ? 'l.IncomingMailId' : 'NULL'} mailId,NULL date,NULL thread,${letterAttention('l')} attention,NULL active,NULL copyId,NULL carried,
-        JSON_OBJECT('number',l.Number,'description',l.Description,'status',l.Status,'isOur',l.IsOur+0,
+        JSON_OBJECT('confidential',${privateLetter('l')},'number',l.Number,'description',l.Description,'status',l.Status,'isOur',l.IsOur+0,
             'registrationDate',DATE_FORMAT(l.RegistrationDate,'%Y-%m-%d'),'creationDate',DATE_FORMAT(l.CreationDate,'%Y-%m-%d'),
             ${reviewed('l')}) data,
         ${links("'cases',l.caseIds,'project',l.ProjectId,'contract',l.contractId,'related',l.RelatedLetterNumber,'response',l.ResponseIKNumber")} links
@@ -144,7 +145,7 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
     if (ids.length) {
         const mailText = match('im.Subject','im.Body','im.\`From\`','cp.ToText','cp.CcText','im.Attachments','work.Number','work.Description','ac.caseName','ac.typeName','ctx.txt','cp.projectOurId');
         const mailAttention = `(cp.Direction='IN' AND ac.Id IS NULL AND work.Id IS NULL AND im.ReviewedAt IS NULL AND im.Date>=cp.boxSince AND im.\`From\` NOT LIKE '%@envi.com.pl%'
-            ${pilot.length ? `AND NOT EXISTS (SELECT 1 FROM MailDispatches answer WHERE answer.SourceMailId=im.Id AND answer.State='SENT' AND answer.Kind IN ('REPLY','REPLY_ALL'))` : ''}
+            ${pilot.length ? `AND NOT EXISTS (SELECT 1 FROM MailDispatches answer WHERE ${visible(user, privateDispatch('answer'))} AND answer.SourceMailId=im.Id AND answer.State='SENT' AND answer.Kind IN ('REPLY','REPLY_ALL'))` : ''}
             AND NOT EXISTS (SELECT 1 FROM Topics_Mails tm JOIN IncomingMails filed ON filed.Id=tm.IncomingMailId
                 WHERE filed.Id=im.Id OR (filed.ThreadKey=im.ThreadKey AND filed.Date>=im.Date))
             AND NOT EXISTS (SELECT 1 FROM IncomingMails later JOIN MailboxMessages lm ON lm.IncomingMailId=later.Id
@@ -177,7 +178,7 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
         parts.push(`SELECT 'mail', im.Id,(cp.hit OR ac.hit),(${mailText}),
             NULL,NULL,im.HiddenBy,NULLIF(TRIM(CONCAT_WS(' ',h.Name,h.Surname)),''),IF(im.IsHidden,im.HiddenAt,NULL),NULL,im.Date,COALESCE(im.ThreadKey,im.MessageId),
             ${mailAttention},cp.DeletedAt IS NULL,NULL,cr.Id IS NOT NULL,
-            JSON_OBJECT('subject',im.Subject,'from',im.\`From\`,'snippet',LEFT(im.Body,180),'direction',cp.Direction,'mailboxId',cp.MailboxId,
+            JSON_OBJECT('confidential',${privateMail('im')},'subject',im.Subject,'from',im.\`From\`,'snippet',LEFT(im.Body,180),'direction',cp.Direction,'mailboxId',cp.MailboxId,
                 'to',cp.ToText,'cc',cp.CcText,'contextCaseId',ac.Id,'contextContractId',ctx.Id,'projectOurId',cp.projectOurId,
                 'regardingLetterId',work.Id,'regardingLetterNumber',work.Number,
                 ${reviewed('im')}),
@@ -185,7 +186,7 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
             FROM IncomingMails im LEFT JOIN Persons h ON h.Id=im.HiddenBy LEFT JOIN Persons rv ON rv.Id=im.ReviewedBy LEFT JOIN carried cr ON cr.Id=im.Id JOIN copies cp ON cp.IncomingMailId=im.Id AND cp.rn=1
             LEFT JOIN accessibleCases ac ON ac.Id=im.CaseId LEFT JOIN linkedLetters work ON work.Id=im.RegardingLetterId
             LEFT JOIN contractText ctx ON ctx.Id=COALESCE(ac.contractId,work.contractId,cp.contractId)
-            WHERE ${q.filter === 'HIDDEN' ? '' : 'NOT '}${hiddenMailSql} AND ${mailRows}`);
+            WHERE ${q.filter === 'HIDDEN' ? '' : 'NOT '}${hiddenMailSql} AND ${visible(user, privateMail('im'))} AND ${mailRows}`);
     }
     if (pilot.length) {
         ctes.push(`boxes AS (${mysql.format(dispatchBoxesSql, [pilot])})`);
@@ -204,7 +205,7 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
                     WHERE ${activeLocationSql('sent.Id', 'd.MailboxId')} AND Direction='OUT')
                 HAVING COUNT(*)=1
             )),NULL,
-            JSON_OBJECT('attempt',d.Attempt,'subject',d.Subject,'mailboxId',d.MailboxId,'state',d.State,'copyState',d.CopyState,
+            JSON_OBJECT('confidential',${privateDispatch('d')},'attempt',d.Attempt,'subject',d.Subject,'mailboxId',d.MailboxId,'state',d.State,'copyState',d.CopyState,
                 'fromAddress',b.address,'caseInfo',JSON_OBJECT('name',assigned.caseName,'number',assigned.caseNumber,
                 'parentNumber',assigned.parentNumber,'subCaseNumber',assigned.subCaseNumber,'typeName',assigned.typeName,
                 'folderNumber',assigned.folderNumber,'isUnique',assigned.isUnique),
@@ -232,7 +233,7 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
                 AND ${makeProjectScopeCondition('ctx.ProjectOurId', scope)}
                 AND EXISTS (SELECT 1 FROM Projects pr WHERE pr.Id=b.projectId AND pr.OurId=ctx.ProjectOurId)
             LEFT JOIN OurContractsData ownData ON ownData.Id=ctx.Id LEFT JOIN contractText txt ON txt.Id=ctx.Id
-            WHERE ${q.filter === 'TRASH' ? '(d.DeletedAt IS NULL OR d.' + restorable + ')' : 'd.DeletedAt IS NULL'}
+            WHERE ${visible(user, privateDispatch('d'))} AND ${q.filter === 'TRASH' ? '(d.DeletedAt IS NULL OR d.' + restorable + ')' : 'd.DeletedAt IS NULL'}
             AND ${contextAccess(scope)}
             AND (${ref('RegardingLetterId')} IS NULL OR work.Id IS NOT NULL)
             AND (${ref('LetterId')} IS NULL OR l.Id IS NOT NULL)
@@ -246,6 +247,7 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
     return rows.map(r => {
         const parse = (value: unknown) => typeof value === 'string' || Buffer.isBuffer(value) ? JSON.parse(String(value)) : value;
         const data = parse(r.data);
+        if (data?.confidential != null) data.confidential = !!Number(data.confidential);
         if (data?.caseInfo) {
             data.caseName = data.caseInfo.typeName ? caseLabel(data.caseInfo) : null;
             delete data.caseInfo;

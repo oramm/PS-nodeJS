@@ -1,3 +1,4 @@
+import type { MailReader } from '../../../../mailboxes/mailPrivacy';
 import { ProjectScope } from '../../../../types/sessionTypes';
 import LetterEntityAssociationsController from '../../../../letters/associations/LetterEntityAssociationsController';
 import LettersController from '../../../../letters/LettersController';
@@ -45,10 +46,10 @@ export default class CaseEventsController {
      */
     static async find(
         searchParams: CaseEventsSearchParams = {},
-        scope?: ProjectScope
+        scope?: ProjectScope, user?: MailReader
     ): Promise<any[]> {
         const instance = this.getInstance();
-        const rawData = await instance.repository.find(searchParams, scope);
+        const rawData = await instance.repository.find(searchParams, scope, user);
         return instance.processCaseEventsResult(rawData, searchParams);
     }
 

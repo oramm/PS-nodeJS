@@ -1,3 +1,4 @@
+import { MailReader, privateLetter, visible } from '../../../../mailboxes/mailPrivacy';
 import ToolsDb from '../../../../tools/ToolsDb';
 import { makeProjectScopeCondition } from '../../../../tools/ProjectScope';
 import { ProjectScope } from '../../../../types/sessionTypes';
@@ -43,7 +44,7 @@ export default class CaseEventRepository {
      */
     async find(
         searchParams: CaseEventsSearchParams = {},
-        scope?: ProjectScope
+        scope?: ProjectScope, user?: MailReader
     ): Promise<CaseEventRawData[]> {
         const milestoneCondition = searchParams.milestoneId
             ? 'Milestones.Id=' + searchParams.milestoneId
@@ -83,6 +84,7 @@ export default class CaseEventRepository {
             'JOIN Projects ON Contracts.ProjectOurId=Projects.OurId \n' +
             'JOIN Persons ON Letters.EditorId=Persons.Id \n' +
             'WHERE ' +
+            visible(user, privateLetter('Letters')) + ' AND ' +
             milestoneCondition +
             ' AND ' +
             scopeCondition +

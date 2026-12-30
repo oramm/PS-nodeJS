@@ -1,3 +1,4 @@
+import { canReadConfidential } from '../mailboxes/mailboxAccessPolicy';
 import { createHash, timingSafeEqual } from 'crypto';
 import express, { ErrorRequestHandler, RequestHandler } from 'express';
 import SigningJobRepository from '../signing/jobs/SigningJobRepository';
@@ -92,7 +93,7 @@ const list: RequestHandler = async (req, res) => {
     try {
         const account = await FidmanLettersRepository.account(input.personId);
         if (account?.active !== 1 || account.fidman !== 1 ||
-            ![SystemRoleName.ADMIN, SystemRoleName.ENVI_MANAGER, SystemRoleName.ENVI_EMPLOYEE].includes(account.role)) {
+            !canReadConfidential(account.role)) {
             res.status(403).end();
             return;
         }

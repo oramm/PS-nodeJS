@@ -1,3 +1,4 @@
+import { privateLetter, visible } from '../../mailboxes/mailPrivacy';
 import type { PoolConnection } from 'mysql2/promise';
 import ToolsDb from '../../tools/ToolsDb';
 import { ProjectScope } from '../../types/sessionTypes';
@@ -72,7 +73,7 @@ export default class ProjectScopeGuard {
             JOIN Cases ca ON ca.Id = lc.CaseId
             JOIN Milestones m ON m.Id = ca.MilestoneId
             JOIN Contracts c ON c.Id = m.ContractId
-            WHERE l.Id = ?`,
+            WHERE l.Id = ? AND ${visible(undefined, privateLetter('l'))}`,
     } as const;
 
     private static async assertInScope(

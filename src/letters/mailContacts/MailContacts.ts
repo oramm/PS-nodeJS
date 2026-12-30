@@ -1,3 +1,4 @@
+import { privateMail } from '../../mailboxes/mailPrivacy';
 import addressparser from 'nodemailer/lib/addressparser';
 import { complete } from '../../ai/aiTasks';
 import EntitiesController from '../../entities/EntitiesController';
@@ -28,8 +29,8 @@ const isComplete = (p: Person) => !!p.position?.trim() && !!(p.cellphone?.trim()
 /** Znany nadawca: domena jest w PS, ktoś od nas do niego pisał albo mail zarejestrowano jako pismo. */
 async function isKnown(address: string, mailId: number) {
     const domain = companyDomain(address);
-    const [row] = await query(`SELECT EXISTS(SELECT 1 FROM IncomingMails WHERE \`From\` LIKE '%@envi.com.pl%' AND LOCATE(?, LOWER(CONCAT_WS(' ', \`To\`, Cc)))) wrote,
-        EXISTS(SELECT 1 FROM IncomingMails WHERE Id=? AND AgentRegisteredAt IS NOT NULL) letter,
+    const [row] = await query(`SELECT EXISTS(SELECT 1 FROM IncomingMails WHERE NOT ${privateMail('IncomingMails')} AND \`From\` LIKE '%@envi.com.pl%' AND LOCATE(?, LOWER(CONCAT_WS(' ', \`To\`, Cc)))) wrote,
+        EXISTS(SELECT 1 FROM IncomingMails WHERE NOT ${privateMail('IncomingMails')} AND Id=? AND AgentRegisteredAt IS NOT NULL) letter,
         ? <> '' AND (EXISTS(SELECT 1 FROM Persons WHERE LOCATE(?, LOWER(Email))) OR EXISTS(SELECT 1 FROM Entities WHERE LOCATE(?, LOWER(Email)))) domain`,
     [address, mailId, domain, '@' + domain, '@' + domain]);
     return !!Number(row.wrote) || !!Number(row.letter) || !!Number(row.domain);
@@ -106,7 +107,7 @@ export async function contactsFromMails(deadline: number) {
     if (!lock) return;
     try {
         const mails = await query(`SELECT im.Id id, im.\`From\` sender, im.Date date FROM IncomingMails im LEFT JOIN MailContactChecks c ON c.IncomingMailId=im.Id
-            WHERE c.IncomingMailId IS NULL AND im.IsHidden=0 AND im.Date>=UTC_TIMESTAMP() - INTERVAL ${DAYS} DAY
+            WHERE NOT ${privateMail('im')} AND c.IncomingMailId IS NULL AND im.IsHidden=0 AND im.Date>=UTC_TIMESTAMP() - INTERVAL ${DAYS} DAY
               AND im.\`From\` NOT LIKE '%@envi.com.pl%' AND COALESCE(im.SyncStatus,'COMPLETE')='COMPLETE' ORDER BY im.Id DESC LIMIT 2000`);
         const known = new Map<string, boolean>();
         let left = PER_RUN;
@@ -132,7 +133,9 @@ async function checkMail(mail: { id: number; sender: string; date: Date }, addre
     // Kontakt skasowany przez człowieka nie wraca z następnym mailem.
     if (!person && (await query('SELECT 1 FROM MailContactChecks WHERE Address=? AND PersonAdded=1 LIMIT 1', [address])).length)
         return { result: 'kontakt usunięty wcześniej przez człowieka' };
-    const [{ body }] = await query('SELECT Body body FROM IncomingMails WHERE Id=?', [mail.id]);
+    const [row] = await query(`SELECT Body body FROM IncomingMails WHERE NOT ${privateMail('IncomingMails')} AND Id=?`, [mail.id]);
+    if (!row) return undefined;
+    const { body } = row;
     const source = `Nadawca: ${ToolsDb.sqlToString(mail.sender)}\n\n${ownText(ToolsDb.sqlToString(body))}`;
     let answer: string;
     // Bez modelu mail czeka na następny przebieg.

@@ -135,7 +135,7 @@ export default class LettersController extends BaseController<
 
     static async checkIncomingNumber(
         number: unknown,
-        scope?: ProjectScope
+        scope?: ProjectScope, user?: UserData
     ): Promise<IncomingLetterNumberCheckData> {
         const baseNumber = String(number ?? '').trim();
         if (!baseNumber) {
@@ -149,8 +149,8 @@ export default class LettersController extends BaseController<
 
         const instance = this.getInstance();
         const [existingNumbers, conflicts] = await Promise.all([
-            instance.repository.findNumberSeries(baseNumber),
-            instance.repository.findIncomingNumberConflicts(baseNumber, scope),
+            instance.repository.findNumberSeries(baseNumber, user),
+            instance.repository.findIncomingNumberConflicts(baseNumber, scope, user),
         ]);
         const hasConflicts = existingNumbers.length > 0;
         return {
@@ -167,7 +167,7 @@ export default class LettersController extends BaseController<
         };
     }
 
-    static async previewIncomingNumber(contractIdValue: unknown): Promise<string> {
+    static async previewIncomingNumber(contractIdValue: unknown, user?: UserData): Promise<string> {
         const contractId = Number(contractIdValue);
         if (!Number.isInteger(contractId) || contractId <= 0) {
             throw new Error('Wybierz kontrakt, aby wygenerować numer pisma.');
@@ -181,7 +181,7 @@ export default class LettersController extends BaseController<
         }
 
         const prefix = generatedNumberPrefix(contractNumber);
-        const existingNumbers = await instance.repository.findNumberSeries(prefix);
+        const existingNumbers = await instance.repository.findNumberSeries(prefix, user);
         const number = nextGeneratedNumber(prefix, existingNumbers);
         if (number.length > this.LETTER_NUMBER_MAX_LENGTH) {
             throw new Error(
@@ -191,7 +191,7 @@ export default class LettersController extends BaseController<
         return number;
     }
 
-    static async prepareIncomingNumber(initParam: any): Promise<void> {
+    static async prepareIncomingNumber(initParam: any, user?: UserData): Promise<void> {
         const instance = this.getInstance();
         const hasNoNumber =
             initParam.hasNoNumber === true ||
@@ -200,14 +200,14 @@ export default class LettersController extends BaseController<
 
         if (hasNoNumber) {
             initParam.number = await this.previewIncomingNumber(
-                initParam?._contract?.id
+                initParam?._contract?.id, user
             );
         } else {
             const baseNumber = String(initParam.number ?? '').trim();
             if (!baseNumber) throw new Error('Numer pisma jest wymagany.');
 
             const existingNumbers =
-                await instance.repository.findNumberSeries(baseNumber);
+                await instance.repository.findNumberSeries(baseNumber, user);
             if (existingNumbers.length) {
                 const confirmedFor = String(
                     initParam.duplicateNumberConfirmedFor ?? ''
@@ -814,6 +814,7 @@ export default class LettersController extends BaseController<
             return;
 
         try {
+            if (!letter.id || !await this.repository.canExport(letter.id)) return;
             const milestoneRepo = new MilestoneRepository();
             const milestoneIds = [
                 ...new Set(

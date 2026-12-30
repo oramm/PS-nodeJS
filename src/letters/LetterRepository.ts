@@ -1,3 +1,4 @@
+import { MailReader, privateLetter, visible } from '../mailboxes/mailPrivacy';
 import { assertMutable } from './LetterDispatchGuard';
 import mysql from 'mysql2/promise';
 import { milestoneVisibilitySql } from '../contracts/milestones/sharing/milestoneVisibilitySql';
@@ -76,12 +77,18 @@ export default class LetterRepository extends BaseRepository<Letter> {
         super('Letters');
     }
 
-    async findNumberSeries(baseNumber: string): Promise<string[]> {
+    async canExport(id: number): Promise<boolean> {
+        const rows = await ToolsDb.getQueryCallbackAsync(
+            `SELECT 1 FROM Letters l WHERE l.Id=? AND NOT ${privateLetter('l')}`, undefined, [id]);
+        return (rows as unknown[]).length > 0;
+    }
+
+    async findNumberSeries(baseNumber: string, user?: MailReader): Promise<string[]> {
         const prefix = `${baseNumber}|`;
         const sql = mysql.format(
             `SELECT Number
              FROM Letters
-             WHERE IsOur = 0
+             WHERE IsOur = 0 AND ${visible(user, privateLetter('Letters'))}
                AND (Number = ? OR LEFT(Number, ?) = ?)`,
             [baseNumber, prefix.length, prefix]
         );
@@ -106,7 +113,7 @@ export default class LetterRepository extends BaseRepository<Letter> {
 
     async findIncomingNumberConflicts(
         baseNumber: string,
-        scope?: ProjectScope
+        scope?: ProjectScope, user?: MailReader
     ): Promise<IncomingLetterNumberConflict[]> {
         const prefix = `${baseNumber}|`;
         const sql = mysql.format(
@@ -129,7 +136,7 @@ export default class LetterRepository extends BaseRepository<Letter> {
                 ON Letters_Entities.LetterId = Letters.Id
                 AND Letters_Entities.LetterRole = 'MAIN'
              LEFT JOIN Entities ON Entities.Id = Letters_Entities.EntityId
-             WHERE Letters.IsOur = 0
+             WHERE Letters.IsOur = 0 AND ${visible(user, privateLetter('Letters'))}
                AND (Letters.Number = ? OR LEFT(Letters.Number, ?) = ?)
                AND ${makeProjectScopeCondition('Contracts.ProjectOurId', scope)}
              GROUP BY Letters.Id, Letters.Number, Letters.IsOur, Letters.Description,

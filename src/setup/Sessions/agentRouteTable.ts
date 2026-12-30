@@ -383,6 +383,7 @@ export const AGENT_ROUTE_TABLE: readonly AgentRouteRow[] = [
     ['POST', '/correspondence/status', 'odczyt', 'Pokazuje, kiedy ostatnio pobrano pocztę skrzynek projektów i błędy pobierania.'],
     ['GET', '/correspondenceFeed/access', 'odczyt', 'Odczyt w zakresie korespondencji osoby.'],
     ['GET', '/correspondenceFeed/letters/:id', 'odczyt', 'Odczyt w zakresie korespondencji osoby.'],
+    ['PUT', '/correspondenceMessages/:id/confidential', 'zamkniete', 'O widoczności całej rozmowy decyduje człowiek.'],
     ['POST', '/correspondenceMessages/:id/hide', 'zamkniete', 'Widoczność wiadomości zmienia człowiek.'],
     ['POST', '/correspondenceMessages/:id/restore', 'zamkniete', 'Widoczność wiadomości zmienia człowiek.'],
     ['POST', '/correspondenceMessages/:id/review', 'zamkniete', 'O tym, że pozycję przejrzano, decyduje człowiek.'],
