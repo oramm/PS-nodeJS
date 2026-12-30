@@ -77,10 +77,12 @@ export default class DeliveryController extends MailDispatchController {
         return now;
     }
 
-    private async claim(d: Dispatch, actor: Actor, ctx: Context) {
+    private async claim(d: Dispatch, actor: Actor, ctx: Context, signal?: AbortSignal) {
         return withMutableLetter(d.letterId, lock => ToolsDb.transaction<{ claimed: Dispatch; incoming: Context['incoming'] }>(async c => {
             const { incoming } = await this.sendAccess(actor, d, ctx, c);
             const current = await this.locked(c, d);
+            // Po ewentualnym czekaniu na blokadę. Od CLAIM wysyłka jest niezależna od połączenia HTTP.
+            signal?.throwIfAborted();
             Validator.active(current);
             const next = transition(current, 'CLAIM', d.attempt);
             if (!next || d.version !== current.version) throw conflict();
@@ -102,14 +104,14 @@ export default class DeliveryController extends MailDispatchController {
         }, lock, 'start'));
     }
 
-    async send(actor: Actor, id: unknown, body: any) {
+    async send(actor: Actor, id: unknown, body: any, signal?: AbortSignal) {
         const { d, ctx } = await this.load(actor, id);
         Validator.version(d, body?.version);
         if (ctx.unavailable?.length) throw unavailable();
         finalEnvelope(d);
         ready(d, await this.warning(d, ctx));
         for (const p of d.attachments) if (p.kind === 'DRIVE') await this.current(p, ctx);
-        const { claimed, incoming } = await this.claim(d, actor, ctx);
+        const { claimed, incoming } = await this.claim(d, actor, ctx, signal);
         // Po wyjściu z żądania HTTP także odczyt skrzynek ponownie sprawdza aktualny dostęp.
         const background = actor.fidman ? { ...actor, fidman: { ...actor.fidman, readable: undefined } } : actor;
         setImmediate(() => void this.deliver(claimed, background, { ...ctx, incoming }).catch(() => report(claimed, 'BACKGROUND_ERROR')));

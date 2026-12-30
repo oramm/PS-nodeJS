@@ -10,7 +10,9 @@ import { slots } from './slots';
 
 // Do trzech operacji (w tym kontrole dostępu przed refresh), dwóch transferów
 // i dwóch wspólnych synchronizacji. Domyślna pula PS ma osiem połączeń.
-const regular = slots(3);
+// Zapisy mogą czekać na blokadę tej samej skrzynki. Zostaw przynajmniej jedno miejsce dla odczytu.
+const regular = slots(3, 2);
+const writes = new Set(['read', 'assign', 'draft/remove', 'draft/save', 'draft/send', 'draft/create']);
 const transfers = slots(2);
 const files = new Set(['attachment', 'draft/file', 'draft/files', 'draft/upload']);
 
@@ -21,7 +23,10 @@ for (const op of Validator.routes) {
     const acquire = files.has(op) ? transfers : regular;
     const parse = express.json({ limit, inflate: false });
     fidmanMail.post('/' + op, async (req, res, next) => {
-        const release = await acquire();
+        const client = new AbortController();
+        res.once('close', () => client.abort());
+        const release = await acquire(writes.has(op), client.signal);
+        if (!release && client.signal.aborted) return;
         if (!release) return void res.status(503).json({ error: 'UNAVAILABLE' });
         try {
             if (res.destroyed) return;
@@ -31,7 +36,7 @@ for (const op of Validator.routes) {
             if (res.destroyed) return;
             if (!req.is('application/json') || !Validator.valid(op, req.body))
                 return void res.status(400).json({ error: 'INVALID' });
-            const result = await Controller.execute(op, req.body, release);
+            const result = await Controller.execute(op, req.body, release, client.signal);
             if (!('content' in result)) return void res.json(result);
             try {
                 if (res.destroyed) return;

@@ -1,34 +1,39 @@
 // Limit na proces. W kolejce nie zajmujemy połączeń SQL.
-export function slots(available: number) {
-    const queue = new Set<() => void>();
+export function slots(available: number, writeSlots = available) {
+    const queue = new Set<() => boolean>();
 
-    function wait() {
-        return new Promise<boolean>((resolve) => {
-            const enter = () => {
-                clearTimeout(timer);
-                queue.delete(enter);
-                resolve(true);
-            };
-            const timer = setTimeout(() => {
-                queue.delete(enter);
-                resolve(false);
-            }, 3000);
-            queue.add(enter);
-        });
-    }
-
-    return async () => {
-        if (available > 0) available--;
-        else if (queue.size >= 48 || !(await wait())) return null;
-
-        // Wcześniejsze oddanie miejsca (refresh, rozłączenie) i finally są równoważne.
-        let held = true;
-        return () => {
-            if (!held) return;
-            held = false;
-            const [next] = queue;
-            if (next) next();
-            else available++;
+    return (write = false, signal?: AbortSignal) => new Promise<(() => void) | null>((resolve) => {
+        let timer: NodeJS.Timeout;
+        const clear = () => {
+            queue.delete(enter);
+            clearTimeout(timer);
+            signal?.removeEventListener('abort', cancel);
         };
-    };
+        const cancel = () => {
+            clear();
+            resolve(null);
+        };
+        const enter = () => {
+            if (!available || (write && !writeSlots)) return false;
+            clear();
+            available--;
+            if (write) writeSlots--;
+            let held = true;
+            resolve(() => {
+                if (!held) return;
+                held = false;
+                available++;
+                if (write) writeSlots++;
+                // Najstarsze żądanie, które może wystartować. Odczyt omija czekające zapisy.
+                for (const next of queue) if (next()) break;
+            });
+            return true;
+        };
+        if (signal?.aborted) return resolve(null);
+        if (enter()) return;
+        if (queue.size >= 48) return resolve(null);
+        queue.add(enter);
+        timer = setTimeout(cancel, 3000);
+        signal?.addEventListener('abort', cancel, { once: true });
+    });
 }

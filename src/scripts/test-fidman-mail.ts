@@ -6,6 +6,7 @@ import { Readable } from 'node:stream';
 import { AddressInfo, createServer } from 'node:net';
 import express from 'express';
 import nodemailer from 'nodemailer';
+import type { RowDataPacket } from 'mysql2';
 import ToolsDb from '../tools/ToolsDb';
 import { fidmanMail } from '../letters/fidmanMail/router';
 import { collectNotices } from '../letters/fidmanMail/notifications';
@@ -434,6 +435,33 @@ async function main() {
         const thread = await call('thread', { messageId });
         assert.equal(thread.messages[0].html, '<p>ok</p>');
         assert.equal(thread.reply.to[0].address, 'sender@example.invalid');
+        // Wskazówki z tekstu nie mogą wyłączać odpowiedzi. Adresat szkicu pochodzi z koperty IMAP.
+        const names = ['Kowalski, Jan', 'Dział; Biuro', 'Jan "J." Nowak', 'inny@example.invalid'];
+        for (const name of names) {
+            await sql('UPDATE IncomingMails SET `From`=? WHERE Id=?', [name + ' <sender@example.invalid>', messageId]);
+            const hint = (await call('thread', { messageId })).reply;
+            assert.equal(hint?.sourceMailId, messageId, name);
+            assert(hint.to.every((a: any) => a.address === 'sender@example.invalid'));
+            if (name === names[0]) assert.deepEqual(hint, { sourceMailId: messageId, to: [], cc: [] });
+            const prepared = await call('draft/create', { kind: 'REPLY', sourceMailId: messageId });
+            assert.deepEqual(prepared.to.map((a: any) => a.address), ['sender@example.invalid']);
+            await call('draft/remove', { draftId: prepared.id, version: prepared.version });
+        }
+        const fetchMeta = gateway.fetchMeta;
+        try {
+            gateway.fetchMeta = async (uids) => {
+                const [source] = await fetchMeta(uids);
+                source.envelope.from = [];
+                return [source];
+            };
+            await call('draft/create', { kind: 'REPLY', sourceMailId: messageId }, 409);
+        } finally {
+            gateway.fetchMeta = fetchMeta;
+        }
+        process.env.MAIL_DISPATCH_MAILBOX_IDS = String(outside);
+        assert.equal((await call('thread', { messageId })).reply, null);
+        process.env.MAIL_DISPATCH_MAILBOX_IDS = String(primary);
+        await sql('UPDATE IncomingMails SET `From`=? WHERE Id=?', ['sender@example.invalid', messageId]);
         assert.equal(await call('attachment', { messageId, part: '2' }), 'Test');
         await call('attachment', { messageId, part: '7' }, 404);
         await call('read', { messageId });
@@ -473,6 +501,12 @@ async function main() {
         const merged = async () => (await call('threads', { view: 'contract', ...other })).threads[0];
         await sql("UPDATE IncomingMails SET Attachments='[]' WHERE Id=?", [next]);
         assert.equal((await merged()).count, 2);
+        const lastId = (await merged()).messageId;
+        assert.equal((await merged()).to, null);
+        const recipients = 'Kowalski, Jan <jan@example.invalid>, biuro@example.invalid';
+        await sql("UPDATE MailboxMessages SET Direction='OUT',ToText=? WHERE IncomingMailId=? AND MailboxId=?", [recipients, lastId, primary]);
+        assert.equal((await merged()).to, recipients);
+        await sql("UPDATE MailboxMessages SET Direction='IN',ToText=? WHERE IncomingMailId=? AND MailboxId=?", [sender, lastId, primary]);
         assert.equal((await merged()).hasAttachments, true);
         await sql("UPDATE IncomingMails SET Attachments='[]' WHERE Id=?", [initial]);
         assert.equal((await merged()).hasAttachments, false);
@@ -642,6 +676,119 @@ async function main() {
         await sql('UPDATE MailDispatches SET DeletedAt=UTC_TIMESTAMP()-INTERVAL 31 DAY WHERE Id=?', [trash.id]);
         await ToolsDb.transaction((conn) => new MailDispatchRepository().purgeExpired(conn));
         assert.equal(await chunks(trash.id), 0);
+        // Blokujemy wyłącznie wiersz testowego szkicu na osobnym połączeniu.
+        const pause = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
+        const locked = async (id: number, work: () => Promise<void>) => {
+            const conn = await ToolsDb.pool.getConnection();
+            try {
+                await conn.beginTransaction();
+                await conn.query('SELECT Id FROM MailDispatches WHERE Id=? FOR UPDATE', [id]);
+                await work();
+            } finally {
+                await conn.rollback();
+                conn.release();
+            }
+        };
+        const waiting = async (id: number) => {
+            for (let i = 0; i < 100; i++) {
+                const row = await one(
+                    `SELECT COUNT(*) n FROM information_schema.PROCESSLIST WHERE DB=DATABASE() AND ID<>CONNECTION_ID()
+                    AND (INFO LIKE ? OR INFO LIKE ?)`,
+                    ['%FROM MailDispatches d WHERE Id=' + id + ' %FOR UPDATE', 'UPDATE MailDispatches SET %WHERE Id=' + id + ' %'],
+                );
+                if (row.n) return;
+                await pause(30);
+            }
+            throw new Error('Nie zaobserwowano blokady szkicu');
+        };
+        for (const firstOp of ['save', 'send']) {
+            const d = await newDraft();
+            const unchanged = await call('draft/save', { draftId: d.id, version: d.version });
+            assert.deepEqual(unchanged, { ...d, version: d.version + 1 });
+            const params = { draftId: d.id, version: unchanged.version };
+            const before: number = delivered;
+            const pending: Promise<number>[] = [];
+            await locked(d.id, async () => {
+                pending.push(call('draft/' + firstOp, params, 0));
+                await waiting(d.id);
+                pending.push(call(firstOp === 'save' ? 'draft/send' : 'draft/save', params, 0));
+                await pause(200);
+            });
+            const statuses = await Promise.all(pending);
+            assert.deepEqual(statuses, [200, 409]);
+            if (firstOp === 'send') await waitFor(d.id, (r) => r.State === 'SENT' && r.CopyState === 'OK');
+            const final = await call('draft/get', { draftId: d.id });
+            assert.equal(final.state, firstOp === 'save' ? 'DRAFT' : 'SENT');
+            assert.equal(delivered - before, firstOp === 'save' ? 0 : 1);
+            console.log('Locked race', firstOp, statuses, final.state, 'SMTP', delivered - before);
+        }
+        const abandoned = await newDraft();
+        const abort = new AbortController();
+        const beforeAbort = delivered;
+        await locked(abandoned.id, async () => {
+            const request = fetch('http://127.0.0.1:' + port(http) + '/fidmanMail/draft/send', {
+                method: 'POST', signal: abort.signal,
+                headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+                body: JSON.stringify({ ...identity, draftId: abandoned.id, version: abandoned.version }),
+            });
+            await waiting(abandoned.id);
+            abort.abort();
+            await assert.rejects(request, { name: 'AbortError' });
+            await pause(100);
+        });
+        // Zapytanie blokujące zaczeka na koniec transakcji wysyłki.
+        const afterAbort = await ToolsDb.transaction<RowDataPacket>(async (conn) => {
+            const [rows] = await conn.query<RowDataPacket[]>(
+                'SELECT State,Attempt,Version FROM MailDispatches WHERE Id=? FOR UPDATE', [abandoned.id],
+            );
+            return rows[0];
+        });
+        console.log('Abandoned before claim', afterAbort.State, afterAbort.Attempt);
+        if (afterAbort.State !== 'DRAFT') await waitFor(abandoned.id, (r) => r.State === 'SENT' && r.CopyState === 'OK');
+        assert.equal(afterAbort.State, 'DRAFT');
+        assert.equal(afterAbort.Attempt, 0);
+        assert.equal(afterAbort.Version, abandoned.version);
+        assert.equal(delivered, beforeAbort);
+        const blocked = await newDraft(), independent = await newDraft();
+        const sample = await mail(primary, 'queue');
+        const pending: Promise<number>[] = [];
+        let completedBeforeUnlock = 0, unlocked = false;
+        const started = Date.now();
+        const elapsed = () => Date.now() - started;
+        const reads = [
+            ['state', {}], ['threads', { view: 'general' }], ['thread', { messageId: sample }],
+            ['drafts', {}], ['draft/get', { draftId: blocked.id }],
+        ] as const;
+        await locked(blocked.id, async () => {
+            const params = { draftId: blocked.id, version: blocked.version };
+            pending.push(call('draft/save', params, 0));
+            await waiting(blocked.id);
+            pending.push(call('draft/send', { draftId: independent.id, version: independent.version }, 0)
+                .then((status) => { console.log('Other draft send', status, elapsed()); return status; }));
+            await pause(200);
+            const locks = await one(
+                `SELECT COUNT(*) n FROM information_schema.PROCESSLIST WHERE DB=DATABASE() AND ID<>CONNECTION_ID()
+                AND INFO LIKE ?`, ['%FROM Mailboxes WHERE Id = ' + primary + ' FOR UPDATE'],
+            );
+            console.log('Waiting on mailbox FOR UPDATE', locks.n);
+            console.log('Single blocked save + send, state', await call('state', {}, 0), elapsed());
+            pending.push(call('draft/save', params, 0));
+            await pause(200);
+            for (const [op, body] of reads) {
+                pending.push(call(op, body, 0).then((status) => {
+                    if (!unlocked) completedBeforeUnlock++;
+                    console.log('Read', op, status, elapsed());
+                    return status;
+                }));
+            }
+            await pause(3300);
+            console.log('Unlock', elapsed(), 'completed reads', completedBeforeUnlock);
+            unlocked = true;
+        });
+        const statuses = await Promise.all(pending);
+        await waitFor(independent.id, (r) => r.State === 'SENT' && r.CopyState === 'OK');
+        assert.equal(completedBeforeUnlock, reads.length);
+        assert.deepEqual(statuses.slice(3), reads.map(() => 200));
         assert.deepEqual([...verified].sort(), Object.keys(examples).sort());
         console.log('Verified HTTP responses:', verified.size);
         console.log(

@@ -51,12 +51,25 @@
           "messageId": 41,
           "subject": "Test",
           "from": "sender@example.invalid",
+          "to": null,
           "date": "2026-12-30T09:00:00.000Z",
           "preview": "Test",
           "direction": "IN",
           "count": 1,
           "unread": 1,
           "hasAttachments": true
+        },
+        {
+          "messageId": 40,
+          "subject": "Test 2",
+          "from": "project@example.invalid",
+          "to": "Jan Kowalski <jan@example.invalid>, biuro@example.invalid",
+          "date": "2026-12-29T11:00:00.000Z",
+          "preview": "Test 2",
+          "direction": "OUT",
+          "count": 2,
+          "unread": 0,
+          "hasAttachments": false
         }
       ]
     }

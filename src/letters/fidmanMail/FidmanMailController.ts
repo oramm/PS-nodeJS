@@ -130,8 +130,9 @@ export async function context({ personId, contractId, fidmanContractId }: Identi
 }
 
 export default class FidmanMailController {
-    static async execute(op: string, q: Input, releaseAccess?: () => void) {
+    static async execute(op: string, q: Input, releaseAccess?: () => void, signal?: AbortSignal) {
         const { actor, user, scope, repo, mailboxId, address, readable, canSend } = await context(q);
+        signal?.throwIfAborted();
         const { contractId, draftId, version, messageId } = q;
         const correspondence = CorrespondenceController.forReadableMailbox(mailboxId, user);
         const search = q.searchText?.trim() ?? '';
@@ -169,6 +170,7 @@ export default class FidmanMailController {
                         messageId: r.id,
                         subject: r.subject,
                         from: r.from,
+                        to: r.to,
                         date: r.date,
                         preview: r.preview,
                         direction: r.direction,
@@ -205,6 +207,7 @@ export default class FidmanMailController {
                         reply = { sourceMailId: last.id, to, cc };
                     } catch (e) {
                         if (!(e instanceof DispatchError)) throw e;
+                        reply = { sourceMailId: last.id, to: [], cc: [] };
                     }
                 }
                 return {
@@ -299,7 +302,7 @@ export default class FidmanMailController {
             case 'draft/remove':
                 return delivery.remove(actor, draftId, version);
             case 'draft/send':
-                return delivery.send(actor, draftId, { version });
+                return delivery.send(actor, draftId, { version }, signal);
             default:
                 throw unavailable();
         }

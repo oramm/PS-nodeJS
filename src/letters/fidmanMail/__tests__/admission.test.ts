@@ -1,6 +1,7 @@
 import express from 'express';
 import { AddressInfo } from 'net';
 import { PassThrough } from 'stream';
+import { slots } from '../slots';
 import { fidmanMail } from '../router';
 import CorrespondenceController from '../../incomingMails/CorrespondenceController';
 import Repo from '../FidmanMailRepository';
@@ -101,6 +102,21 @@ afterEach(async () => {
     release();
     for (const stream of streams.splice(0)) stream.end();
     await wait(20);
+});
+
+test('porzucone wysyłki natychmiast opuszczają kolejkę bez uruchamiania operacji', async () => {
+    const acquire = slots(3, 2);
+    const first = await acquire(true);
+    const second = await acquire(true);
+    const controller = new AbortController();
+    const cancelled = acquire(true, controller.signal);
+    controller.abort();
+    const read = await acquire(false);
+    expect(await cancelled).toBeNull();
+    expect(read).toBeInstanceOf(Function);
+    first?.();
+    second?.();
+    read?.();
 });
 
 test('dwie synchronizacje i dwa strumienie nie blokują tworzenia, zapisu ani wysyłki', async () => {

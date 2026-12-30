@@ -11,6 +11,7 @@ type Thread = { id: number; contractId: number | null; unread: number; count: nu
 type Summary = Thread & {
     subject: string;
     from: string;
+    to: string | null;
     date: Date;
     preview: string;
     direction: 'IN' | 'OUT';
@@ -83,7 +84,7 @@ export default class FidmanMailRepository {
             : '1';
         const sql = `WITH copies AS (
             SELECT mm.IncomingMailId id,MAX(IF(mm.Direction='IN',mm.Id,NULL)) loc,
-                MAX(mm.Direction='OUT') outgoing,MAX(${match}) hit,MAX(${attachment}) attached
+                MAX(IF(mm.Direction='OUT',mm.Id,NULL)) outgoing,MAX(${match}) hit,MAX(${attachment}) attached
             FROM MailboxMessages mm JOIN IncomingMails im ON im.Id=mm.IncomingMailId
             ${anchor}
             WHERE mm.MailboxId=? ${restrict} AND mm.DeletedAt IS NULL AND NOT ${hiddenMailSql} AND ${visible(this.user, privateMail('im'))}
@@ -153,8 +154,9 @@ export default class FidmanMailRepository {
             sql +
                 `SELECT s.id,s.contractId,s.unread,s.count,s.lastIncoming,im.Subject subject,im.\`From\` AS \`from\`,
             im.Date date, LEFT(im.Body,180) preview, IF(s.outgoing,'OUT','IN') direction,
-            s.hasAttachments,
+            sent.ToText AS \`to\`,s.hasAttachments,
             COUNT(*) OVER () total FROM summary s JOIN IncomingMails im ON im.Id=s.id
+            LEFT JOIN MailboxMessages sent ON sent.Id=s.outgoing
             WHERE s.rn=1 AND s.hit=1 AND s.contractId <=> ? ORDER BY s.stamp DESC,s.id DESC LIMIT 50 OFFSET ?`,
             [...values, contract, (page - 1) * 50],
         );
