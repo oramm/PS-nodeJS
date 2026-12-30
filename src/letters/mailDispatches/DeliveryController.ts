@@ -110,7 +110,9 @@ export default class DeliveryController extends MailDispatchController {
         ready(d, await this.warning(d, ctx));
         for (const p of d.attachments) if (p.kind === 'DRIVE') await this.current(p, ctx);
         const { claimed, incoming } = await this.claim(d, actor, ctx);
-        setImmediate(() => void this.deliver(claimed, actor, { ...ctx, incoming }).catch(() => report(claimed, 'BACKGROUND_ERROR')));
+        // Po wyjściu z żądania HTTP także odczyt skrzynek ponownie sprawdza aktualny dostęp.
+        const background = actor.fidman ? { ...actor, fidman: { ...actor.fidman, readable: undefined } } : actor;
+        setImmediate(() => void this.deliver(claimed, background, { ...ctx, incoming }).catch(() => report(claimed, 'BACKGROUND_ERROR')));
         return { state: claimed.state, attempt: claimed.attempt, version: claimed.version };
     }
 

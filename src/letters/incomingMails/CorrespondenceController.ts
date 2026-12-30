@@ -82,9 +82,9 @@ const defaultDeps = (): CorrespondenceDeps => ({
 export default class CorrespondenceController {
     constructor(private readonly deps: CorrespondenceDeps = defaultDeps()) {}
 
-    static forMailbox(id: number) {
-        return new CorrespondenceController({ ...defaultDeps(), readableMailboxIds: async user =>
-            (await MailboxController.readableMailboxIds(user)).includes(id) ? [id] : [] });
+    /** Wyłącznie dla jednej operacji, po sprawdzeniu dostępu w kontekście FIDmana. */
+    static forReadableMailbox(id: number, reader: UserData) {
+        return new CorrespondenceController({ ...defaultDeps(), readableMailboxIds: async user => user === reader ? [id] : [] });
     }
 
     private static instance?: CorrespondenceController;

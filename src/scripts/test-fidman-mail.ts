@@ -363,6 +363,8 @@ async function main() {
             hidden = await mail(primary, 'secret'),
             away = await mail(outside, 'away');
         await mail(primary, 'past', 31);
+        // Stare wiadomości bez ThreadKey nadal są kotwicą pod własnym Message-ID.
+        await sql('UPDATE IncomingMails SET ThreadKey=NULL WHERE Id IN (?)', [[initial, hidden]]);
         const privacy = () => ToolsDb.transaction((c) => setThreadPrivacy(c, keys[2], true, personId));
         const secretDraft = await call('draft/create', { kind: 'REPLY', sourceMailId: hidden });
         await privacy();
@@ -468,7 +470,12 @@ async function main() {
         await call('assign', { messageId, targetContractId: first.contractId });
         await call('assign', { messageId: next, targetContractId: other.contractId });
         await ToolsDb.transaction((c) => mergeThreads(c, [keys[1]], keys[0]));
-        assert.equal((await call('threads', { view: 'contract', ...other })).threads[0].count, 2);
+        const merged = async () => (await call('threads', { view: 'contract', ...other })).threads[0];
+        await sql("UPDATE IncomingMails SET Attachments='[]' WHERE Id=?", [next]);
+        assert.equal((await merged()).count, 2);
+        assert.equal((await merged()).hasAttachments, true);
+        await sql("UPDATE IncomingMails SET Attachments='[]' WHERE Id=?", [initial]);
+        assert.equal((await merged()).hasAttachments, false);
         assert.equal((await call('threads', { view: 'contract' })).threads.length, 0);
         assert.equal((await one('SELECT CaseId FROM IncomingMails WHERE Id=?', [initial])).CaseId, caseId);
         await ToolsDb.transaction((c) => mergeThreads(c, [keys[2]], keys[0]));

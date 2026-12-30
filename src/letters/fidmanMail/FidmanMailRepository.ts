@@ -68,15 +68,25 @@ export default class FidmanMailRepository {
     }
 
     // Id wiadomości jest kotwicą, nigdy kluczem rozmowy. Grupa zmienia się także przy późnym nadejściu rodzica.
-    private threads(search = '') {
+    private threads(search?: string, anchorId?: number) {
+        // Tylko lista (również z pustą frazą) pokazuje spinacz. Nie licz messages ponownie dla każdego wątku.
+        const attachment = search === undefined ? '0' : "im.Attachments NOT IN ('','[]')";
+        // Kotwica tylko zawęża koszt obliczeń. Nadal musi sama przejść filtr copies
+        // (skrzynka, ukrycie i prywatność) oraz końcowe złączenie w members.
+        const anchor = anchorId === undefined ? '' : 'JOIN IncomingMails root ON root.Id=?';
+        const restrict = anchorId === undefined ? '' : `AND (im.ThreadKey=COALESCE(root.ThreadKey,root.MessageId)
+            OR (im.ThreadKey IS NULL AND im.MessageId=COALESCE(root.ThreadKey,root.MessageId)))`;
+        const restrictAttempts = anchorId === undefined ? '' : 'AND a.ThreadKey=COALESCE(root.ThreadKey,root.MessageId)';
+        const params = anchorId === undefined ? [] : [anchorId];
         const match = search
             ? "CONCAT_WS(' ',im.Subject,im.Body,im.`From`,mm.ToText,mm.CcText,im.Attachments) LIKE ? ESCAPE '!'"
             : '1';
         const sql = `WITH copies AS (
             SELECT mm.IncomingMailId id,MAX(IF(mm.Direction='IN',mm.Id,NULL)) loc,
-                MAX(mm.Direction='OUT') outgoing,MAX(${match}) hit
+                MAX(mm.Direction='OUT') outgoing,MAX(${match}) hit,MAX(${attachment}) attached
             FROM MailboxMessages mm JOIN IncomingMails im ON im.Id=mm.IncomingMailId
-            WHERE mm.MailboxId=? AND mm.DeletedAt IS NULL AND NOT ${hiddenMailSql} AND ${visible(this.user, privateMail('im'))}
+            ${anchor}
+            WHERE mm.MailboxId=? ${restrict} AND mm.DeletedAt IS NULL AND NOT ${hiddenMailSql} AND ${visible(this.user, privateMail('im'))}
             GROUP BY mm.IncomingMailId
         ), messages AS (
             SELECT cp.*, COALESCE(im.ThreadKey,im.MessageId) tk, im.Date stamp, im.CaseId,
@@ -92,7 +102,8 @@ export default class FidmanMailRepository {
                 WHERE d.MailboxId=? AND d.State='SENT' AND d.DeletedAt IS NULL AND ${visible(this.user, privateDispatch('d'))}
             UNION ALL
             SELECT a.ThreadKey,d.ContractId,2,d.Id FROM MailDispatchAttempts a JOIN MailDispatches d ON d.Id=a.DispatchId
-                WHERE d.MailboxId=? AND d.State='SENT' AND d.DeletedAt IS NULL AND ${visible(this.user, privateDispatch('d'))}
+                ${anchor}
+                WHERE d.MailboxId=? ${restrictAttempts} AND d.State='SENT' AND d.DeletedAt IS NULL AND ${visible(this.user, privateDispatch('d'))}
             UNION ALL
             SELECT m.tk,ms.ContractId,3,m.id FROM messages m JOIN Cases cs ON cs.Id=m.CaseId JOIN Milestones ms ON ms.Id=cs.MilestoneId
             UNION ALL
@@ -107,7 +118,7 @@ export default class FidmanMailRepository {
             SELECT m.id,m.tk,m.outgoing,m.stamp, r.ContractId contractId,
                 SUM(m.unread) OVER (PARTITION BY m.tk) unread,COUNT(*) OVER (PARTITION BY m.tk) count,
                 MAX(IF(m.unread,m.loc,NULL)) OVER (PARTITION BY m.tk) lastIncoming,
-                MAX(m.hit) OVER (PARTITION BY m.tk) hit,
+                MAX(m.hit) OVER (PARTITION BY m.tk) hit,MAX(m.attached) OVER (PARTITION BY m.tk) hasAttachments,
                 ROW_NUMBER() OVER (PARTITION BY m.tk ORDER BY m.stamp DESC,m.id DESC) rn
             FROM messages m LEFT JOIN ranked r ON r.tk=m.tk AND r.rn=1
         ) `;
@@ -115,11 +126,13 @@ export default class FidmanMailRepository {
             sql,
             values: [
                 ...(search ? ['%' + search.replace(/[!%_]/g, '!$&') + '%'] : []),
+                ...params,
                 this.box,
                 this.user.enviId,
                 this.box,
                 this.box,
                 this.box,
+                ...params,
                 this.box,
                 this.project,
                 this.box,
@@ -140,14 +153,14 @@ export default class FidmanMailRepository {
             sql +
                 `SELECT s.id,s.contractId,s.unread,s.count,s.lastIncoming,im.Subject subject,im.\`From\` AS \`from\`,
             im.Date date, LEFT(im.Body,180) preview, IF(s.outgoing,'OUT','IN') direction,
-            EXISTS (SELECT 1 FROM messages a JOIN IncomingMails f ON f.Id=a.id WHERE a.tk=s.tk AND f.Attachments NOT IN ('','[]')) hasAttachments,
+            s.hasAttachments,
             COUNT(*) OVER () total FROM summary s JOIN IncomingMails im ON im.Id=s.id
             WHERE s.rn=1 AND s.hit=1 AND s.contractId <=> ? ORDER BY s.stamp DESC,s.id DESC LIMIT 50 OFFSET ?`,
             [...values, contract, (page - 1) * 50],
         );
     }
     async members(id: number) {
-        const { sql, values } = this.threads();
+        const { sql, values } = this.threads(undefined, id);
         return rows<{ id: number; contractId: number | null }>(
             sql +
                 `SELECT s.id,s.contractId FROM summary s

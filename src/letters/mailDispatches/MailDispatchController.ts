@@ -19,7 +19,7 @@ import MailDispatchRepository, { Conn } from './MailDispatchRepository';
 import Validator from './MailDispatchValidator';
 
 export type Actor = { user: UserData; scope?: ProjectScope;
-    fidman?: { mailboxId: number; contractId: number; recheck: (conn: Conn) => Promise<void> };
+    fidman?: { mailboxId: number; contractId: number; readable?: { id: number; address: string }[]; recheck: (conn: Conn) => Promise<void> };
 };
 type LinkLabels = Pick<NonNullable<Awaited<ReturnType<MailDispatchRepository['folders']>>>,
     'contractNumber' | 'contractName' | 'caseName' | 'caseNumber'>;
@@ -36,7 +36,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
     static get shared() { return this.instance ??= new MailDispatchController(); }
 
     protected async boxes(actor: Actor) {
-        const ids = await MailboxController.readableMailboxIds(actor.user);
+        const ids = actor.fidman?.readable?.map(box => box.id) ?? await MailboxController.readableMailboxIds(actor.user);
         const pilot = dispatchMailboxIds();
         return this.repository.boxes(ids.filter(id => pilot.has(String(id)) && (!actor.fidman || actor.fidman.mailboxId === id)));
     }
@@ -349,7 +349,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
             const location = ctx.locations[0];
             // Skrzynka czytelna poza pilotażem też może być adresatem własnej kopii.
             const own = kind === 'FORWARD' ? []
-                : await this.repository.mailboxAddresses(await MailboxController.readableMailboxIds(actor.user));
+                : actor.fidman?.readable?.map(box => box.address) ?? await this.repository.mailboxAddresses(await MailboxController.readableMailboxIds(actor.user));
             Object.assign(d, await fromSource(box, location, kind, d.warnings, own));
         }
         d.footer = greet(d.footer, d.bodyText);

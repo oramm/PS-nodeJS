@@ -696,9 +696,13 @@ export default class SbAccessController {
         const account = conn ? await this.repository.getPersonAccount(userData.enviId, conn)
             : await this.repository.getPersonAccount(userData.enviId);
         if (!account?.isActive) return false;
-        if (!SB_MANAGER_ROLES.includes(account.systemRoleName as any)) return false;
-        return conn ? StaffMemberRepository.hasSbAccessManagement(userData.enviId, conn)
-            : StaffMemberRepository.hasSbAccessManagement(userData.enviId);
+        return this.canManageActiveAccount(userData.enviId, account.systemRoleName, conn);
+    }
+
+    static async canManageActiveAccount(personId: number, role: string | null | undefined, conn?: import('mysql2/promise').PoolConnection) {
+        if (!SB_MANAGER_ROLES.includes(role as any)) return false;
+        return conn ? StaffMemberRepository.hasSbAccessManagement(personId, conn)
+            : StaffMemberRepository.hasSbAccessManagement(personId);
     }
 
     /** Dostęp do SB wynika z aktywnego konta i bieżącego wpisu w bazie, niezależnie od roli. */

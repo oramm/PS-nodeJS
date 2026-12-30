@@ -7,7 +7,8 @@ import { SB_MAILBOX_PATTERN } from '../sbAccess/sbAccessTypes';
 import { SystemRoleName, UserData } from '../types/sessionTypes';
 import MailboxRepository, { MailboxRecord } from './MailboxRepository';
 import DirectAdminGateway, { DirectAdminRejectionError, DirectAdminUnknownResultError } from './directAdminGateway';
-import { canReadConfidential, NO_PROJECT_MAIL_ROLES, personMailboxes } from './mailboxAccessPolicy';
+import type { MembershipEdge } from '../persons/projectAssignments/projectMembership';
+import { mailboxAssigneeRows, canReadConfidential, NO_PROJECT_MAIL_ROLES, personMailboxes } from './mailboxAccessPolicy';
 import { PROJECT_SCOPED_ROLES } from '../setup/Sessions/projectScopedPolicy';
 import MailboxPasswordService, { mailboxPassword, passwordsManaged } from './MailboxPasswordService';
 
@@ -244,6 +245,19 @@ export default class MailboxController {
         if (!account?.isActive || NO_PROJECT_MAIL_ROLES.includes(account.systemRoleName as SystemRoleName)) return [];
         const codes = await this.personCodes(user.enviId, account.systemRoleName, check);
         return all.filter(m => codes.has(m.code)).map(m => m.id!);
+    }
+
+    /** Konto aktywne i przypisania pobrane na początku tego samego żądania FIDmana.
+     * Odczyty kolejno, żeby jedna karta zajmowała najwyżej jedno połączenie puli. */
+    static async readableForActiveAccount(personId: number, role: SystemRoleName, edges: MembershipEdge[]) {
+        if (await SbAccessController.canManageActiveAccount(personId, role))
+            return (await this.repository.find()).map(box => ({ id: box.id!, address: box.address }));
+        if (NO_PROJECT_MAIL_ROLES.includes(role)) return [];
+        const record = await new SbAccessRepository().getByPersonId(personId);
+        const owners = await this.repository.findOwners(true);
+        const rows = mailboxAssigneeRows(owners, edges);
+        const codes = new Set(personMailboxes(personId, rows, record?.levels.mail ?? [], role).map(m => m.code));
+        return owners.filter(m => codes.has(m.code)).map(({ id, address }) => ({ id, address }));
     }
 
     /** Kody skrzynek osoby według reguły personMailboxes (przypisania i wyjątki ręczne). */

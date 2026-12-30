@@ -10,7 +10,8 @@ import { key, Pin } from '../mailDispatches/dispatchDraft';
 import { DispatchError, dispatchMailboxIds, unavailable } from '../mailDispatches/dispatchRules';
 import { replyRecipients } from '../mailDispatches/dispatchSource';
 import type { Actor } from '../mailDispatches/MailDispatchController';
-import MailDispatchRepository from '../mailDispatches/MailDispatchRepository';
+import MailboxMessageRepository from '../incomingMails/MailboxMessageRepository';
+import { dataScopeProjectOurIds } from '../../persons/projectAssignments/projectMembership';
 import Repo from './FidmanMailRepository';
 import type { Identity, Input } from './FidmanMailValidator';
 import { mailHtml } from './mailHtml';
@@ -77,20 +78,22 @@ export async function context({ personId, contractId, fidmanContractId }: Identi
     const user = { enviId: personId, ...account } as UserData;
     const target = await Repo.target(pair);
     if (!target) throw unavailable();
+    const edges = await ProjectAssignmentRepository.findMembership({ personId });
     const scope = canReadConfidential(account.systemRoleName)
         ? undefined
-        : { projectOurIds: await ProjectAssignmentRepository.getDataScopeProjectOurIds(personId) };
+        : { projectOurIds: dataScopeProjectOurIds(edges, personId) };
     if (scope && !scope.projectOurIds.includes(target.projectOurId)) throw denied();
     const { mailboxId, address } = target;
     if (!mailboxId || !address) throw new DispatchError('NO_MAILBOX', 404);
-    const readable = await MailboxController.readableMailboxIds(user);
-    if (!readable.includes(mailboxId)) throw denied();
+    const readable = await MailboxController.readableForActiveAccount(personId, account.systemRoleName, edges);
+    if (!readable.some((box) => box.id === mailboxId)) throw denied();
     const actor: Actor = {
         user,
         scope,
         fidman: {
             contractId,
             mailboxId,
+            readable,
             recheck: async (conn) => {
                 const current = await Repo.account(personId, conn);
                 const box = await Repo.target(pair, conn);
@@ -120,7 +123,7 @@ export default class FidmanMailController {
     static async execute(op: string, q: Input) {
         const { actor, user, scope, repo, mailboxId, address, readable, canSend } = await context(q);
         const { contractId, draftId, version, messageId } = q;
-        const correspondence = CorrespondenceController.forMailbox(mailboxId);
+        const correspondence = CorrespondenceController.forReadableMailbox(mailboxId, user);
         const search = q.searchText?.trim() ?? '';
         const members = async (id: number) => {
             const found = await repo.members(id);
@@ -131,13 +134,14 @@ export default class FidmanMailController {
             case 'refresh':
                 return refresh(correspondence, user, mailboxId);
             case 'state': {
-                const [unread, status] = await Promise.all([repo.unread(), correspondence.status(user, { mailboxId })]);
+                const unread = await repo.unread();
+                const [status] = await new MailboxMessageRepository().statuses([mailboxId]);
                 const sum = (id: number | null) =>
                     unread.reduce((n, r) => n + (r.contractId === id ? Number(r.unread) : 0), 0);
                 return {
                     address,
                     canSend,
-                    syncedAt: status.mailboxes.find((box) => box.id === mailboxId)?.lastSuccessAt ?? null,
+                    syncedAt: status?.lastSuccessAt ? new Date(status.lastSuccessAt).toISOString() : null,
                     unread: { contract: sum(contractId), general: sum(null) },
                     contracts: await repo.contracts(),
                 };
@@ -172,7 +176,7 @@ export default class FidmanMailController {
                 if (!header) throw unavailable();
                 let reply = null;
                 if (canSend && last.replyFrom) {
-                    const own = await new MailDispatchRepository().mailboxAddresses(readable);
+                    const own = readable.map((box) => box.address);
                     try {
                         const { to, cc } = replyRecipients(
                             address,

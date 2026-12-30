@@ -59,9 +59,9 @@ export default class MailboxRepository {
     }
 
     /** Skrzynki z właścicielem (projekt albo kontrakt) - wejście reguły mailboxAssigneeRows. */
-    async findOwners(includePending = false, check?: MailboxCheck): Promise<MailboxOwnerRow[]> {
+    async findOwners(includePending = false, check?: MailboxCheck): Promise<(MailboxOwnerRow & { id: number })[]> {
         return ((await ToolsDb.getQueryCallbackAsync(
-            `SELECT m.Code AS code, m.Address AS address, m.ContractId AS contractId,
+            `SELECT m.Id AS id, m.Code AS code, m.Address AS address, m.ContractId AS contractId,
                 COALESCE(c.ProjectOurId, p.OurId) AS projectOurId, m.AllEmployees AS allEmployees,
                 m.PasswordVersion AS passwordVersion
             FROM Mailboxes m
@@ -69,7 +69,7 @@ export default class MailboxRepository {
             LEFT JOIN Projects p ON p.Id = m.ProjectId
             WHERE m.StatusCode IN (${includePending ? "'ACTIVE', 'PENDING'" : "'ACTIVE'"})${check ? ' AND m.Id=? LOCK IN SHARE MODE' : ''}`,
             check?.conn, check ? [check.id] : [],
-        )) as any[]).map((row): MailboxOwnerRow => ({ ...row, allEmployees: !!row.allEmployees }));
+        )) as any[]).map((row): MailboxOwnerRow & { id: number } => ({ ...row, allEmployees: !!row.allEmployees }));
     }
 
     async find(): Promise<MailboxRecord[]> {
