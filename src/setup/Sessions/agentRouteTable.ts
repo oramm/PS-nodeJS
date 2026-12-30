@@ -6,6 +6,8 @@
  * Trasa bez wpisu jest dla agenta zamknięta, a test kompletności nie pozwala jej wydać bez wpisu.
  */
 
+import FidmanMailValidator from '../../letters/fidmanMail/FidmanMailValidator';
+
 export type AgentRouteAccess = 'odczyt' | 'zapis' | 'zamkniete';
 /** Poziom "baza PS" z Dostępów SB, z którym agent osoby wszedł do PS. */
 export type PersonAgentPsDb = 'ro' | 'rw';
@@ -469,6 +471,7 @@ export const AGENT_ROUTE_TABLE: readonly AgentRouteRow[] = [
     ['DELETE', '/mailInvitation/:id', 'zamkniete', 'Usuwa zapisane zaproszenie z maila.'],
     ['GET', '/sbInstaller/paczka', 'zamkniete', 'Pobiera instalator Second Brain i wydaje nowy klucz urządzenia, stary przestaje działać.'],
     ['GET', '/sbInstaller/info', 'zamkniete', 'Techniczna trasa instalatora, zwraca numer wersji.'],
+    ...FidmanMailValidator.routes.map(path => ['POST', '/fidmanMail/' + path, 'zamkniete', 'Poczta wyłącznie dla serwera FIDmana.'] as const),
     ['POST', '/fidmanLetters/list', 'zamkniete', 'Lista pism wyłącznie dla serwera FIDmana.'],
     ['POST', '/eagAccess/check', 'zamkniete', 'Sprawdza dostęp do EAG wyłącznie dla serwera aplikacji.'],
     ['GET', '/sbAccess/eag', 'zamkniete', 'Pokazuje zarządzającym dostęp do EAG.'],

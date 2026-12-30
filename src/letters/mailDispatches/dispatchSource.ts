@@ -42,21 +42,28 @@ async function source(box: Box, loc: Location, body: boolean) {
 }
 
 export const sourcePins = async (box: Box, loc: Location) => (await source(box, loc, false)).pins;
-export async function fromSource(box: Box, loc: Location, kind: Draft['kind'], warnings: string[], ownAddresses: string[] = []) {
-    const { pins, text, envelope: env, header } = await source(box, loc, true);
+export function replyRecipients(address: string, env: Pick<import('imapflow').MessageEnvelopeObject, 'from' | 'to' | 'cc' | 'replyTo'>,
+    kind: Draft['kind'], warnings: string[], ownAddresses: string[]) {
     const forward = kind === 'FORWARD';
-    const id = normalizeMessageId(env.messageId);
-    if (!forward && (!id || !/^<[^<>\s]+>$/.test(id))) throw sourceError(box, loc, false);
     const normalize = (address: string) => address.trim().toLowerCase();
     // W7: kontynuacja własnej wysyłki tylko ze skrzynki nadawcy; z każdej innej skrzynki odpowiadamy nadawcy (jak klient poczty).
-    const outgoing = normalize(env.from?.[0]?.address ?? '') === normalize(box.address);
-    const own = new Set([box.address, ...(outgoing ? ownAddresses : [])].map(normalize));
+    const outgoing = normalize(env.from?.[0]?.address ?? '') === normalize(address);
+    const own = new Set([address, ...(outgoing ? ownAddresses : [])].map(normalize));
     const targets = outgoing ? env.to : env.replyTo?.length ? env.replyTo : env.from;
     const to = forward ? [] : addresses((targets ?? [])
         .filter(a => !outgoing || !own.has(a.address?.trim().toLowerCase() ?? ''))
         .map(a => ({ name: a.name ?? '', address: a.address ?? '' })));
     const copied = envelopeAddresses(outgoing ? [] : env.to, env.cc).filter(a => !own.has(a.toLowerCase()));
     const cc = kind === 'REPLY_ALL' ? suggestCc(copied.map(address => ({ name: '', address })), to, warnings) : [];
+    return { to, cc, outgoing };
+}
+
+export async function fromSource(box: Box, loc: Location, kind: Draft['kind'], warnings: string[], ownAddresses: string[] = []) {
+    const { pins, text, envelope: env, header } = await source(box, loc, true);
+    const forward = kind === 'FORWARD';
+    const id = normalizeMessageId(env.messageId);
+    if (!forward && (!id || !/^<[^<>\s]+>$/.test(id))) throw sourceError(box, loc, false);
+    const { to, cc, outgoing } = replyRecipients(box.address, env, kind, warnings, ownAddresses);
     if (!forward && !to.length) {
         if (!outgoing) throw sourceError(box, loc, false);
         warnings.push(EMPTY_REPLY_TO);

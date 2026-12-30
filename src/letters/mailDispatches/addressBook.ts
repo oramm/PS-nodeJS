@@ -38,6 +38,11 @@ export function mergeAddresses({ persons, entities, mails }: BookSources): BookE
     return [...book.values()];
 }
 
+export async function mailboxContacts(mailboxIds: number[], user?: MailReader, activeOnly = false) {
+    return await ToolsDb.getQueryCallbackAsync(`SELECT mm.MailboxId mailboxId, im.\`From\` \`from\`, mm.ToText \`to\`, mm.CcText cc FROM MailboxMessages mm JOIN IncomingMails im ON im.Id=mm.IncomingMailId
+            WHERE ${visible(user, privateMail('im'))} AND mm.MailboxId IN (?) ${activeOnly ? 'AND mm.DeletedAt IS NULL' : ''} AND im.IsHidden=0 ORDER BY mm.Id DESC LIMIT ${MAILS}`, undefined, [mailboxIds]) as BookSources['mails'];
+}
+
 /** Osoby i podmioty z PS oraz ci, z którymi pisano w skrzynkach dostępnych osobie. */
 export async function addressBook(mailboxIds: number[], user?: MailReader): Promise<BookEntry[]> {
     const query = (sql: string, params: unknown[] = []) => ToolsDb.getQueryCallbackAsync(sql, undefined, params) as Promise<any[]>;
@@ -45,8 +50,7 @@ export async function addressBook(mailboxIds: number[], user?: MailReader): Prom
         query(`SELECT p.Name name, p.Surname surname, p.Email email, p.Position position, e.Name entity FROM Persons p LEFT JOIN Entities e ON e.Id=p.EntityId WHERE p.Email LIKE '%@%' ORDER BY p.Id DESC`),
         query(`SELECT p.Name name, p.Surname surname, a.Address email, p.Position position, e.Name entity FROM ContactAddresses a JOIN Persons p ON p.Id=a.PersonId LEFT JOIN Entities e ON e.Id=p.EntityId`),
         query(`SELECT Name name, Email email FROM Entities WHERE Email LIKE '%@%' ORDER BY Id DESC`),
-        query(`SELECT mm.MailboxId mailboxId, im.\`From\` \`from\`, mm.ToText \`to\`, mm.CcText cc FROM MailboxMessages mm JOIN IncomingMails im ON im.Id=mm.IncomingMailId
-            WHERE ${visible(user, privateMail('im'))} AND mm.MailboxId IN (?) AND im.IsHidden=0 ORDER BY mm.Id DESC LIMIT ${MAILS}`, [mailboxIds]),
+        mailboxContacts(mailboxIds, user),
     ]);
     return mergeAddresses({ persons: [...persons, ...extra], entities, mails });
 }

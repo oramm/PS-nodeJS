@@ -1,3 +1,10 @@
+## 2026-12-30 – Poczta projektu w FIDmanie
+
+- Na lokalnej kopii sprawdzono 016_fidman_mail w górę, w dół i ponownie w górę oraz rejestr migracji. Przed wydaniem po kopii bazy zastosować migrację 016 z letters. Sprawdzić cztery tabele i kaskadę usuwania plików. Ograniczyć dostęp do bajtów załączników także dla kont SQL.
+- Wydać serwer i stronę PS przed włączeniem poczty po stronie FIDmana. Ustawić na obu serwerach nowy niezależny FIDMAN_MAIL_TOKEN (32–512 znaków ASCII bez spacji), a w FIDmanie PS_MAIL_URL. Nie logować żądań, odpowiedzi ani klucza. Sprawdzić limity pośredników dla 25 MiB pliku w JSON, blokadę poufnych i ponowne nadanie tego samego pliku.
+- Zakres wysyłki i dozwolone adresy nadal wynikają z MAIL_DISPATCH_MAILBOX_IDS i MAIL_DISPATCH_RECIPIENT_ALLOWLIST. Dopiero po odbiorze zakładki i osobnej zgodzie ustawić FIDMAN_MAIL_WEB_URL (origin HTTPS) oraz FIDMAN_MAIL_NOTIFICATIONS=true w PS. Sprawdzić link do #/contract/{id}/poczta, automatyczną synchronizację i pierwszą partię powiadomień (nieprzeczytane z 30 dni).
+- Wycofanie zaczyna się od wyłączenia powiadomień i usunięcia klucza poczty. Przed powrotem do starego kodu rozliczyć szkice UPLOAD i kopie oczekujące na zapis. Tabele zachować. Skrypt 016_fidman_mail_down usuwa pliki, przypisania i historię odczytów, wymaga kopii oraz uzgodnienia rejestru migracji.
+
 ## 2026-12-30 – Pisma z PS w FIDmanie
 
 - Bez migracji. Po zgodzie na wydanie ustawić wyłącznie na obu serwerach niezależny losowy `FIDMAN_LETTERS_TOKEN` (32–512 drukowalnych znaków ASCII bez spacji). Brak, błędny format lub powtórzenie któregokolwiek klucza EAG zamyka odczyt pism.

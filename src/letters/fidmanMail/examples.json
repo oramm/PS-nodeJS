@@ -1,0 +1,381 @@
+{
+  "state": {
+    "request": {
+      "personId": 11,
+      "contractId": 22,
+      "fidmanContractId": 33
+    },
+    "response": {
+      "address": "project@example.invalid",
+      "canSend": true,
+      "unread": {
+        "contract": 0,
+        "general": 2
+      },
+      "contracts": [
+        {
+          "id": 22,
+          "fidmanId": 33,
+          "name": "Budowa hali",
+          "number": null
+        }
+      ]
+    }
+  },
+  "threads": {
+    "request": {
+      "personId": 11,
+      "contractId": 22,
+      "fidmanContractId": 33,
+      "view": "general",
+      "page": 1,
+      "searchText": "Test"
+    },
+    "response": {
+      "page": 1,
+      "hasMore": false,
+      "threads": [
+        {
+          "messageId": 41,
+          "subject": "Test",
+          "from": "sender@example.invalid",
+          "date": "2026-12-30T09:00:00.000Z",
+          "preview": "Test",
+          "direction": "IN",
+          "count": 1,
+          "unread": 1,
+          "hasAttachments": true
+        }
+      ]
+    }
+  },
+  "thread": {
+    "request": {
+      "personId": 11,
+      "contractId": 22,
+      "fidmanContractId": 33,
+      "messageId": 41
+    },
+    "response": {
+      "contractId": null,
+      "reply": {
+        "sourceMailId": 41,
+        "to": [
+          {
+            "name": "",
+            "address": "sender@example.invalid"
+          }
+        ],
+        "cc": []
+      },
+      "messages": [
+        {
+          "id": 41,
+          "from": "sender@example.invalid",
+          "to": "project@example.invalid",
+          "cc": null,
+          "date": "2026-12-30T09:00:00.000Z",
+          "subject": "Test",
+          "direction": "IN",
+          "body": "Test",
+          "html": "<p>Test</p>",
+          "attachments": [
+            {
+              "part": "2",
+              "filename": "a.txt",
+              "contentType": "text/plain",
+              "size": 4,
+              "inline": false
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "read": {
+    "request": {
+      "personId": 11,
+      "contractId": 22,
+      "fidmanContractId": 33,
+      "messageId": 41
+    },
+    "response": {
+      "read": true
+    }
+  },
+  "attachment": {
+    "request": {
+      "personId": 11,
+      "contractId": 22,
+      "fidmanContractId": 33,
+      "messageId": 41,
+      "part": "2"
+    },
+    "binary": {
+      "contentType": "application/octet-stream",
+      "filename": "a.txt",
+      "inline": false,
+      "base64": "VGVzdA=="
+    }
+  },
+  "assign": {
+    "request": {
+      "personId": 11,
+      "contractId": 22,
+      "fidmanContractId": 33,
+      "messageId": 41,
+      "targetContractId": 22
+    },
+    "response": {
+      "contractId": 22
+    }
+  },
+  "drafts": {
+    "request": {
+      "personId": 11,
+      "contractId": 22,
+      "fidmanContractId": 33
+    },
+    "response": {
+      "drafts": [
+        {
+          "id": 51,
+          "version": 2,
+          "subject": "Test",
+          "to": [
+            {
+              "name": "",
+              "address": "sender@example.invalid"
+            }
+          ],
+          "state": "DRAFT",
+          "clarifyReason": null
+        }
+      ]
+    }
+  },
+  "draft/create": {
+    "request": {
+      "personId": 11,
+      "contractId": 22,
+      "fidmanContractId": 33,
+      "kind": "NEW"
+    },
+    "response": {
+      "id": 51,
+      "version": 1,
+      "state": "DRAFT",
+      "clarifyReason": null,
+      "copyState": "NONE",
+      "kind": "NEW",
+      "sourceMailId": null,
+      "subject": "",
+      "bodyText": "",
+      "footer": "Podpis projektu",
+      "to": [],
+      "cc": [],
+      "attachments": [],
+      "estimatedSize": 32,
+      "warnings": [],
+      "preparationFailed": false
+    }
+  },
+  "draft/get": {
+    "request": {
+      "personId": 11,
+      "contractId": 22,
+      "fidmanContractId": 33,
+      "draftId": 51
+    },
+    "response": {
+      "id": 51,
+      "version": 2,
+      "state": "DRAFT",
+      "clarifyReason": null,
+      "copyState": "NONE",
+      "kind": "NEW",
+      "sourceMailId": null,
+      "subject": "Test",
+      "bodyText": "Test",
+      "footer": "Podpis projektu",
+      "to": [
+        {
+          "name": "",
+          "address": "sender@example.invalid"
+        }
+      ],
+      "cc": [],
+      "attachments": [],
+      "estimatedSize": 40,
+      "warnings": [],
+      "preparationFailed": false
+    }
+  },
+  "draft/save": {
+    "request": {
+      "personId": 11,
+      "contractId": 22,
+      "fidmanContractId": 33,
+      "draftId": 51,
+      "version": 1,
+      "to": [
+        {
+          "name": "",
+          "address": "sender@example.invalid"
+        }
+      ],
+      "cc": [],
+      "subject": "Test",
+      "bodyText": "Test",
+      "selection": []
+    },
+    "response": {
+      "id": 51,
+      "version": 2,
+      "state": "DRAFT",
+      "clarifyReason": null,
+      "copyState": "NONE",
+      "kind": "NEW",
+      "sourceMailId": null,
+      "subject": "Test",
+      "bodyText": "Test",
+      "footer": "Podpis projektu",
+      "to": [
+        {
+          "name": "",
+          "address": "sender@example.invalid"
+        }
+      ],
+      "cc": [],
+      "attachments": [],
+      "estimatedSize": 40,
+      "warnings": [],
+      "preparationFailed": false
+    }
+  },
+  "draft/remove": {
+    "request": {
+      "personId": 11,
+      "contractId": 22,
+      "fidmanContractId": 33,
+      "draftId": 51,
+      "version": 2
+    },
+    "response": {
+      "id": 51,
+      "deleted": true
+    }
+  },
+  "draft/files": {
+    "request": {
+      "personId": 11,
+      "contractId": 22,
+      "fidmanContractId": 33,
+      "draftId": 51
+    },
+    "response": {
+      "version": 2,
+      "files": [
+        {
+          "key": "DRIVE:fileA",
+          "name": "a.txt",
+          "contentType": "text/plain",
+          "size": 4,
+          "version": "4",
+          "unavailable": false
+        }
+      ]
+    }
+  },
+  "draft/upload": {
+    "request": {
+      "personId": 11,
+      "contractId": 22,
+      "fidmanContractId": 33,
+      "draftId": 51,
+      "version": 2,
+      "uploadId": "local-1",
+      "filename": "a.txt",
+      "contentType": "text/plain",
+      "base64": "VGVzdA=="
+    },
+    "response": {
+      "id": 51,
+      "version": 3,
+      "state": "DRAFT",
+      "clarifyReason": null,
+      "copyState": "NONE",
+      "kind": "NEW",
+      "sourceMailId": null,
+      "subject": "Test",
+      "bodyText": "Test",
+      "footer": "Podpis projektu",
+      "to": [
+        {
+          "name": "",
+          "address": "sender@example.invalid"
+        }
+      ],
+      "cc": [],
+      "attachments": [
+        {
+          "key": "UPLOAD:local-1",
+          "name": "a.txt",
+          "contentType": "text/plain",
+          "size": 4,
+          "version": null,
+          "unavailable": false
+        }
+      ],
+      "estimatedSize": 48,
+      "warnings": [],
+      "preparationFailed": false
+    }
+  },
+  "draft/file": {
+    "request": {
+      "personId": 11,
+      "contractId": 22,
+      "fidmanContractId": 33,
+      "draftId": 51,
+      "version": 3,
+      "index": 0
+    },
+    "binary": {
+      "contentType": "application/octet-stream",
+      "filename": "a.txt",
+      "inline": false,
+      "base64": "VGVzdA=="
+    }
+  },
+  "draft/send": {
+    "request": {
+      "personId": 11,
+      "contractId": 22,
+      "fidmanContractId": 33,
+      "draftId": 51,
+      "version": 3
+    },
+    "response": {
+      "state": "SENDING",
+      "attempt": 1,
+      "version": 4
+    }
+  },
+  "addresses": {
+    "request": {
+      "personId": 11,
+      "contractId": 22,
+      "fidmanContractId": 33,
+      "searchText": "sender"
+    },
+    "response": {
+      "addresses": [
+        {
+          "name": "",
+          "address": "sender@example.invalid"
+        }
+      ]
+    }
+  }
+}

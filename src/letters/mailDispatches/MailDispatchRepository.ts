@@ -77,6 +77,9 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
             visibility += ` AND ${visibleLetter(filter.summaryFor, 'd.LetterId')}
                 AND (d.State<>'DRAFT' OR d.RepliesToLetterId IS NULL OR ${visibleLetter(filter.summaryFor, 'd.RepliesToLetterId')})`;
         }
+        const fidman = filter.summaryFor?.fidman;
+        if (fidman) visibility += mysql.format(' AND d.CreatedBy=? AND d.ContractId=? AND d.MailboxId=?',
+            [filter.summaryFor!.user.enviId, fidman.contractId, fidman.mailboxId]);
         const where = id ? 'Id=?' : letterId ? 'LetterId=?' : "MailboxId IN (?) AND (State <> 'SENT' OR CopyState <> 'OK')";
         const [rows] = await (conn ?? ToolsDb.pool).query<mysql.RowDataPacket[]>(
             `SELECT d.*, IF(d.State='DRAFT', d.Confidential, ${privateDispatch('d')}) AS EffectivePrivacy${letterId ? ', ' + deliveryTimeSql + ' AS DeliveryTime' : ''} FROM MailDispatches d WHERE ${where}${visibility} AND (d.DeletedAt IS NULL${id ? ' OR d.' + restorable : ''}) ORDER BY Id DESC ${lock ? 'FOR UPDATE' : ''}`, [id ?? letterId ?? ids]);
@@ -251,6 +254,20 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
             [d.id, d.attempt]);
         return rows[0];
     }
+    async detachUpload(conn: Conn, id: number, uploadId: string) {
+        await conn.query('DELETE FROM MailDispatchUploads WHERE DispatchId=? AND UploadId=?', [id, uploadId]);
+    }
+    async uploadBytes(id: number, uploadId: string) {
+        const [rows] = await ToolsDb.pool.query<mysql.RowDataPacket[]>(
+            'SELECT Content FROM MailDispatchUploads WHERE DispatchId=? AND UploadId=? ORDER BY ChunkNumber', [id, uploadId]);
+        return Buffer.concat(rows.map(row => row.Content));
+    }
+    async storeUpload(conn: Conn, id: number, uploadId: string, bytes: Buffer) {
+        const size = 4 * 1024 * 1024;
+        for (let i = 0; i < bytes.length; i += size)
+            await conn.execute('INSERT INTO MailDispatchUploads (DispatchId,UploadId,ChunkNumber,Content) VALUES (?,?,?,?)',
+                [id, uploadId, i / size, bytes.subarray(i, i + size)]);
+    }
     async raw(messageId: string, conn?: Conn) {
         const [rows] = await (conn ?? ToolsDb.pool).query<mysql.RowDataPacket[]>(
             'SELECT Content FROM MailDispatchRaw WHERE MessageId=? ORDER BY ChunkNumber', [messageId]);
@@ -319,6 +336,7 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
         }
         await conn.query(`UPDATE Letters l JOIN MailDispatches d ON d.LetterId=l.Id
             SET l.IncomingMailId=? WHERE d.Id=? AND d.State='SENT' AND l.IncomingMailId IS NULL`, [mailId, d.id]);
+        await conn.query('DELETE FROM MailDispatchUploads WHERE DispatchId=?', [d.id]);
         await conn.query('DELETE FROM MailDispatchRaw WHERE MessageId=?', [d.messageId]);
         return true;
     }

@@ -1,5 +1,5 @@
 import { canReadConfidential } from '../mailboxes/mailboxAccessPolicy';
-import { createHash, timingSafeEqual } from 'crypto';
+import { fidmanAuth } from './fidmanAuth';
 import express, { ErrorRequestHandler, RequestHandler } from 'express';
 import SigningJobRepository from '../signing/jobs/SigningJobRepository';
 import { SystemRoleName, UserData } from '../types/sessionTypes';
@@ -9,28 +9,6 @@ import LettersController from './LettersController';
 import MailboxController from '../mailboxes/MailboxController';
 import ToolsDb from '../tools/ToolsDb';
 import ToolsGd from '../tools/ToolsGd';
-
-const digest = (value: string) => createHash('sha256').update(value).digest();
-function authenticated(header?: string) {
-    const token = /^Bearer ([!-~]{32,512})$/.exec(header ?? '')?.[1];
-    const secret = process.env.FIDMAN_LETTERS_TOKEN;
-    if (!token || !secret || !/^[!-~]{32,512}$/.test(secret)) return false;
-    const expected = digest(secret);
-    return timingSafeEqual(digest(token), expected)
-        && !timingSafeEqual(digest(process.env.EAG_FIDMAN_TOKEN ?? ''), expected)
-        && !timingSafeEqual(digest(process.env.EAG_FIN_TOKEN ?? ''), expected);
-}
-
-const authorize: RequestHandler = (req, res, next) => {
-    res.set('Cache-Control', 'no-store');
-    // Node fetch również wysyła Sec-Fetch-Mode: cors.
-    if (!authenticated(req.headers.authorization) || ['origin', 'cookie', 'sec-fetch-site', 'sec-fetch-dest',
-        'referer', 'x-envi-sb-device-token', 'x-envi-agent-token', 'x-envi-sb-agent-key'].some(k => k in req.headers)) {
-        res.status(401).end();
-        return;
-    }
-    next();
-};
 
 const text = (value: unknown) => value === null || value === undefined || value === '' ? null : String(value);
 // Stare wiersze mają w bazie datę 0000-00-00; JSON.stringify w liście PS też robi z niej null.
@@ -106,4 +84,4 @@ const list: RequestHandler = async (req, res) => {
 };
 
 const invalidJson: ErrorRequestHandler = (_error, _req, res, _next) => { res.status(400).end(); };
-export const fidmanLetters = [authorize, express.json({ limit: '4kb' }), list, invalidJson];
+export const fidmanLetters = [fidmanAuth('FIDMAN_LETTERS_TOKEN'), express.json({ limit: '4kb' }), list, invalidJson];

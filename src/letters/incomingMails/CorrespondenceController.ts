@@ -82,6 +82,11 @@ const defaultDeps = (): CorrespondenceDeps => ({
 export default class CorrespondenceController {
     constructor(private readonly deps: CorrespondenceDeps = defaultDeps()) {}
 
+    static forMailbox(id: number) {
+        return new CorrespondenceController({ ...defaultDeps(), readableMailboxIds: async user =>
+            (await MailboxController.readableMailboxIds(user)).includes(id) ? [id] : [] });
+    }
+
     private static instance?: CorrespondenceController;
     static get shared(): CorrespondenceController {
         return (this.instance ??= new CorrespondenceController());

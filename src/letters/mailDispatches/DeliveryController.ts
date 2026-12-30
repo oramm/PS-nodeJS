@@ -124,7 +124,7 @@ export default class DeliveryController extends MailDispatchController {
         const files = [];
         for (const p of d.attachments) {
             signal.throwIfAborted();
-            files.push(await this.content(p, ctx, signal));
+            files.push(await this.content(p, ctx, signal, d.id));
         }
         signal.throwIfAborted();
         const raw = await compose(d, d.messageId!, d.dateHeader!, files);
