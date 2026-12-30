@@ -213,6 +213,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
                 ...(state === 'DRAFT' && { ...ctx.labels, fromAddress: ctx.box.address,
                     letter: letterSummary(ctx.letter), regardingLetter: letterSummary(ctx.regarding), caseId: d.caseId, regardingLetterId: d.regardingLetterId,
                     createdBy: d.createdBy, updatedBy: d.updatedBy, isByAgent: d.isByAgent }),
+                ...(actor.fidman && { updatedAt: d.updatedAt ?? d.createdAt }),
                 ...((letterId || actor.fidman) && { sentAt: d.sentAt, to: d.to, cc: d.cc }) });
         }
         return result;

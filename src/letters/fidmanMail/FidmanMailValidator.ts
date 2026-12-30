@@ -2,7 +2,7 @@ import type { Address } from '../mailDispatches/dispatchRules';
 
 export type Identity = { personId: number; contractId: number; fidmanContractId: number };
 export type Input = Identity & {
-    view: 'contract' | 'general';
+    view: 'contract' | 'general' | 'sent';
     searchText?: string;
     page?: number;
     messageId: number;
@@ -55,7 +55,7 @@ const operations: Record<string, Record<string, Rule>> = {
     state: {},
     refresh: {},
     addresses: search,
-    threads: { view: (v) => v === 'contract' || v === 'general', page: optional(id), ...search },
+    threads: { view: (v) => v === 'contract' || v === 'general' || v === 'sent', page: optional(id), ...search },
     thread: message,
     read: message,
     assign: { ...message, targetContractId: id },

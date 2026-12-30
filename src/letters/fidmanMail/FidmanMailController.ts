@@ -56,9 +56,14 @@ function file(pin: Pin & { unavailable?: boolean }) {
         unavailable: !!pin.unavailable,
     };
 }
-function draft(d: Awaited<ReturnType<DeliveryController['get']>>) {
+function privacyLabel(user: UserData, marked?: number | boolean) {
+    return marked && canReadConfidential(user.systemRoleName) ? { confidential: true as const } : {};
+}
+
+function draft(user: UserData, d: Awaited<ReturnType<DeliveryController['get']>>) {
     return {
         id: d.id,
+        ...privacyLabel(user, d.confidential),
         version: d.version,
         state: d.state,
         clarifyReason: d.clarifyReason,
@@ -161,13 +166,15 @@ export default class FidmanMailController {
             }
             case 'threads': {
                 const page = q.page ?? 1;
-                const rows = await repo.page(q.view === 'contract' ? contractId : null, search, page);
-                await repo.visit();
+                const sent = q.view === 'sent';
+                const rows = await repo.page(q.view === 'general' ? null : contractId, search, page, sent);
+                if (!sent) await repo.visit();
                 return {
                     page,
                     hasMore: Number(rows[0]?.total ?? 0) > page * 50,
                     threads: rows.map((r) => ({
                         messageId: r.id,
+                        ...privacyLabel(user, r.confidential),
                         subject: r.subject,
                         from: r.from,
                         to: r.to,
@@ -212,6 +219,7 @@ export default class FidmanMailController {
                 }
                 return {
                     contractId: group[0].contractId,
+                    ...privacyLabel(user, last.confidential),
                     reply,
                     messages: visible.map((m) => ({
                         id: m.id,
@@ -265,8 +273,10 @@ export default class FidmanMailController {
                 return {
                     drafts: rows
                         .filter((d) => d.state !== 'SENT')
-                        .map(({ id, version, subject, to, state, clarifyReason }) => ({
+                        .map(({ id, version, subject, to, state, clarifyReason, updatedAt, confidential }) => ({
                             id,
+                            ...privacyLabel(user, confidential),
+                            updatedAt,
                             version,
                             subject,
                             to,
@@ -278,13 +288,14 @@ export default class FidmanMailController {
             case 'draft/create':
                 if (q.sourceMailId) await members(q.sourceMailId);
                 return draft(
+                    user,
                     await delivery.createDraft(actor, { kind: q.kind, mailboxId, contractId, sourceMailId: q.sourceMailId }),
                 );
             case 'draft/get':
-                return draft(await delivery.details(actor, draftId));
+                return draft(user, await delivery.details(actor, draftId));
             case 'draft/save': {
                 const { to, cc, subject, bodyText, selection } = q;
-                return draft(await delivery.save(actor, draftId, { version, to, cc, subject, bodyText, selection }));
+                return draft(user, await delivery.save(actor, draftId, { version, to, cc, subject, bodyText, selection }));
             }
             case 'draft/files': {
                 const catalog = await delivery.files(actor, draftId);
@@ -295,7 +306,7 @@ export default class FidmanMailController {
                 const bytes = Buffer.from(base64, 'base64');
                 if (!bytes.length || bytes.length > 25 * 1024 * 1024 || bytes.toString('base64') !== base64)
                     throw new DispatchError('INVALID');
-                return draft(await delivery.upload(actor, draftId, version, { uploadId, filename, contentType }, bytes));
+                return draft(user, await delivery.upload(actor, draftId, version, { uploadId, filename, contentType }, bytes));
             }
             case 'draft/file':
                 return delivery.preview(actor, draftId, String(q.index), version);

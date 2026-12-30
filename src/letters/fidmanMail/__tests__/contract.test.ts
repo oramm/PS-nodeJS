@@ -23,6 +23,15 @@ test.each(Validator.routes)('%s accepts only its own request and server identity
     ])
         expect(Validator.valid(op, { ...request, ...extra })).toBe(false);
 });
+test('sent is a threads view, privacy and modification times are response-only', () => {
+    const { request } = examples.threads;
+    for (const view of ['contract', 'general', 'sent']) {
+        expect(Validator.valid('threads', { ...request, view })).toBe(true);
+    }
+    expect(Validator.valid('threads', { ...request, view: 'inbox' })).toBe(false);
+    expect(Validator.valid('draft/save', { ...examples['draft/save'].request, confidential: true })).toBe(false);
+    expect(Validator.valid('drafts', { ...examples.drafts.request, updatedAt: '2026-12-30' })).toBe(false);
+});
 test('reply requires an anchor, attachments cannot contain client supplied paths or metadata', () => {
     const q = examples.state.request;
     expect(Validator.valid('draft/create', { ...q, kind: 'REPLY' })).toBe(false);

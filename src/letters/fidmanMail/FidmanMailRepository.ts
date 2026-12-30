@@ -1,4 +1,5 @@
 import type { PoolConnection, RowDataPacket, ResultSetHeader } from 'mysql2/promise';
+import { canReadConfidential } from '../../mailboxes/mailboxAccessPolicy';
 import ToolsDb from '../../tools/ToolsDb';
 import { privateMail, privateDispatch, privateLetter, visible } from '../../mailboxes/mailPrivacy';
 import { SystemRoleName, UserData } from '../../types/sessionTypes';
@@ -17,6 +18,7 @@ type Summary = Thread & {
     direction: 'IN' | 'OUT';
     hasAttachments: number;
     total: number;
+    confidential: number;
 };
 
 async function rows<T>(sql: string, values: unknown[], conn?: PoolConnection) {
@@ -69,7 +71,7 @@ export default class FidmanMailRepository {
     }
 
     // Id wiadomości jest kotwicą, nigdy kluczem rozmowy. Grupa zmienia się także przy późnym nadejściu rodzica.
-    private threads(search?: string, anchorId?: number) {
+    private threads(search?: string, anchorId?: number, sent = false) {
         // Tylko lista (również z pustą frazą) pokazuje spinacz. Nie licz messages ponownie dla każdego wątku.
         const attachment = search === undefined ? '0' : "im.Attachments NOT IN ('','[]')";
         // Kotwica tylko zawęża koszt obliczeń. Nadal musi sama przejść filtr copies
@@ -82,9 +84,17 @@ export default class FidmanMailRepository {
         const match = search
             ? "CONCAT_WS(' ',im.Subject,im.Body,im.`From`,mm.ToText,mm.CcText,im.Attachments) LIKE ? ESCAPE '!'"
             : '1';
+        // Wszystkie wiadomości nadal rozstrzygają przypisanie rozmowy. W „Wysłanych”
+        // zamiast podsumowania rozmowy pokazujemy każdą wiadomość z aktywną kopią OUT.
+        const summary = sent
+            ? '0 unread,1 count,NULL lastIncoming,m.hit,m.attached hasAttachments,1 rn'
+            : `SUM(m.unread) OVER (PARTITION BY m.tk) unread,COUNT(*) OVER (PARTITION BY m.tk) count,
+                MAX(IF(m.unread,m.loc,NULL)) OVER (PARTITION BY m.tk) lastIncoming,
+                MAX(m.hit) OVER (PARTITION BY m.tk) hit,MAX(m.attached) OVER (PARTITION BY m.tk) hasAttachments,
+                ROW_NUMBER() OVER (PARTITION BY m.tk ORDER BY m.stamp DESC,m.id DESC) rn`;
         const sql = `WITH copies AS (
             SELECT mm.IncomingMailId id,MAX(IF(mm.Direction='IN',mm.Id,NULL)) loc,
-                MAX(IF(mm.Direction='OUT',mm.Id,NULL)) outgoing,MAX(${match}) hit,MAX(${attachment}) attached
+                MAX(IF(mm.Direction='OUT',mm.Id,NULL)) outgoing,MAX(${sent && search ? "mm.Direction='OUT' AND " : ''}${match}) hit,MAX(${attachment}) attached
             FROM MailboxMessages mm JOIN IncomingMails im ON im.Id=mm.IncomingMailId
             ${anchor}
             WHERE mm.MailboxId=? ${restrict} AND mm.DeletedAt IS NULL AND NOT ${hiddenMailSql} AND ${visible(this.user, privateMail('im'))}
@@ -117,11 +127,9 @@ export default class FidmanMailRepository {
             WHERE p.OurId=? AND c.FidmanContractId>0 AND ${mailbox}=?
         ), summary AS (
             SELECT m.id,m.tk,m.outgoing,m.stamp, r.ContractId contractId,
-                SUM(m.unread) OVER (PARTITION BY m.tk) unread,COUNT(*) OVER (PARTITION BY m.tk) count,
-                MAX(IF(m.unread,m.loc,NULL)) OVER (PARTITION BY m.tk) lastIncoming,
-                MAX(m.hit) OVER (PARTITION BY m.tk) hit,MAX(m.attached) OVER (PARTITION BY m.tk) hasAttachments,
-                ROW_NUMBER() OVER (PARTITION BY m.tk ORDER BY m.stamp DESC,m.id DESC) rn
+                ${summary}
             FROM messages m LEFT JOIN ranked r ON r.tk=m.tk AND r.rn=1
+            ${sent ? 'WHERE m.outgoing IS NOT NULL' : ''}
         ) `;
         return {
             sql,
@@ -148,13 +156,14 @@ export default class FidmanMailRepository {
             values,
         );
     }
-    async page(contract: number | null, search: string, page: number) {
-        const { sql, values } = this.threads(search);
+    async page(contract: number | null, search: string, page: number, sent = false) {
+        const { sql, values } = this.threads(search, undefined, sent);
+        const confidential = canReadConfidential(this.user.systemRoleName) ? privateMail('im') : '0';
         return rows<Summary>(
             sql +
                 `SELECT s.id,s.contractId,s.unread,s.count,s.lastIncoming,im.Subject subject,im.\`From\` AS \`from\`,
             im.Date date, LEFT(im.Body,180) preview, IF(s.outgoing,'OUT','IN') direction,
-            sent.ToText AS \`to\`,s.hasAttachments,
+            sent.ToText AS \`to\`,s.hasAttachments, ${confidential} confidential,
             COUNT(*) OVER () total FROM summary s JOIN IncomingMails im ON im.Id=s.id
             LEFT JOIN MailboxMessages sent ON sent.Id=s.outgoing
             WHERE s.rn=1 AND s.hit=1 AND s.contractId <=> ? ORDER BY s.stamp DESC,s.id DESC LIMIT 50 OFFSET ?`,

@@ -31,6 +31,7 @@ export type Draft = Message & Links & {
     kind: 'NEW' | 'LETTER' | 'REPLY' | 'REPLY_ALL' | 'FORWARD'; attachments: Pin[]; warnings: string[]; pdfOlderAck: string | null;
 };
 export type Dispatch = Draft & Snapshot & {
+    updatedAt?: Date | null; createdAt?: Date | null;
     deletedAt?: Date | null; deletedBy?: number | null; createdBy?: number; updatedBy?: number;
     id: number; version: number; messageId: string | null; dateHeader: Date | null; rawSize: number | null; rawSha256: string | null;
     claimedBy: number | null; claimedAt: Date | null;

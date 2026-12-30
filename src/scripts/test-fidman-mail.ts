@@ -26,7 +26,12 @@ function shape(actual: any, example: any, path: string) {
         assert(Array.isArray(actual), path);
         for (const row of actual) if (example.length) shape(row, example[0], path + '[]');
     } else if (typeof example === 'object') {
-        assert.deepEqual(Object.keys(actual).sort(), Object.keys(example).sort(), path);
+        const expected = Object.keys(example);
+        if (example.confidential === true) {
+            if ('confidential' in actual) assert.equal(actual.confidential, true, path);
+            else expected.splice(expected.indexOf('confidential'), 1);
+        }
+        assert.deepEqual(Object.keys(actual).sort(), expected.sort(), path);
         for (const key of Object.keys(example)) shape(actual[key], example[key], path + '.' + key);
     } else assert.equal(typeof actual, typeof example, path);
 }
@@ -532,6 +537,82 @@ async function main() {
         await notify();
         assert.equal(notices.length, 5);
         console.log('SQL HTTP: access, privacy, personal reads, assignment merge, notices OK', checks);
+        // Wysłane spoza FIDmana. Dwie wiadomości w jednej rozmowie przypisanej
+        // przez przychodzący oryginał, pozostałe przez sprawę. Wszystkie daty równe.
+        const sentPage = (searchText = '', page = 1) =>
+            call('threads', { ...other, view: 'sent', searchText, page });
+        const idsOf = (page: any) => page.threads.map((r: any) => r.messageId);
+        const noLabel = (v: any) => assert(!('confidential' in v));
+        const source = await mail(primary, 'incoming-only');
+        await call('assign', { messageId: source, targetContractId: other.contractId });
+        const topic = keys[keys.length - 1];
+        const sentIds: number[] = [];
+        for (let i = 0; i < 50; i++) {
+            const id = await mail(primary, 'external-' + i);
+            sentIds.push(id);
+            await sql("UPDATE IncomingMails SET Date='2024-01-01', `From`=?, CaseId=?, ThreadKey=?, Body=?, Attachments=? WHERE Id=?", [
+                sender, i < 2 ? null : caseId, i < 2 ? topic : keys[keys.length - 1],
+                i === 1 ? 'body-of-second' : 'Test', i === 0 ? '[]' : '[{"filename":"test.pdf"}]', id,
+            ]);
+            await sql("UPDATE MailboxMessages SET Folder='External',Direction='OUT',ToText=?,CcText=? WHERE IncomingMailId=?", [
+                i === 0 ? 'Unikat <unique@example.invalid>' : recipient, i === 1 ? 'copy@example.invalid' : null, id,
+            ]);
+        }
+        const extraCopy = (id: number, direction: string, to: string) => add('MailboxMessages', {
+            MailboxId: primary, Folder: 'Archive-' + direction, Direction: direction,
+            UidValidity: 1, Uid: id, IncomingMailId: id, ToText: to,
+        });
+        await extraCopy(sentIds[0], 'OUT', 'Unikat <unique@example.invalid>');
+        await extraCopy(sentIds[0], 'IN', 'incoming-recipients@example.invalid');
+        await extraCopy(hidden, 'OUT', 'private-recipient@example.invalid');
+        await extraCopy(await mail(primary, 'general-only'), 'OUT', recipient);
+        const ordered = [...sentIds].reverse();
+        const sentList = await sentPage();
+        assert.deepEqual(idsOf(sentList), ordered);
+        assert.equal(sentList.hasMore, false);
+        assert.deepEqual(await sentPage('', 2), { page: 2, hasMore: false, threads: [] });
+        assert.deepEqual(await sentPage('private-recipient'), { page: 1, hasMore: false, threads: [] });
+        for (const r of sentList.threads) {
+            noLabel(r);
+            assert.deepEqual([r.direction, r.count, r.unread, r.hasAttachments], ['OUT', 1, 0, r.messageId !== sentIds[0]]);
+        }
+        assert.equal(sentList.threads[49].to, 'Unikat <unique@example.invalid>');
+        assert.deepEqual(idsOf(await call('threads', { view: 'sent' })), []);
+        assert.deepEqual(idsOf(await sentPage('unique@example.invalid')), [sentIds[0]]);
+        assert.deepEqual(idsOf(await sentPage('copy@example.invalid')), [sentIds[1]]);
+        assert.deepEqual(idsOf(await sentPage('body-of-second')), [sentIds[1]]);
+        assert.deepEqual(idsOf(await sentPage('incoming-only')), []);
+        assert.deepEqual(idsOf(await sentPage('incoming-recipients')), []);
+        const opened = await call('thread', { messageId: sentIds[1], ...other });
+        noLabel(opened);
+        assert.equal(opened.contractId, other.contractId);
+        assert.deepEqual(opened.messages.map((m: any) => m.id).sort(), [source, ...sentIds.slice(0, 2)].sort());
+        await call('thread', { messageId: hidden, ...other }, 404);
+        await senders('ENVI_EMPLOYEE');
+        const office = await sentPage();
+        assert.equal(office.hasMore, true);
+        assert.deepEqual(idsOf(office), [hidden, ...ordered.slice(0, 49)]);
+        assert.equal(office.threads[0].confidential, true);
+        office.threads.slice(1).forEach(noLabel);
+        assert.deepEqual(idsOf(await sentPage('', 2)), [sentIds[0]]);
+        assert.deepEqual(idsOf(await sentPage('private-recipient')), [hidden]);
+        assert.equal((await call('thread', { messageId: hidden, ...other })).confidential, true);
+        const contractPage = await call('threads', { view: 'contract', ...other });
+        assert.equal(contractPage.threads.filter((r: any) => r.confidential === true).length, 1);
+        assert.equal((await call('draft/get', { draftId: secretDraft.id })).confidential, true);
+        const privateReply = await call('draft/create', { kind: 'REPLY', sourceMailId: hidden });
+        assert.equal(privateReply.confidential, true);
+        const edited = await call('draft/save', { draftId: privateReply.id, version: privateReply.version });
+        assert.equal(edited.confidential, true);
+        const uploaded = await call('draft/upload', { draftId: edited.id, version: edited.version, ...file });
+        assert.equal(uploaded.confidential, true);
+        const privateRow = (await call('drafts')).drafts.find((r: any) => r.id === uploaded.id);
+        assert.equal(privateRow.confidential, true);
+        assert.equal(privateRow.updatedAt, (await one('SELECT UpdatedAt FROM MailDispatches WHERE Id=?', [uploaded.id])).UpdatedAt.toISOString());
+        await senders('ENVI_COOPERATOR');
+        assert(!(await call('drafts')).drafts.some((d: any) => d.id === uploaded.id));
+        await call('draft/get', { draftId: uploaded.id }, 404);
+        console.log('Sent: inspector 50+0, office 50+1, 2 sent in one thread, duplicate copies, search and privacy OK');
         const newDraft = async () => {
             const created = await call('draft/create', { kind: 'NEW' });
             return call('draft/save', {
@@ -554,7 +635,11 @@ async function main() {
         const submitted = await newDraft();
         const draftId = submitted.id;
         const change = { draftId, version: submitted.version };
-        assert.equal((await call('drafts')).drafts[0].id, draftId);
+        const publicRow = (await call('drafts')).drafts[0];
+        assert.equal(publicRow.id, draftId);
+        assert.equal(publicRow.updatedAt, new Date(publicRow.updatedAt).toISOString());
+        noLabel(publicRow);
+        noLabel(submitted);
         await call('draft/save', { ...change, selection: [{ key: 'DRIVE:outside', version: '1' }] }, 404);
         await call('draft/save', { ...change, version: 1 }, 409);
         await call('draft/get', { draftId, personId: second }, 404);
