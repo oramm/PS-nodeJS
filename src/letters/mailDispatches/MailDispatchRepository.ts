@@ -1,5 +1,5 @@
-import { MailReader, privateDispatch, privateMailId, visible } from '../../mailboxes/mailPrivacy';
-import { lockMailThread, setThreadPrivacy } from '../incomingMails/threadPrivacy';
+import { letterReference, MailReader, privateDispatch, privateMailId, visible } from '../../mailboxes/mailPrivacy';
+import { attemptThreads, lockMailThread, setThreadPrivacy } from '../incomingMails/threadPrivacy';
 import { caseLabel } from '../incomingMails/caseLabel';
 import { STALLED_MINUTES, transition } from './dispatchRules';
 import mysql from 'mysql2/promise';
@@ -100,8 +100,8 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
     async letter(id: number, box: Box, actor: Actor | null, conn?: Conn): Promise<Letter | undefined> {
         const rows = await ToolsDb.getQueryCallbackAsync(
             `SELECT l.Id id,l.IsOur isOur,l.Number number,l.Description description,l.Status status,l.GdFolderId folder,
-                l.GdDocumentId document,l.RelatedLetterNumber related,l.LastUpdated lastUpdated,
-                l.IncomingMailId incomingMailId,l.ResponseIKNumber responseNumber,l.ResponseDueDate responseDueDate,
+                l.GdDocumentId document,${letterReference(actor?.user, 'l.RelatedLetterNumber')} related,l.LastUpdated lastUpdated,
+                l.IncomingMailId incomingMailId,${letterReference(actor?.user, 'l.ResponseIKNumber')} responseNumber,l.ResponseDueDate responseDueDate,
                 l.CreationDate creationDate,l.RegistrationDate registrationDate,
                 (SELECT SignedGdFileId FROM DocumentSignatures WHERE SourceType='LETTER' AND LetterId=l.Id ORDER BY Id DESC LIMIT 1) signed
              FROM Letters l WHERE l.Id=? AND l.ProjectId=? AND (? IS NULL OR ? IN (${contracts}))
@@ -219,8 +219,10 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
         return result.affectedRows;
     }
     async beginAttempt(conn: Conn, d: Dispatch, reused: boolean) {
-        const thread = d.sourceMailId && (d.kind === 'REPLY' || d.kind === 'REPLY_ALL')
-            ? await lockMailThread(conn, d.sourceMailId) : d.messageId!;
+        // Przy ponowieniu klucz mógł już zostać przeniesiony przez scalenie.
+        const original = reused ? await attemptThreads(conn, [d.messageId!]) : [];
+        const thread = original[0]?.ThreadKey ?? (d.sourceMailId && (d.kind === 'REPLY' || d.kind === 'REPLY_ALL')
+            ? await lockMailThread(conn, d.sourceMailId) : d.messageId!);
         await conn.query(
             `INSERT INTO MailDispatchAttempts (DispatchId,Attempt,MessageId,ReusedMessageId,ClaimedBy,ClaimedAt,ThreadKey)
              VALUES (?,?,?,?,?,UTC_TIMESTAMP(),?)`,

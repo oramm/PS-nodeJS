@@ -150,6 +150,18 @@ describe('CorrespondenceController', () => {
             expect(repo.setConfidential).toHaveBeenLastCalledWith(undefined, 3, [1], 5, false);
         });
 
+    test.each(['ER_LOCK_DEADLOCK', 'ER_LOCK_WAIT_TIMEOUT'])('ponawia całą transakcję do 3 razy po %s', async code => {
+        (SbAccessRepository.prototype.getPersonAccount as jest.Mock).mockResolvedValue({ isActive: true, systemRoleName: u.systemRoleName });
+        const error = Object.assign(new Error('blokada'), { code });
+        repo.setConfidential = jest.fn().mockRejectedValueOnce(error).mockRejectedValueOnce(error)
+            .mockResolvedValueOnce(true).mockRejectedValue(error);
+        const transaction = jest.spyOn(deps, 'transaction');
+        await expect(controller.setConfidential(u, 3, true)).resolves.toEqual({ confidential: true });
+        expect(transaction).toHaveBeenCalledTimes(3);
+        await expect(controller.setConfidential(u, 3, false)).rejects.toBe(error);
+        expect(transaction).toHaveBeenCalledTimes(6);
+    });
+
     test('obca wiadomosc to 404, nie 403', async () => {
         repo.visibleMessage.mockResolvedValue(undefined);
         await expect(controller.thread(u, undefined, 3)).rejects.toMatchObject({ status: 404 });
@@ -705,7 +717,8 @@ test('ukrycie i przywrócenie sprawdzają skrzynkę oraz powiązania przy zapisi
 test('P1.1 ponowny odczyt OUT zachowuje oryginalny Message-ID przy osobnym kluczu', async () => {
     const Store = require('../MailboxMessageRepository').default;
     const query = require('../../../tools/ToolsDb').default.getQueryCallbackAsync as jest.Mock;
-    const conn = { query: async () => [[{ threadKey: '<nowy@ps.collision>' }]] };
+    const conn = { query: async (sql: string) => sql.includes('FROM MailDispatchAttempts')
+        ? [[]] : [[{ threadKey: '<nowy@ps.collision>' }]] };
     const messageId = '<ps-test@envi.com.pl>';
     const derived = '<nowy@ps.collision>';
     const old = [{ id: 71, messageId, syncStatus: 'COMPLETE', contentHash: 'first' }];
@@ -715,7 +728,7 @@ test('P1.1 ponowny odczyt OUT zachowuje oryginalny Message-ID przy osobnym klucz
         const known = complete ? [{ id: 72, messageId: derived, syncStatus: 'PARTIAL' }] : [];
         query.mockReset().mockResolvedValueOnce(known).mockResolvedValueOnce(old);
         if (!complete) query.mockResolvedValueOnce([]);
-        query.mockResolvedValueOnce(old.map(r => ({ MessageId: r.messageId, ThreadKey: r.messageId }))).mockResolvedValueOnce([]);
+        query.mockResolvedValueOnce(old.map(r => ({ MessageId: r.messageId, ThreadKey: r.messageId })));
         if (!complete) query.mockResolvedValueOnce({ insertId: 72 });
         const message = { messageId, threadKey: messageId, status: complete ? 'COMPLETE' : 'PARTIAL',
             contentHash: complete ? 'second' : null };

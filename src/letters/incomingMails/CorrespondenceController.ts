@@ -154,13 +154,19 @@ export default class CorrespondenceController {
         if (typeof value !== 'boolean') throw new CorrespondenceError('Wybierz stan poufności.', 400);
         if (!canReadConfidential(user.systemRoleName)) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
         const readable = await this.deps.readableMailboxIds(user);
-        await this.deps.transaction(async conn => {
-            const account = await new SbAccessRepository().getPersonAccount(user.enviId, conn);
-            if (!account?.isActive || !canReadConfidential(account.systemRoleName)
-                || !await this.deps.repo.setConfidential(conn, id, readable, user.enviId, value))
-                throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
-        });
-        return { confidential: value };
+        for (let attempt = 1; ; attempt++) {
+            try {
+                await this.deps.transaction(async conn => {
+                    const account = await new SbAccessRepository().getPersonAccount(user.enviId, conn);
+                    if (!account?.isActive || !canReadConfidential(account.systemRoleName)
+                        || !await this.deps.repo.setConfidential(conn, id, readable, user.enviId, value))
+                        throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
+                });
+                return { confidential: value };
+            } catch (error: any) {
+                if (attempt >= 3 || !['ER_LOCK_DEADLOCK', 'ER_LOCK_WAIT_TIMEOUT'].includes(error?.code)) throw error;
+            }
+        }
     }
 
     async setHidden(user: UserData, id: number, hidden: boolean) {

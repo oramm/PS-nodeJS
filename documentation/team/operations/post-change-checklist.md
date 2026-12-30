@@ -2031,3 +2031,5 @@ Copy the block below for each new change:
 - Lokalnie zastosowano letters/015_mail_privacy. Zweryfikowano rejestr migracji, klucz główny MailThreadPrivacy, pola decyzji szkicu, indeks wątku prób i uzupełnienie identyfikatorów wcześniejszych prób.
 - Przed udostępnieniem zastosować migrację przed serwerem, uaktualnić wszystkie procesy synchronizacji, wycofać stare hasła IMAP i bazy oraz kopie osób bez uprawnień. Sprawdzić dostęp do plików poza PS.
 - Cofanie po wyłączeniu dostępu osób spoza ENVI i zabezpieczeniu decyzji. Plik 015_mail_privacy_down.sql usuwa oznaczenia.
+
+- [ ] Po wydaniu serwera i zatrzymaniu wszystkich starych procesów ponownie wykonać sam końcowy `UPDATE` z `src/letters/migrations/015_mail_privacy.sql`. Uzupełnia wyłącznie puste klucze prób z okna wydania. Serwer naprawia je też przy pierwszym dopasowaniu wiadomości lub ponowieniu. Sprawdzić, czy `SELECT COUNT(*) FROM MailDispatchAttempts WHERE MessageId IS NOT NULL AND ThreadKey IS NULL` zwraca zero.

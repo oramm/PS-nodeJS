@@ -1,5 +1,8 @@
 import { loadEnv } from '../setup/loadEnv';
 loadEnv();
+import { randomUUID } from 'node:crypto';
+import type { PoolConnection, ResultSetHeader } from 'mysql2/promise';
+import { setThreadPrivacy } from '../letters/incomingMails/threadPrivacy';
 import assert from 'node:assert/strict';
 import ToolsDb from '../tools/ToolsDb';
 import { withLockConnection } from '../tools/lockConnection';
@@ -16,7 +19,47 @@ import CaseEventRepository from '../contracts/milestones/cases/caseEvents/CaseEv
 import { roleReachesRoute } from '../setup/Sessions/projectScopedPolicy';
 
 // yarn ts-node src/scripts/test-mail-privacy.ts z jawnym lokalnym celem.
-// Tabele sesyjne MariaDB zasłaniają oryginały. DML dopiero po utworzeniu wszystkich kopii schematu.
+// Dwa połączenia muszą widzieć te same wiersze. Osobna próba z unikalnymi kluczami,
+// potem reszta scenariuszy na tabelach tymczasowych zasłaniających oryginały.
+async function concurrentReview(a: PoolConnection) {
+    const b = await ToolsDb.pool.getConnection();
+    const key = () => `<${randomUUID()}@test.invalid>`;
+    const unrelated = key(), root = key(), reply = key();
+    const sync = new MailboxMessageRepository();
+    const repo = new CorrespondenceRepository();
+    const insert = async (conn: PoolConnection, id: string, thread: string) => {
+        const [row] = await conn.query<ResultSetHeader>(
+            `INSERT INTO IncomingMails (MessageId, ThreadKey, Account, Subject, Body, \`From\`, \`To\`, Date)
+             VALUES (?, ?, 'test-privacy', 'Test', 'Test', 'a@test.invalid', 'b@test.invalid', NOW())`, [id, thread]);
+        return row.insertId;
+    };
+    try {
+        await b.query('SET SESSION innodb_lock_wait_timeout=2');
+        const other = await insert(b, unrelated, unrelated);
+        await a.beginTransaction();
+        await insert(a, root, root);
+        await setThreadPrivacy(a, root, true, 1);
+        await sync.adoptChildren(a, root, root);
+        // Z FOR UPDATE na skanie nagłówków to zapytanie kończy się timeoutem.
+        await b.query('UPDATE IncomingMails SET ReviewedAt=NOW() WHERE Id=?', [other]);
+        await a.commit();
+        await b.beginTransaction();
+        const parent = await sync.parentThreadKey(b, [root]);
+        assert.equal(parent, root);
+        const child = await insert(b, reply, parent);
+        await b.commit();
+        assert.equal(await repo.mailForMatch(child, a, { systemRoleName: SystemRoleName.ENVI_COOPERATOR } as UserData), undefined);
+        assert.ok(await repo.mailForMatch(child, a, { systemRoleName: SystemRoleName.ENVI_EMPLOYEE } as UserData));
+        console.log('SQL OK — dwa połączenia, niezależna zmiana i poufna odpowiedź');
+    } finally {
+        await b.rollback();
+        b.destroy();
+        await a.rollback();
+        await a.query('DELETE FROM IncomingMails WHERE MessageId IN (?) AND Account=?', [[unrelated, root, reply], 'test-privacy']);
+        await a.query('DELETE FROM MailThreadPrivacy WHERE ThreadKey=?', [root]);
+    }
+}
+
 async function main() {
     assert.equal(process.env.NODE_ENV, 'development');
     assert.equal(process.env.DB_HOST, '127.0.0.1');
@@ -24,6 +67,7 @@ async function main() {
     assert.equal(process.env.DB_PORT, '3306');
     const conn = await ToolsDb.pool.getConnection();
     try {
+        await concurrentReview(conn);
         const sql = (s: string) => conn.query(s);
         const tables = ['Projects','Mailboxes','Contracts','Cases','CaseTypes','Milestones','Persons_Contracts',
             'Letters','Letters_Entities','Letters_Cases','Entities','Persons','PersonAccounts','IncomingMails','MailboxMessages',
@@ -128,7 +172,7 @@ async function main() {
                 check((await repo.letters([first], range, user)).length, 'powiązanie');
                 check(await repo.visibleLetter(1, user, range), 'pismo otrzymane');
                 check(await repo.visibleLetter(2, user, range), 'pismo wysłane przed połączeniem kopii');
-                check((await letters.findNumberSeries('TEST1', user)).length, 'numer');
+                assert.equal((await letters.findNumberSeries('TEST1')).length, 1, 'zajęty numer');
                 check((await letters.findIncomingNumberConflicts('TEST1', range, user)).length, 'konflikty');
                 check((await new CaseEventRepository().find({}, range, user)).length, 'zdarzenia sprawy');
                 check((await countDrafts(user, range, [1])).draftCount, 'licznik');
@@ -175,12 +219,55 @@ async function main() {
             await repo.setConfidential(conn, first, [1], 1, true);
             await deliveries.beginAttempt(conn, { id: 1, attempt: 1, claimedBy: 1, kind: 'REPLY', sourceMailId: first,
                 messageId: '<reply@test>', confidential: false } as Dispatch, false);
+            // Okno między 015 a zatrzymaniem poprzedniej wersji serwera.
+            await sql("UPDATE MailDispatchAttempts SET ThreadKey=NULL WHERE MessageId='<reply@test>'");
+            for (let pass = 0; pass < 2; ++pass)
+                assert.equal(await sync.parentThreadKey(conn, ['<reply@test>']), '<one@test>');
             const reply = await receive(7, '<reply2@test>', '<reply@test>');
             assert.equal(await repo.mailReadable(reply, [1], coop), false);
             await repo.setConfidential(conn, reply, [1], 1, false);
             assert.equal(await repo.mailReadable(first, [1], coop), true);
             const [flags] = await conn.query('SELECT ChangedBy FROM MailThreadPrivacy WHERE ChangedAt IS NOT NULL AND Confidential=0 AND ThreadKey=?', ['<one@test>']);
             assert.equal((flags as any[])[0].ChangedBy, 1);
+            await draft(5, first, 'FORWARD', false);
+            await draft(6, first, 'FORWARD', false);
+            const forward = async (id: number, messageId: string, state: string) => {
+                await conn.query('UPDATE MailDispatches SET State=?, Attempt=1, MessageId=? WHERE Id=?', [state, messageId, id]);
+                await deliveries.beginAttempt(conn, { id, attempt: 1, claimedBy: 1, kind: 'FORWARD', messageId } as Dispatch, false);
+            };
+            await forward(5, '<fwd@test>', 'SENT');
+            const sent = await receive(8, '<fwd@test>', undefined, true);
+            await draft(7, sent, 'FORWARD', false);
+            await forward(7, '<fwd2@test>', 'SENDING');
+            await repo.setConfidential(conn, first, [1], 1, true);
+            const inFlight = await receive(9, '<early2@test>', '<fwd2@test>');
+            await repo.setConfidential(conn, first, [1], 1, false);
+            assert.equal(await repo.mailReadable(sent, [1], coop), false);
+            assert.equal(await repo.mailReadable(inFlight, [1], coop), false);
+            assert.equal((await deliveries.find({ id: 6 }, conn))[0].confidential, true);
+            await repo.setConfidential(conn, sent, [1], 1, false);
+            assert.equal(await repo.mailReadable(sent, [1], coop), true);
+            assert.equal(await repo.mailReadable(inFlight, [1], coop), false);
+
+            await letter(3, null);
+            await sql("UPDATE Letters SET RelatedLetterNumber='dot. te-st 1 / INNY',ResponseIKNumber='TEST1' WHERE Id=3");
+            await repo.setConfidential(conn, first, [1], 1, true);
+            for (const role of [SystemRoleName.ENVI_COOPERATOR, SystemRoleName.EXTERNAL_USER, SystemRoleName.ENVI_EMPLOYEE]) {
+                const user = reader(role);
+                const staff = role === SystemRoleName.ENVI_EMPLOYEE;
+                const refs = await letters.references(3, user, conn);
+                assert.equal(!!refs.relatedLetterNumber, staff);
+                assert.equal(!!refs.responseIKNumber, staff);
+                const hits = await letters.find({ orConditions: [{ ids: [3], searchText: 'TEST1' }],
+                    milestoneParentType: 'CONTRACT', userData: user });
+                assert.equal(hits.length, staff ? 1 : 0);
+                const related = await feedCandidates(user, undefined, [1], [1], { filter: 'ALL',
+                    related: { kind: 'letter', id: 3, mode: 'DIRECT' } });
+                const row = related.find(r => r.kind === 'letter' && r.id === 3)!;
+                assert.equal(!!row.links?.response, staff);
+                assert.equal(!!row.links?.related, staff);
+            }
+            console.log('SQL OK — maskowanie numerów, przekazania, szkice i próby w toku');
             console.log('SQL OK — zdjęcie, obie strony scalenia i odpowiedź przed kopią');
         });
     } finally {

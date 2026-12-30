@@ -1,4 +1,4 @@
-import { lockMailThread, mergeThreads } from './threadPrivacy';
+import { attemptThreads, lockMailThread, mergeThreads } from './threadPrivacy';
 import { createHash } from 'crypto';
 import NamedLockRepository from '../../repositories/NamedLockRepository';
 import mysql from 'mysql2/promise';
@@ -189,10 +189,7 @@ export default class MailboxMessageRepository extends NamedLockRepository {
             `SELECT MessageId, COALESCE(ThreadKey, MessageId) AS ThreadKey FROM IncomingMails WHERE MessageId IN (?) FOR UPDATE`,
             conn, [candidates],
         )) as any[];
-        const attempts = (await ToolsDb.getQueryCallbackAsync(
-            'SELECT MessageId, ThreadKey FROM MailDispatchAttempts WHERE MessageId IN (?) AND ThreadKey IS NOT NULL FOR UPDATE',
-            conn, [candidates],
-        )) as any[];
+        const attempts = await attemptThreads(conn, candidates);
         const byId = new Map([...rows, ...attempts].map((r) => [r.MessageId as string, r.ThreadKey as string]));
         const keys = [...new Set(candidates.map(c => byId.get(c)).filter((k): k is string => !!k))];
         if (keys.length > 1) {
@@ -206,10 +203,11 @@ export default class MailboxMessageRepository extends NamedLockRepository {
 
     /** Rodzic przyszedł po dzieciach: dzieci (i ich wątki) przejmują jego klucz wątku. */
     async adoptChildren(conn: mysql.PoolConnection, messageId: string, threadKey: string): Promise<void> {
+        // LIKE z początkowym % skanuje wszystkie maile. Blokujemy dopiero scalane klucze w mergeThreads.
         const like = `%${messageId.replace(/[\\%_]/g, '\\$&')}%`;
         const rows = (await ToolsDb.getQueryCallbackAsync(
             `SELECT DISTINCT COALESCE(ThreadKey, MessageId) AS ThreadKey FROM IncomingMails
-             WHERE MessageId <> ? AND (InReplyTo = ? OR ReferencesHeader LIKE ?) AND COALESCE(ThreadKey, MessageId) <> ? FOR UPDATE`,
+             WHERE MessageId <> ? AND (InReplyTo = ? OR ReferencesHeader LIKE ?) AND COALESCE(ThreadKey, MessageId) <> ?`,
             conn,
             [messageId, messageId, like, threadKey],
         )) as any[];
