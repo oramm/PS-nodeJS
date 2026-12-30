@@ -80,10 +80,10 @@ describe('Hasła SB - reguły (bez bazy)', () => {
     });
 
     it('nazwy haseł wynikają z uprawnień: skrzynka -> poczta-<kod>, baza PS tylko gdy poziom != brak', () => {
-        expect(expectedSecretNames({ repos: 'none', psDb: 'none', drive: 'none', mail: [] })).toEqual([]);
-        expect(expectedSecretNames({ ...LEVELS, mail: ['faktury', 'marek'] })).toEqual(['poczta-faktury', 'poczta-marek', 'baza-ps']);
+        expect(expectedSecretNames({ repos: 'none', psDb: 'none', drive: 'none', mail: [] }, 'ENVI_EMPLOYEE')).toEqual([]);
+        expect(expectedSecretNames({ ...LEVELS, mail: ['faktury', 'marek'] }, 'ENVI_EMPLOYEE')).toEqual(['poczta-faktury', 'poczta-marek', 'baza-ps']);
         // Odczyt i zapis bazy dają to samo jedno hasło (jedno wspólne konto agentów).
-        expect(expectedSecretNames({ ...LEVELS, psDb: 'rw', mail: [] })).toEqual(['baza-ps']);
+        expect(expectedSecretNames({ ...LEVELS, psDb: 'rw', mail: [] }, 'ENVI_EMPLOYEE')).toEqual(['baza-ps']);
     });
 
     const REGISTRY = [
@@ -96,8 +96,8 @@ describe('Hasła SB - reguły (bez bazy)', () => {
 
     it('konto techniczne tylko dla skrzynek projektu i kontraktu bez hasła od PS; ręczne wyjątki zachowują swoje sekrety', () => {
         const levels = { ...LEVELS, psDb: 'none', mail: ['faktury'] } as any;
-        expect(expectedSecretNames(levels, [], REGISTRY)).toEqual(['poczta-faktury']);
-        expect(expectedSecretNames(levels, [{ code: 'projekt' }], REGISTRY)).toEqual(['poczta-faktury', SB_SECRET_AGENT_MAIL]);
+        expect(expectedSecretNames(levels, 'ENVI_EMPLOYEE', [], REGISTRY)).toEqual(['poczta-faktury']);
+        expect(expectedSecretNames(levels, 'ENVI_EMPLOYEE', [{ code: 'projekt' }], REGISTRY)).toEqual(['poczta-faktury', SB_SECRET_AGENT_MAIL]);
         expect(describeSecretName(SB_SECRET_AGENT_MAIL)).toBe('konto techniczne poczty (agent)');
     });
 
@@ -106,15 +106,15 @@ describe('Hasła SB - reguły (bez bazy)', () => {
         [['faktury'], ['poczta-faktury']],
         [['kontrakt', 'projekt', 'faktury', 'nieznany'], ['poczta-faktury', 'poczta-nieznany', SB_SECRET_AGENT_MAIL]],
     ])('ręczny wyjątek %j wybiera hasła według właściciela skrzynki', (mail, expected) => {
-        expect(expectedSecretNames({ ...LEVELS, psDb: 'none', mail } as any, [], REGISTRY)).toEqual(expected);
+        expect(expectedSecretNames({ ...LEVELS, psDb: 'none', mail } as any, 'ENVI_EMPLOYEE', [], REGISTRY)).toEqual(expected);
     });
 
     it('SKO-2: skrzynka z hasłem od PS (projektu albo ogólnofirmowa) = własne poczta-<kod>, bez konta technicznego', () => {
         const levels = { ...LEVELS, psDb: 'none', mail: [] } as any;
-        expect(expectedSecretNames(levels, [{ code: 'zarzadzana' }, { code: 'biuro' }], REGISTRY)).toEqual(['poczta-zarzadzana', 'poczta-biuro']);
-        expect(expectedSecretNames(levels, [{ code: 'zarzadzana' }, { code: 'kontrakt' }], REGISTRY)).toEqual(['poczta-zarzadzana', SB_SECRET_AGENT_MAIL]);
+        expect(expectedSecretNames(levels, 'ENVI_EMPLOYEE', [{ code: 'zarzadzana' }, { code: 'biuro' }], REGISTRY)).toEqual(['poczta-zarzadzana', 'poczta-biuro']);
+        expect(expectedSecretNames(levels, 'ENVI_EMPLOYEE', [{ code: 'zarzadzana' }, { code: 'kontrakt' }], REGISTRY)).toEqual(['poczta-zarzadzana', SB_SECRET_AGENT_MAIL]);
         // wyjątek ręczny i ta sama skrzynka z reguły dają jedno hasło
-        expect(expectedSecretNames({ ...levels, mail: ['zarzadzana'] }, [{ code: 'zarzadzana' }], REGISTRY)).toEqual(['poczta-zarzadzana']);
+        expect(expectedSecretNames({ ...levels, mail: ['zarzadzana'] }, 'ENVI_EMPLOYEE', [{ code: 'zarzadzana' }], REGISTRY)).toEqual(['poczta-zarzadzana']);
     });
 
     it('odcisk klucza = RFC 7638 (wektor z RFC 7638 rozdz. 3.1), na ekranie 8 znaków hex w dwóch grupach', () => {
@@ -187,7 +187,7 @@ describe('Hasła SB - kontroler', () => {
         append = jest.spyOn(SbAccessEventRepository.prototype, 'append').mockResolvedValue(undefined);
         remove = jest.spyOn(SbAccessSecretRepository.prototype, 'remove').mockResolvedValue([]);
         upsert = jest.spyOn(SbAccessSecretRepository.prototype, 'upsert').mockResolvedValue(undefined);
-        jest.spyOn(SbAccessRepository.prototype, 'getPersonAccount').mockResolvedValue({ personId: 131, isActive: true } as any);
+        jest.spyOn(SbAccessRepository.prototype, 'getPersonAccount').mockResolvedValue({ personId: 131, isActive: true, systemRoleName: 'ENVI_EMPLOYEE' } as any);
         jest.spyOn(MailboxRepository.prototype, 'findWithAssignees').mockResolvedValue([]);
         jest.spyOn(MailboxRepository.prototype, 'find').mockResolvedValue([
             { code: 'faktury', projectId: null, contractId: null }, { code: 'chocianow-ik', projectId: null, contractId: 21 },
@@ -608,3 +608,9 @@ describe('MBX-4: szyfrogram nie trafia do globalnego logu, odpowiedzi błędu an
         expect(request.body).toEqual({ ourId: 'TST' });
     });
 });
+
+it.each(['ENVI_COOPERATOR', 'EXTERNAL_USER', 'CLIENT', 'CONTRACT_WORKER', null])(
+    '%s nie pobiera haseł IMAP, kopii technicznej ani wspólnej bazy nawet z wyjątkiem ręcznym', role => {
+        expect(expectedSecretNames({ ...LEVELS, psDb: 'rw', mail: ['manual'] }, role,
+            [{ code: 'box' }], [{ code: 'box', projectId: 1, contractId: null }])).toEqual([]);
+    });

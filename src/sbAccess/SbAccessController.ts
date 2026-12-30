@@ -18,7 +18,7 @@ import SbGithubGateway, {
 import SbDriveGateway from './SbDriveGateway';
 import SbAccessSecretRepository from './SbAccessSecretRepository';
 import MailboxRepository, { MailboxRecord } from '../mailboxes/MailboxRepository';
-import { MailboxAssigneeRow, PersonMailbox, personMailboxes } from '../mailboxes/mailboxAccessPolicy';
+import { canReadConfidential, MailboxAssigneeRow, PersonMailbox, personMailboxes } from '../mailboxes/mailboxAccessPolicy';
 import MailboxPasswordService from '../mailboxes/MailboxPasswordService';
 import { DRIVE_TOOL_NAME, healthReportFileName, parseHealthReport } from './sbHealthPolicy';
 import { AgentAccessMap, agentAccessMap, driveMembership } from './agentAccessMap';
@@ -139,6 +139,7 @@ export default class SbAccessController {
     static async listPersonMailboxes(record: SbAccessRecord): Promise<{ mailboxes: (PersonMailbox & { managed: boolean })[] }> {
         const rows = await this.mailboxes.findWithAssignees();
         const account = await this.repository.getPersonAccount(record.personId);
+        if (!account?.isActive || !canReadConfidential(account.systemRoleName)) return { mailboxes: [] };
         const managed = new Set(rows.filter((row) => row.passwordVersion != null).map((row) => row.code));
         return { mailboxes: personMailboxes(record.personId, rows, record.levels.mail, account?.systemRoleName)
             .map((mailbox) => ({ ...mailbox, managed: managed.has(mailbox.code) })) };
@@ -199,7 +200,7 @@ export default class SbAccessController {
     private static async expectedSecrets(personId: number, levels: SbAccessLevels, rows?: MailboxAssigneeRow[], registry?: MailboxRecord[]): Promise<string[]> {
         const account = await this.repository.getPersonAccount(personId);
         const mailboxes = personMailboxes(personId, rows ?? await this.mailboxes.findWithAssignees(), levels.mail, account?.systemRoleName);
-        return expectedSecretNames(levels, mailboxes, registry ?? (levels.mail.length || mailboxes.length ? await this.mailboxes.find() : []));
+        return expectedSecretNames(levels, account?.isActive ? account.systemRoleName : null, mailboxes, registry ?? (levels.mail.length || mailboxes.length ? await this.mailboxes.find() : []));
     }
 
     static async recordTransition(

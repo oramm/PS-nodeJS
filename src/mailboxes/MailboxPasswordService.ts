@@ -6,7 +6,7 @@ import { encryptForComputer, mailboxSecretName } from '../sbAccess/sbSecretsPoli
 import { SbAccessRecord } from '../sbAccess/sbAccessTypes';
 import MailboxRepository, { MailboxHolderRow, MailboxRecord } from './MailboxRepository';
 import DirectAdminGateway from './directAdminGateway';
-import { MailboxAssigneeRow, personMailboxes } from './mailboxAccessPolicy';
+import { canReadConfidential, MailboxAssigneeRow, personMailboxes } from './mailboxAccessPolicy';
 import MailboxController, { MailboxError } from './MailboxController';
 import SbAccessEventRepository from '../sbAccess/SbAccessEventRepository';
 
@@ -31,7 +31,7 @@ export function staleMailboxes(holders: MailboxHolderRow[], rows: MailboxAssigne
         const mailbox = registry.find((m) => m.id === holder.mailboxId);
         if (mailbox?.passwordVersion == null || holder.version !== mailbox.passwordVersion) continue;
         if (!codesOf.has(holder.personId)) codesOf.set(holder.personId, new Set(
-            holder.isActive && (holder.statusCode === 'INVITED' || holder.statusCode === 'ACTIVE')
+            holder.isActive && canReadConfidential(holder.systemRoleName) && (holder.statusCode === 'INVITED' || holder.statusCode === 'ACTIVE')
                 ? personMailboxes(holder.personId, rows, holder.manualCodes, holder.systemRoleName).map((m) => m.code)
                 : []));
         if (!codesOf.get(holder.personId)!.has(mailbox.code)) stale.set(mailbox.id!, mailbox);
@@ -69,6 +69,7 @@ export default class MailboxPasswordService {
             this.secrets.listByPersonId(record.personId),
             this.repository.holderVersions(record.personId),
         ]);
+        if (!account?.isActive || !canReadConfidential(account.systemRoleName)) return;
         const mine = new Set(personMailboxes(record.personId, rows, record.levels.mail, account?.systemRoleName).map((m) => m.code));
         const names = new Set(given.map((secret) => secret.name));
         const issued: string[] = [];

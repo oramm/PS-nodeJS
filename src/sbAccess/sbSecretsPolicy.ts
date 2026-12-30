@@ -1,3 +1,4 @@
+import { canReadConfidential } from '../mailboxes/mailboxAccessPolicy';
 import { constants, createHash, createPublicKey, JsonWebKey, publicEncrypt, randomBytes } from 'crypto';
 import { SbAccessError } from './sbAccessPolicy';
 import { SbAccessLevels, SbPublicKeyJwk } from './sbAccessTypes';
@@ -31,7 +32,8 @@ export interface MailboxSecretInfo {
  * gdy poziom bazy jest inny niż brak. `mailboxes` = wynik personMailboxes, `registry` = spis skrzynek.
  * Hasła spoza tej listy nie da się udostępnić, a przy zmianie poziomów wypadają z bazy.
  */
-export function expectedSecretNames(levels: SbAccessLevels, mailboxes: { code: string }[] = [], registry: MailboxSecretInfo[] = []): string[] {
+export function expectedSecretNames(levels: SbAccessLevels, role: string | null | undefined, mailboxes: { code: string }[] = [], registry: MailboxSecretInfo[] = []): string[] {
+    if (!canReadConfidential(role)) return [];
     const byCode = new Map(registry.map((mailbox) => [mailbox.code, mailbox]));
     const viaAgent = (code: string) => {
         const mailbox = byCode.get(code);

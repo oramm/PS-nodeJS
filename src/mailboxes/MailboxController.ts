@@ -7,7 +7,7 @@ import { SB_MAILBOX_PATTERN } from '../sbAccess/sbAccessTypes';
 import { SystemRoleName, UserData } from '../types/sessionTypes';
 import MailboxRepository, { MailboxRecord } from './MailboxRepository';
 import DirectAdminGateway, { DirectAdminRejectionError, DirectAdminUnknownResultError } from './directAdminGateway';
-import { NO_PROJECT_MAIL_ROLES, personMailboxes } from './mailboxAccessPolicy';
+import { canReadConfidential, NO_PROJECT_MAIL_ROLES, personMailboxes } from './mailboxAccessPolicy';
 import { PROJECT_SCOPED_ROLES } from '../setup/Sessions/projectScopedPolicy';
 import MailboxPasswordService, { mailboxPassword, passwordsManaged } from './MailboxPasswordService';
 
@@ -204,11 +204,12 @@ export default class MailboxController {
     static async assertAccess(id: number, user?: UserData): Promise<MailboxRecord> {
         const mailbox = await this.repository.get(id);
         if (!mailbox) throw new MailboxError('Nie znaleziono skrzynki.', 404);
-        if (await SbAccessController.canManage(user)) return mailbox;
+        if (!canReadConfidential(user?.systemRoleName)) throw new MailboxError('Brak uprawnień do tej skrzynki.', 403);
         if (!user?.enviId) throw new MailboxError('Zaloguj się, aby zarządzać skrzynką.', 403);
         const sb = new SbAccessRepository();
         const account = await sb.getPersonAccount(user.enviId);
-        if (!account?.isActive) throw new MailboxError('Brak uprawnień do tej skrzynki.', 403);
+        if (!account?.isActive || !canReadConfidential(account.systemRoleName)) throw new MailboxError('Brak uprawnień do tej skrzynki.', 403);
+        if (await SbAccessController.canManage(user)) return mailbox;
         if (mailbox.createdByPersonId === user.enviId
             && !NO_PROJECT_MAIL_ROLES.includes(account.systemRoleName as SystemRoleName)) return mailbox;
         if (!(await this.personCodes(user.enviId, account.systemRoleName)).has(mailbox.code))

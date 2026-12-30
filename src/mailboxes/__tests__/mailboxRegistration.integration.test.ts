@@ -81,7 +81,7 @@ describe('MBX-3 rejestracja i trasy (prawdziwy kontroler i TaskStore, atrapy DB 
         (DirectAdminGateway.setAgentCopy as jest.Mock).mockResolvedValue(undefined);
         (SbAccessController.canManage as jest.Mock).mockResolvedValue(false);
         (SbAccessRepository as jest.Mock).mockImplementation(() => ({
-            getPersonAccount: jest.fn().mockResolvedValue({ isActive: true }),
+            getPersonAccount: jest.fn().mockResolvedValue({ isActive: true, systemRoleName: 'ENVI_EMPLOYEE' }),
             getByPersonId: jest.fn().mockResolvedValue({ levels: { mail: ['manual'] } }),
         }));
         repository.find.mockImplementation(async () => rows.map(row => ({ ...row })));
@@ -122,7 +122,7 @@ describe('MBX-3 rejestracja i trasy (prawdziwy kontroler i TaskStore, atrapy DB 
     });
 
     async function call(route: string, parsedBody: any = {}, personId = 1, params: any = {}, query: any = {}) {
-        const request = { parsedBody, body: parsedBody, params, query, session: { userData: { enviId: personId } } };
+        const request = { parsedBody, body: parsedBody, params, query, session: { userData: { enviId: personId, systemRoleName: 'ENVI_EMPLOYEE' } } };
         const response = { status: jest.fn().mockReturnThis(), send: jest.fn(), setHeader: jest.fn() };
         const next = jest.fn();
         await handlers[route](request, response, next);
@@ -211,7 +211,7 @@ describe('MBX-3 rejestracja i trasy (prawdziwy kontroler i TaskStore, atrapy DB 
     ])('%s (%s): zakładający bez przypisań dostaje hasło, inna osoba dostaje 403', async (route, mode) => {
         repository.findWithAssignees.mockResolvedValue([]);
         (SbAccessRepository as jest.Mock).mockImplementation(() => ({
-            getPersonAccount: jest.fn().mockResolvedValue({ isActive: true }),
+            getPersonAccount: jest.fn().mockResolvedValue({ isActive: true, systemRoleName: 'ENVI_EMPLOYEE' }),
             getByPersonId: jest.fn().mockResolvedValue(undefined),
         }));
         const registered = await call(route, {

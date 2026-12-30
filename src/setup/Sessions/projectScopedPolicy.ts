@@ -153,10 +153,6 @@ const BASE_ROUTES: RoutePattern[] = [
  */
 const COOPERATOR_EXTRA_ROUTES: RoutePattern[] = [
     { method: 'GET', path: '/mailboxes' },
-    { method: 'POST', path: '/mailboxes/:id/password' },
-    { method: 'POST', path: '/mailboxes/:id/provision' },
-    { method: 'POST', path: '/mailboxes/:id/agentCopy' },
-    { method: 'POST', path: '/mailboxes/:id/project' },
     // Ekran Korespondencja: poczta przypisanych projektów (zakres: MailboxController.readableMailboxIds).
     { method: 'GET', path: '/mailDispatchBoxes' },
     { method: 'GET', path: '/mailDispatchAddresses' },
