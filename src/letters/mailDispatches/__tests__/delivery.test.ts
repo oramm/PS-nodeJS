@@ -35,7 +35,7 @@ const setup = () => {
     d = {
         id: 9, version: 1, mailboxId: 1, fromName: 'Jan | ENVI - P', fromAddress: box.address, letterId: 7,
         repliesToLetterId: 8, subject: 'Test', bodyText: 'Treść', to: [{ name: '', address: 'a@test.pl' }], cc: [],
-        attachments: [{ kind: 'DRIVE' }], state: 'SENDING', attempt: 1, claimedBy: 3, claimedAt: new Date(), smtpStartedAt: null,
+        attachments: [{ kind: 'DRIVE', gdFileId: 'signed' }], state: 'SENDING', attempt: 1, claimedBy: 3, claimedAt: new Date(), smtpStartedAt: null,
         messageId: '<ps-test@envi.com.pl>', rawSha256: sha256(raw), copyState: 'NONE', warnings: [], rejectedRecipients: []
     } as any;
     approval = 'Zatwierdzony';
@@ -60,6 +60,7 @@ const setup = () => {
         refreshClaim: jest.fn(async () => { d.claimedAt = new Date(); return 1; }),
         copyFailure: jest.fn().mockResolvedValue(undefined),
         startSmtp: jest.fn(async () => { d.smtpStartedAt = new Date(); return 1; }),
+        signatures: jest.fn(async () => [{ sourceType: 'LETTER', sourceId: 'doc', signedId: 'signed', signedName: 'Pismo_pdp.pdf', isNew: 0 }]),
         outcome: jest.fn(), history: jest.fn().mockResolvedValue([]), evidence: jest.fn().mockResolvedValue(undefined),
     };
     service = new DeliveryController(repo);
@@ -346,7 +347,7 @@ test('dwa przejęcia tej samej wersji, jeden pracownik w tle', async () => {
     const work: (() => void)[] = [];
     jest.spyOn(global, 'setImmediate').mockImplementation(((f: () => void) => work.push(f)) as any);
     d.state = 'DRAFT'; d.attempt = 0;
-    jest.spyOn(service as any, 'load').mockImplementation(async () => ({ d: { ...d }, ctx: { box, letter: { folder: 'folder' } } }));
+    jest.spyOn(service as any, 'load').mockImplementation(async () => ({ d: { ...d }, ctx: { box, letter: { folder: 'folder' } }, signatures: await repo.signatures() }));
     const requests = await Promise.allSettled([service.send(actor, 9, { version: 1 }), service.send(actor, 9, { version: 1 })]);
     expect(requests.map(r => r.status === 'fulfilled' ? r.value.state : r.reason.status).sort()).toEqual([409, 'SENDING']);
     expect(work).toHaveLength(1);
@@ -357,7 +358,7 @@ test('dwa przejęcia tej samej wersji, jeden pracownik w tle', async () => {
 });
 test('przed przejęciem: odmowa adresata, pliku i niezatwierdzonego pisma', async () => {
     d.state = 'DRAFT';
-    jest.spyOn(service as any, 'load').mockResolvedValue({ d, ctx: { box, letter: { folder: 'folder' } } });
+    jest.spyOn(service as any, 'load').mockResolvedValue({ d, ctx: { box, letter: { folder: 'folder' } }, signatures: await repo.signatures() });
     delete process.env.MAIL_DISPATCH_RECIPIENT_ALLOWLIST;
     await expect(service.send(actor, 9, { version: 1 })).rejects.toMatchObject({ status: 400 });
     process.env.MAIL_DISPATCH_RECIPIENT_ALLOWLIST = '.*';
@@ -366,6 +367,21 @@ test('przed przejęciem: odmowa adresata, pliku i niezatwierdzonego pisma', asyn
     approval = 'Do poprawy';
     await expect(service.send(actor, 9, { version: 1 })).rejects.toMatchObject({ status: 409 });
     expect(repo.beginAttempt).not.toHaveBeenCalled();
+});
+test.each([['NO_SIGNATURE', []], ['NOT_ATTACHED', [{ sourceType: 'LETTER', sourceId: 'doc', signedId: 'inny', signedName: 'Inny_pdp.pdf', isNew: 0 }]]] as const)(
+    '%s: wysyłka wymaga potwierdzenia tego ostrzeżenia i zapisuje, kto je dał', async (reason, signatures) => {
+    d.state = 'DRAFT'; d.attempt = 0; d.repliesToLetterId = null;
+    d.attachments = [{ kind: 'DRIVE', gdFileId: 'skan', name: 'Skan.pdf' }] as any;
+    repo.signatures.mockResolvedValue(signatures);
+    const other = reason === 'NO_SIGNATURE' ? 'NOT_ATTACHED' : 'NO_SIGNATURE';
+    for (const unsignedConfirmed of [undefined, true, other])
+        await expect(service.send(actor, 9, { version: 1, unsignedConfirmed })).rejects.toMatchObject({ status: 409 });
+    expect(repo.beginAttempt).not.toHaveBeenCalled();
+    expect(await service.get(actor, 9)).toMatchObject({ unsigned: reason });
+    jest.spyOn(service, 'deliver').mockResolvedValue(undefined as any);
+    await service.send({ user: { enviId: 3, userName: 'Jan Testowy' } } as any, 9, { version: 1, unsignedConfirmed: reason });
+    expect(repo.beginAttempt).toHaveBeenCalledWith({}, expect.objectContaining({ claimedBy: 3 }), false, expect.stringMatching(/Potwierdzono wysyłkę bez .*: Jan Testowy\.$/));
+    expect(d.resolutionNote).toContain('Jan Testowy');
 });
 test('brak dostępu i skrzynka poza pilotażem dają 404', async () => {
     const real = new DeliveryController(repo);
@@ -473,7 +489,7 @@ test('po restarcie, przepięciu źródła i podmianie PDF ponowienie kopii nie p
 });
 test('BACK_TO_DRAFT po częściowej wysyłce zachowuje numer i Id źródła utraconego po przejęciu', async () => {
     d.state = 'DRAFT'; d.attempt = 0;
-    await (service as any).claim({ ...d }, actor, { box, letter: { folder: 'folder' } });
+    await (service as any).claim({ ...d }, actor, { box, letter: { folder: 'folder' } }, null);
     d.state = 'TO_CLARIFY'; d.clarifyReason = 'PARTIAL'; d.copyState = 'FAILED';
     (service as any).access.mockResolvedValue({ box });
     repo.history.mockImplementation(async () => [{ resolutionNote: repo.attempt.mock.calls[0][1].ResolutionNote }]);
@@ -560,7 +576,7 @@ test('brak historii przerywa transakcję rozstrzygnięcia po zmianie stanu', asy
 test('przejęcie do wysyłki pomiędzy odczytem i zapisem edycji blokuje zapis', async () => {
     d.state = 'DRAFT'; d.attempt = 0;
     repo.updateDraft = jest.fn(async (edited: Dispatch) => {
-        await (service as any).claim({ ...d }, actor, { box, letter: { folder: 'folder' } });
+        await (service as any).claim({ ...d }, actor, { box, letter: { folder: 'folder' } }, null);
         return d.version === edited.version && d.state === 'DRAFT' ? 1 : 0;
     });
     await expect(service.save(actor, 9, { version: 1, subject: 'Nowy' })).rejects.toMatchObject({ status: 409 });

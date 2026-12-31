@@ -100,6 +100,7 @@ describe('widoczność zlecenia po kontroli roli', () => {
             if (sql.includes('JOIN PersonAccounts')) return [{ isActive: 1, systemRoleName: 'ENVI_COOPERATOR' }];
             if (sql.includes('FROM Persons')) return [{ name: 'Jan' }];
             if (sql.includes('FROM Letters_Entities le')) return [];
+            if (sql.startsWith('SELECT s.SourceType')) return [];
             if (sql.includes('FROM Letters l WHERE')) {
                 expect(sql).toContain('Letters.Id=l.Id');
                 expect(sql).toContain('JOIN Letters_Entities ON');

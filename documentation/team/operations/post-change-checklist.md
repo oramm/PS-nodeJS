@@ -1,3 +1,9 @@
+## 2026-12-31 – Wspólne wydanie: notatki inspektorów, poczta i pisma dla FIDmana
+
+- Jedna kolejność zamiast trzech opisanych niżej: FIDman bez nowych kluczy, kopia bazy PS, migracje 015 i 016 z letters oraz 004 z topics, serwer PS, strona PS, na końcu klucze, każdy po osobnej zgodzie.
+- Między migracjami a wydaniem serwera nie zmieniać ustawień Heroku: stary kod odrzuca nieznane mu wpisy rejestru migracji.
+- Po wydaniu serwera powtórzyć końcowy UPDATE z 015, bo stary kod mógł w tym czasie zapisać próby wysyłki bez ThreadKey.
+
 ## 2026-12-31 – Notatki inspektorów z FIDmana
 
 - Najpierw FIDman, potem PS: starszy FIDman odrzuca listę osób z nowym polem inspectors.
@@ -5,6 +11,13 @@
 - Na obu serwerach ustawić nowy FIDMAN_NOTES_TOKEN (32–512 znaków ASCII bez spacji), inny niż klucze pism, poczty i EAG. Bez klucza notatki z telefonu nie wchodzą, reszta działa. Nie logować treści żądań.
 - Po wydaniu dosłać listy osób umów skryptem fidmanPersonnelBackfill, bo umowy bez późniejszej zmiany ról nie dostaną listy inspektorów.
 - Wycofanie: usunąć klucz. Kolumna może zostać.
+
+## 2026-12-31 – MAIL_PISMO-1 – pismo w temacie: pliki, komentarze, podpis i wysyłka
+
+- Kolejność: serwer, zaraz po nim strona. Bez migracji, nowych zmiennych i zależności.
+- Między wydaniami stara strona przy wysyłce formalnej pisma bez podpisu w PS dostaje 409 z wyjaśnieniem, bo nie ma jeszcze pola potwierdzenia. Pisma podpisane w PS i maile robocze wychodzą normalnie. To samo dotyczy karty otwartej przed wydaniem, dopóki ktoś jej nie odświeży.
+- Po wydaniu, na piśmie próbnym: podgląd plików pisma wychodzącego i przychodzącego, otwarte komentarze Dokumentu Google, szkic założony przed podpisem dostaje podpisany PDF, wysyłka bez podpisu prosi o potwierdzenie i zapisuje, kto potwierdził. Współpracownik ENVI widzi pliki, a komentarzy nie.
+- Wycofanie w odwrotnej kolejności: strona, potem serwer. Baza bez zmian.
 
 ## 2026-12-30 – Poczta projektu w FIDmanie
 

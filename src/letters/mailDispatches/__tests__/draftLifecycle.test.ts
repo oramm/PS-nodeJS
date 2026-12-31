@@ -28,6 +28,7 @@ const repo = {
     find: async ({ letterId }: any) => saved && (!letterId || saved.letterId === letterId) ? [{ ...saved }] : [],
     insertDraft: jest.fn(async d => { saved = { ...d, id: 1, version: 1, state: 'DRAFT', attempt: 0 }; return 1; }),
     updateDraft: jest.fn(async d => { saved = { ...d, version: d.version + 1 }; return 1; }),
+    signatures: jest.fn(async (): Promise<any[]> => []),
     purgeExpired: jest.fn(),
     removeDraft: jest.fn(async () => { saved.deletedAt = new Date(); saved.version++; return 1; }),
     restoreDraft: jest.fn(async () => { saved.deletedAt = null; saved.version++; return 1; }),
@@ -47,6 +48,28 @@ beforeEach(() => {
     jest.spyOn(DraftController as any, 'withAuth').mockImplementation(async (fn: any) => fn(null, {}));
 });
 afterEach(() => { delete process.env.MAIL_DISPATCH_MAILBOX_IDS; jest.restoreAllMocks(); jest.clearAllMocks(); });
+
+test('podpis po założeniu szkicu: karta otwarta wcześniej zapisuje szkic z podpisanym PDF i bez utraty innych plików', async () => {
+    const pin = (id: string, name: string) => ({ ...file, kind: 'DRIVE', gdFileId: id, id: undefined, name, size: 20, source: 'LETTER' });
+    saved = { id: 1, kind: 'LETTER', version: 1, state: 'DRAFT', attempt: 0, letterId: 9, repliesToLetterId: null, mailboxId: 5, fromAddress: box.address,
+        subject: 'Pismo', bodyText: '', footer: '', to: [], cc: [], warnings: [], attachments: [pin('export', 'Pismo.pdf'), pin('map', 'Mapa.pdf')],
+        rejectedRecipients: [], messageId: '<stary@test.pl>', rawSha256: 'stary' };
+    repo.signatures.mockResolvedValue([{ sourceType: 'LETTER', sourceId: 'doc', signedId: 'signed', signedName: 'Pismo_pdp.pdf', isNew: 1 }]);
+    // Źródło po podpisie jest w koszu.
+    meta.mockImplementation(async (_: unknown, id: string) => ({ ...file, id, name: id === 'signed' ? 'Pismo_pdp.pdf' : 'Mapa.pdf', parents: ['LETTER'], trashed: id === 'export' }));
+    const opened = await service.get(actor, 1);
+    expect(opened.attachments.map((p: any) => [p.gdFileId, !!p.unavailable])).toEqual([['signed', false], ['map', false]]);
+    expect(opened).toMatchObject({ unsigned: null, warnings: [expect.stringContaining('podpisany PDF')] });
+    expect(repo.updateDraft).not.toHaveBeenCalled();
+    const after = await service.save(actor, 1, { version: 1, subject: 'Nowy', selection: [{ key: 'DRIVE:export', version: '2' }, { key: 'DRIVE:map', version: '2' }] });
+    expect(after.attachments.map((p: any) => p.gdFileId)).toEqual(['signed', 'map']);
+    expect(repo.updateDraft).toHaveBeenLastCalledWith(expect.objectContaining({ messageId: null, rawSha256: null }), 7, true, expect.anything());
+    // Podpisany plik zniknął z Dysku: zostaje dotychczasowy załącznik, a nie puste miejsce.
+    saved.attachments = [pin('map', 'Mapa.pdf')];
+    meta.mockImplementation(async (_: unknown, id: string) => { if (id === 'signed') throw { code: 404 }; return { ...file, id, name: 'Mapa.pdf', parents: ['LETTER'] }; });
+    expect((await service.get(actor, 1)).attachments.map((p: any) => p.gdFileId)).toEqual(['map']);
+    repo.signatures.mockResolvedValue([]);
+});
 
 test('nowa wiadomość bez źródła, autor z sesji i odmowa poza pilotażem', async () => {
     await expect(service.createDraft(actor, { ...input, mailboxId: 6 })).rejects.toMatchObject({ status: 404 });
