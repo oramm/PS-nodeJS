@@ -25,8 +25,8 @@ export type SentMatchCandidate = {
     /** Data pisma YYYY-MM-DD. */
     creationDay: string;
     status: string;
-    /** Mail, z którym pismo jest już powiązane (Letters.IncomingMailId). */
-    incomingMailId: number | null;
+    /** Maile, które już niosą to pismo. */
+    mailIds: number[];
     /** E-maile podmiotów MAIN pisma. */
     entityEmails: string[];
 };
@@ -69,8 +69,8 @@ export function matchSentLetter(mail: SentMatchMail, candidates: SentMatchCandid
     if (byNumber.length === 1) {
         const letter = byNumber[0];
         const found = { letterId: letter.id, letterNumber: letter.number };
-        if (letter.incomingMailId === mail.id) return { level: 'NONE', ...found, reasons: ['Pismo jest już powiązane z tym mailem.'] };
-        if (letter.incomingMailId !== null) return { level: 'CONFLICT', ...found, reasons: ['Pismo jest już powiązane z innym mailem.'] };
+        if (letter.mailIds.includes(mail.id)) return { level: 'NONE', ...found, reasons: ['Pismo jest już powiązane z tym mailem.'] };
+        if (letter.mailIds.length) return { level: 'CONFLICT', ...found, reasons: ['Pismo jest już powiązane z innym mailem.'] };
         if (dayNumber(mail.day) < dayNumber(letter.creationDay)) return { level: 'CONFLICT', ...found, reasons: ['Mail jest starszy niż pismo.'] };
         if (letter.entityEmails.length && !addressed(letter)) return { level: 'CONFLICT', ...found, reasons: ['Żaden adresat maila nie jest adresatem pisma.'] };
         if (!inWindow(letter)) return { level: 'NONE', ...found, reasons: ['Mail wysłano ponad 45 dni po dacie pisma.'] };
@@ -81,7 +81,7 @@ export function matchSentLetter(mail: SentMatchMail, candidates: SentMatchCandid
 
     // Brak numeru: tylko pismo zatwierdzone, jeszcze niepowiązane z żadnym mailem, adresat i data zgodne, w mailu jest PDF.
     if (mail.hasPdf) {
-        const guess = live.filter((c) => c.status === 'Zatwierdzony' && c.incomingMailId === null && addressed(c) && inWindow(c));
+        const guess = live.filter((c) => c.status === 'Zatwierdzony' && !c.mailIds.length && addressed(c) && inWindow(c));
         if (guess.length === 1) return { level: 'LOW', letterId: guess[0].id, letterNumber: guess[0].number, reasons: ['Brak numeru w mailu; jedyne zatwierdzone pismo do tego adresata, z PDF w mailu.'] };
     }
     return none('Brak pasującego pisma.');

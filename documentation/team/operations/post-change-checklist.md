@@ -1,3 +1,12 @@
+## 2026-12-31 – MAIL_PISMO-2 – powiązania pism z mailami, wiele do wielu
+
+- Kolejność: kopia bazy, migracja 017 z letters (tabela Letters_Mails i przeniesienie powiązań), serwer, zaraz potem strona. Bez nowych zmiennych i zależności. Między migracją a wydaniem serwera nie zmieniać ustawień Heroku.
+- Przed migracją i po niej porównać: liczba pism z IncomingMailId = liczba wierszy CARRIES, liczba maili z RegardingLetterId = liczba wierszy ABOUT, pary identyczne.
+- Po wydaniu serwera powtórzyć oba INSERT IGNORE z 017: dopiszą powiązania zapisane przez starą wersję w trakcie wydania. Potem jeszcze raz porównać liczby.
+- Nie ustawiać kolumn Letters.IncomingMailId i IncomingMails.RegardingLetterId ręcznie. Są lustrem dla starej wersji i skilla rejestracji pism, zapisuje je tylko letterMails.ts. Usunąć je razem z funkcją mirror osobnym wydaniem, gdy wydanie się przyjmie i skill przestanie je czytać.
+- Po wydaniu: pismo z odpowiedzią na maila pokazuje całą rozmowę z powodem przy każdym mailu, przekazanie maila z pismem dostaje „dotyczy pisma”, odpięcie działa. Współpracownik nie widzi numerów pism spoza swoich projektów.
+- Wycofanie: strona, potem serwer; stare kolumny są aktualne. Skrypt 017_letters_mails_down usuwa tabelę, tracone są tylko drugie i kolejne powiązania. Wymaga uzgodnienia rejestru migracji.
+
 ## 2026-12-31 – MAIL_PISMO-1, poprawki po odbiorze
 
 - Kolejność: po wspólnym wydaniu poczty i notatek; serwer, potem strona. Bez migracji, zmiennych i zależności. Obie części działają też osobno.

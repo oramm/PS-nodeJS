@@ -5,6 +5,7 @@ import ToolsDb from '../../tools/ToolsDb';
 import { makeProjectScopeCondition } from '../../tools/ProjectScope';
 import { ProjectScope, UserData } from '../../types/sessionTypes';
 import { letterListAccess } from '../letterListAccess';
+import { envelopeOf, mailLetters, threadLinksSql, threadOf } from '../letterMails';
 import LetterRepository from '../LetterRepository';
 import { activeLocationSql, deliveryTimeSql, dispatchBoxesSql, restorable } from '../mailDispatches/MailDispatchRepository';
 import { escapeLike, hiddenMailSql, mailboxFilters } from './CorrespondenceRepository';
@@ -60,7 +61,7 @@ export async function letterDraftCounts(user: UserData, scope: ProjectScope | un
 }
 
 // Jeden odczyt: potwierdzenie kopii nie może wypaść między odczytem wysyłek i maili.
-// `carried` rozpoznaje koperty na wszystkich dostępnych pismach, także tych, które filtry usunęły z wyniku.
+// `mailLinks` rozpoznaje koperty na wszystkich dostępnych pismach, także tych, które filtry usunęły z wyniku.
 export async function feedCandidates(user: UserData, scope: ProjectScope | undefined, ids: number[], pilot: number[], q: FeedRequest) {
     const access = letterListAccess(user, scope, 'CONTRACT');
     // Te same warunki co w rejestrze, więc wspólna lista nie może znaleźć mniej pism.
@@ -89,7 +90,7 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
     const letterRows = [
         q.letterId && mysql.format('Letters.Id=?', [q.letterId]),
         narrowed && letterHit,
-        queued && `(${letterAttention('Letters')}${pilot.length ? ' OR Letters.IncomingMailId IN (SELECT Id FROM sentCopies)' : ''})`,
+        queued && `(${letterAttention('Letters')}${pilot.length ? " OR Letters.Id IN (SELECT LetterId FROM Letters_Mails WHERE Role='CARRIES' AND IncomingMailId IN (SELECT Id FROM sentCopies))" : ''})`,
     ].filter(Boolean).join(' AND ');
     // MariaDB liczy CTE od nowa przy każdym użyciu, a zbiór wszystkich pism jest najdroższy. Dlatego lista czyta
     // `accessibleLetters` raz, a maile i wysyłki dołączają `linkedLetters`: te same reguły, tylko pisma, na które coś wskazuje.
@@ -101,7 +102,7 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
         GROUP BY Letters.Id
     ), ${name} AS (
         SELECT l.Id,l.ProjectId,l.IsOur,l.Number,l.Description,l.Status,l.RegistrationDate,l.CreationDate,
-            l.IncomingMailId,${linked ? letterReference(user, 'l.RelatedLetterNumber') : 'NULL'} RelatedLetterNumber,
+            ${envelopeOf('l.Id')} envelope,${linked ? letterReference(user, 'l.RelatedLetterNumber') : 'NULL'} RelatedLetterNumber,
             ${linked ? letterReference(user, 'l.ResponseIKNumber') : 'NULL'} ResponseIKNumber,l.ReviewedBy,l.ReviewedAt,a.hit,a.contractId,a.caseId,a.caseIds
         FROM Letters l JOIN ${name}Hits a ON a.Id=l.Id
     )`;
@@ -118,12 +119,19 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
     )`);
     ctes.push(letters('accessibleLetters', '', letterRows));
     if (ids.length) ctes.push(`pointed AS (
-        SELECT Id FROM Letters WHERE IncomingMailId IS NOT NULL UNION SELECT RegardingLetterId FROM IncomingMails WHERE RegardingLetterId IS NOT NULL
+        SELECT LetterId Id FROM Letters_Mails
         ${pilot.length ? ['LetterId', 'RegardingLetterId', 'RepliesToLetterId'].flatMap(field => [field, 'Trash' + field])
             .map(field => `UNION SELECT ${field} FROM MailDispatches WHERE ${field} IS NOT NULL`).join(' ') : ''}
     )`, letters('linkedLetters', 'JOIN pointed ON pointed.Id=Letters.Id'));
-    if (ids.length) ctes.push(`carried AS (
-        SELECT IncomingMailId Id, MAX(hit) hit FROM linkedLetters WHERE IncomingMailId IS NOT NULL GROUP BY IncomingMailId
+    // Koperta stoi w wierszu swojego pisma, więc numer drugiego pisma z tej samej koperty nie może jej znaleźć.
+    // `letters` ma też pisma z pozostałych wiadomości rozmowy; reszta kolumn liczy tylko własne powiązania maila.
+    const envelope = 'k.mailId=im.Id AND k.mailId<=>l.envelope', other = 'k.mailId=im.Id AND NOT (k.mailId<=>l.envelope)';
+    if (ids.length) ctes.push(`mailLinks AS (
+        SELECT im.Id, MAX(IF(${envelope},l.hit,NULL)) hit, MAX(${envelope}) carried,
+            MAX(${other}) linked, MIN(IF(${other},l.contractId,NULL)) contractId,
+            GROUP_CONCAT(IF(${other},CONCAT_WS(' ',l.Number,l.Description),NULL) SEPARATOR ' ') txt,
+            CONCAT('[',GROUP_CONCAT(JSON_OBJECT('id',l.Id,'number',l.Number,'mailId',k.mailId,'role',k.role)),']') letters
+        FROM (${threadLinksSql}) k JOIN linkedLetters l ON l.Id=k.letterId JOIN IncomingMails im ON ${threadOf('im')}=k.threadKey GROUP BY im.Id
     )`);
     const reviewed = (alias: string) => `'reviewedAt',CONCAT(LEFT(DATE_FORMAT(${alias}.ReviewedAt,'%Y-%m-%dT%H:%i:%s.%f'),23),'Z'),
                 'reviewedByName',IF(${alias}.ReviewedAt IS NULL,NULL,NULLIF(TRIM(CONCAT_WS(' ',rv.Name,rv.Surname)),''))`;
@@ -137,15 +145,15 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
     )`);
     const links = (json: string) => linked ? `JSON_OBJECT(${json})` : 'NULL';
     const parts = [`SELECT 'letter' kind,l.Id id,l.hit inScope,${words.length ? 'txt.Id IS NOT NULL' : '1'} textMatch,NULL numberMatch,NULL sentAt,NULL hiddenBy,NULL hiddenByName,NULL hiddenAt,
-        ${ids.length ? 'l.IncomingMailId' : 'NULL'} mailId,NULL date,NULL thread,${letterAttention('l')} attention,NULL active,NULL copyId,NULL carried,
+        ${ids.length ? 'l.envelope' : 'NULL'} mailId,NULL date,NULL thread,${letterAttention('l')} attention,NULL active,NULL copyId,NULL carried,
         JSON_OBJECT('confidential',${privateLetter('l')},'number',l.Number,'description',l.Description,'status',l.Status,'isOur',l.IsOur+0,
             'registrationDate',DATE_FORMAT(l.RegistrationDate,'%Y-%m-%d'),'creationDate',DATE_FORMAT(l.CreationDate,'%Y-%m-%d'),
             ${reviewed('l')}) data,
-        ${links("'cases',l.caseIds,'project',l.ProjectId,'contract',l.contractId,'related',l.RelatedLetterNumber,'response',l.ResponseIKNumber")} links
+        ${links("'cases',l.caseIds,'project',l.ProjectId,'contract',l.contractId,'related',l.RelatedLetterNumber,'response',l.ResponseIKNumber,'mails',(SELECT GROUP_CONCAT(k.IncomingMailId) FROM Letters_Mails k WHERE k.LetterId=l.Id AND k.Role='CARRIES')")} links
         FROM accessibleLetters l LEFT JOIN Persons rv ON rv.Id=l.ReviewedBy ${words.length ? 'LEFT JOIN letterText txt ON txt.Id=l.Id' : ''}`];
     if (ids.length) {
-        const mailText = match('im.Subject','im.Body','im.\`From\`','cp.ToText','cp.CcText','im.Attachments','work.Number','work.Description','ac.caseName','ac.typeName','ctx.txt','cp.projectOurId');
-        const mailAttention = `(cp.Direction='IN' AND ac.Id IS NULL AND work.Id IS NULL AND im.ReviewedAt IS NULL AND im.Date>=cp.boxSince AND im.\`From\` NOT LIKE '%@envi.com.pl%'
+        const mailText = match('im.Subject','im.Body','im.\`From\`','cp.ToText','cp.CcText','im.Attachments','mk.txt','ac.caseName','ac.typeName','ctx.txt','cp.projectOurId');
+        const mailAttention = `(cp.Direction='IN' AND ac.Id IS NULL AND COALESCE(mk.linked,0)=0 AND im.ReviewedAt IS NULL AND im.Date>=cp.boxSince AND im.\`From\` NOT LIKE '%@envi.com.pl%'
             ${pilot.length ? `AND NOT EXISTS (SELECT 1 FROM MailDispatches answer WHERE ${visible(user, privateDispatch('answer'))} AND answer.SourceMailId=im.Id AND answer.State='SENT' AND answer.Kind IN ('REPLY','REPLY_ALL'))` : ''}
             AND NOT EXISTS (SELECT 1 FROM Topics_Mails tm JOIN IncomingMails filed ON filed.Id=tm.IncomingMailId
                 WHERE filed.Id=im.Id OR (filed.ThreadKey=im.ThreadKey AND filed.Date>=im.Date))
@@ -154,12 +162,12 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
                 AND (lm.Direction='OUT' OR later.\`From\` LIKE '%@envi.com.pl%')))`;
         const ownRow = ['ALL', 'MAIL', 'ATTENTION', 'HIDDEN'].includes(q.filter) && !q.onlyLetters;
         // Dzień zapasu z każdej strony: dokładną granicę doby liczy feedPage w czasie warszawskim.
-        const own = [ '(cp.hit OR ac.hit)', 'cr.Id IS NULL', mailText,
+        const own = [ '(cp.hit OR ac.hit)', 'COALESCE(mk.carried,0)=0', mailText,
             q.dateFrom && mysql.format('im.Date>=? - INTERVAL 1 DAY', [q.dateFrom]),
             q.dateTo && mysql.format('im.Date<? + INTERVAL 2 DAY', [q.dateTo]),
             queued && mailAttention,
         ].filter(Boolean).join(' AND ');
-        const mailRows = narrowed ? `(${pilot.length ? 'im.Id IN (SELECT Id FROM sentCopies) OR ' : ''}cr.hit${ownRow ? ` OR (${own})` : ''})` : '1';
+        const mailRows = narrowed ? `(${pilot.length ? 'im.Id IN (SELECT Id FROM sentCopies) OR ' : ''}mk.hit${ownRow ? ` OR (${own})` : ''})` : '1';
         // Kontrakt skrzynki, sprawy albo pisma: maila szuka się po tych samych danych kontraktu, które widać w wierszu.
         ctes.push(`contractText AS (
             SELECT c.Id, CONCAT_WS(' ',c.Number,c.Alias,c.Name,c.ProjectOurId,c.OurIdRelated,own.OurId,city.Name,
@@ -173,20 +181,20 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
             FROM MailboxMessages mm JOIN Mailboxes mb ON mb.Id=mm.MailboxId
             LEFT JOIN Projects p ON p.Id=mb.ProjectId LEFT JOIN Contracts k ON k.Id=mb.ContractId
             WHERE ${mysql.format('mm.MailboxId IN (?)', [ids])}
-            ${q.letterId ? mysql.format(`AND (mm.IncomingMailId IN (SELECT IncomingMailId FROM linkedLetters WHERE Id=?)
-                OR mm.IncomingMailId IN (SELECT Id FROM IncomingMails WHERE RegardingLetterId=?))`, [q.letterId, q.letterId]) : ''}
+            ${q.letterId ? mysql.format(`AND mm.IncomingMailId IN (SELECT talk.Id FROM IncomingMails talk
+                WHERE ${threadOf('talk')} IN (SELECT t.threadKey FROM (${threadLinksSql}) t WHERE t.letterId=?))`, [q.letterId]) : ''}
         )`);
         parts.push(`SELECT 'mail', im.Id,(cp.hit OR ac.hit),(${mailText}),
-            NULL,NULL,im.HiddenBy,NULLIF(TRIM(CONCAT_WS(' ',h.Name,h.Surname)),''),IF(im.IsHidden,im.HiddenAt,NULL),NULL,im.Date,COALESCE(im.ThreadKey,im.MessageId),
-            ${mailAttention},cp.DeletedAt IS NULL,NULL,cr.Id IS NOT NULL,
+            NULL,NULL,im.HiddenBy,NULLIF(TRIM(CONCAT_WS(' ',h.Name,h.Surname)),''),IF(im.IsHidden,im.HiddenAt,NULL),NULL,im.Date,${threadOf('im')},
+            ${mailAttention},cp.DeletedAt IS NULL,NULL,COALESCE(mk.carried,0),
             JSON_OBJECT('confidential',${privateMail('im')},'subject',im.Subject,'from',im.\`From\`,'snippet',LEFT(im.Body,180),'direction',cp.Direction,'mailboxId',cp.MailboxId,
                 'to',cp.ToText,'cc',cp.CcText,'contextCaseId',ac.Id,'contextContractId',ctx.Id,'projectOurId',cp.projectOurId,
-                'regardingLetterId',work.Id,'regardingLetterNumber',work.Number,
+                'letters',JSON_EXTRACT(mk.letters,'$'),
                 ${reviewed('im')}),
-            ${links("'cases',ac.Id,'regarding',work.Id")}
-            FROM IncomingMails im LEFT JOIN Persons h ON h.Id=im.HiddenBy LEFT JOIN Persons rv ON rv.Id=im.ReviewedBy LEFT JOIN carried cr ON cr.Id=im.Id JOIN copies cp ON cp.IncomingMailId=im.Id AND cp.rn=1
-            LEFT JOIN accessibleCases ac ON ac.Id=im.CaseId LEFT JOIN linkedLetters work ON work.Id=im.RegardingLetterId
-            LEFT JOIN contractText ctx ON ctx.Id=COALESCE(ac.contractId,work.contractId,cp.contractId)
+            ${links("'cases',ac.Id")}
+            FROM IncomingMails im LEFT JOIN Persons h ON h.Id=im.HiddenBy LEFT JOIN Persons rv ON rv.Id=im.ReviewedBy LEFT JOIN mailLinks mk ON mk.Id=im.Id JOIN copies cp ON cp.IncomingMailId=im.Id AND cp.rn=1
+            LEFT JOIN accessibleCases ac ON ac.Id=im.CaseId
+            LEFT JOIN contractText ctx ON ctx.Id=COALESCE(ac.contractId,mk.contractId,cp.contractId)
             WHERE ${q.filter === 'HIDDEN' ? '' : 'NOT '}${hiddenMailSql} AND ${visible(user, privateMail('im'))} AND ${mailRows}`);
     }
     if (pilot.length) {
@@ -241,13 +249,14 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
             AND (d.State<>'DRAFT' OR ${ref('RepliesToLetterId')} IS NULL OR reply.Id IS NOT NULL)
             AND ${sourceAccess}
             ${q.letterId ? mysql.format(`AND (d.LetterId=? OR d.RegardingLetterId=? OR d.IncomingMailId IN
-                (SELECT IncomingMailId FROM linkedLetters WHERE Id=?) OR d.CopyState IN ('PENDING','FAILED'))`, [q.letterId, q.letterId, q.letterId]) : ''}`);
+                (SELECT IncomingMailId FROM Letters_Mails WHERE LetterId=?) OR d.CopyState IN ('PENDING','FAILED'))`, [q.letterId, q.letterId, q.letterId]) : ''}`);
     }
     const sql = 'WITH ' + ctes.join(',\n') + '\n' + parts.join('\nUNION ALL\n');
     const rows = await ToolsDb.getQueryCallbackAsync(sql) as (mysql.RowDataPacket & Candidate)[];
     return rows.map(r => {
         const parse = (value: unknown) => typeof value === 'string' || Buffer.isBuffer(value) ? JSON.parse(String(value)) : value;
         const data = parse(r.data);
+        if (r.kind === 'mail') data.letters = mailLetters(r.id, data.letters ?? []);
         if (data?.confidential != null) data.confidential = !!Number(data.confidential);
         if (data?.caseInfo) {
             data.caseName = data.caseInfo.typeName ? caseLabel(data.caseInfo) : null;

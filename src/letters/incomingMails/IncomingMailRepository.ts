@@ -28,7 +28,7 @@ export default class IncomingMailRepository extends BaseRepository<IncomingMail>
             IncomingMails.EditorId,
             IncomingMails.AgentRegisteredAt,
             IncomingMails.LastUpdated,
-            (SELECT COUNT(*) FROM Letters WHERE Letters.IncomingMailId = IncomingMails.Id) AS LettersCount,
+            (SELECT COUNT(*) FROM Letters_Mails lk WHERE lk.IncomingMailId = IncomingMails.Id AND lk.Role = 'CARRIES') AS LettersCount,
             (SELECT COUNT(*) FROM MailboxMessages WHERE MailboxMessages.IncomingMailId = IncomingMails.Id) AS LocationsCount
         FROM IncomingMails
         WHERE ${this.makeOrGroupsConditions(
@@ -73,7 +73,7 @@ export default class IncomingMailRepository extends BaseRepository<IncomingMail>
     async claimForAgent(id: number, editorId: number): Promise<boolean> {
         const result = (await ToolsDb.getQueryCallbackAsync(
             `UPDATE IncomingMails SET AgentRegisteredAt = NOW(), EditorId = ?
-             WHERE Id = ? AND AgentRegisteredAt IS NULL AND NOT EXISTS (SELECT 1 FROM Letters WHERE Letters.IncomingMailId = ?)
+             WHERE Id = ? AND AgentRegisteredAt IS NULL AND NOT EXISTS (SELECT 1 FROM Letters_Mails lk WHERE lk.IncomingMailId = ? AND lk.Role = 'CARRIES')
                AND NOT EXISTS (SELECT 1 FROM MailDispatches d WHERE d.IncomingMailId=IncomingMails.Id OR d.MessageId=IncomingMails.MessageId)`,
             undefined,
             [editorId, id, id]

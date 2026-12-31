@@ -15,7 +15,7 @@ const letter = (id: number, isOur: number, day: number, links: Links = {}, mailI
     data: { number: 'P-' + id, description: '', isOur, status: null, registrationDate: date(day).slice(0, 10), creationDate: null } });
 const mail = (id: number, direction: 'IN' | 'OUT', day: number, links: Links = {}, thread = 't' + id): Candidate => ({
     ...common, kind: 'mail', id, date: date(day), thread, attention: 0, active: 1, links,
-    data: { subject: '', from: 'a', snippet: '', mailboxId: 5, direction, regardingLetterId: links.regarding } });
+    data: { subject: '', from: 'a', snippet: '', mailboxId: 5, direction, letters: links.regarding ? [{ id: links.regarding, number: '', role: 'ABOUT' }] : [] } });
 const dispatch = (id: number, state: 'DRAFT' | 'SENT', day: number, links: Links = {}): Candidate => ({
     ...common, kind: 'dispatch', id, date: date(day), copyId: null, numberMatch: 0, links,
     data: { subject: '', mailboxId: 5, state, copyState: 'NONE', createdBy: 8, author: 'A', letterId: links.letter ?? null, regardingLetterId: links.regarding } });

@@ -118,7 +118,7 @@ export default class FidmanMailRepository {
             UNION ALL
             SELECT m.tk,ms.ContractId,3,m.id FROM messages m JOIN Cases cs ON cs.Id=m.CaseId JOIN Milestones ms ON ms.Id=cs.MilestoneId
             UNION ALL
-            SELECT m.tk,ms.ContractId,3,m.id FROM messages m JOIN Letters l ON l.IncomingMailId=m.id
+            SELECT m.tk,ms.ContractId,3,m.id FROM messages m JOIN Letters_Mails lk ON lk.IncomingMailId=m.id JOIN Letters l ON l.Id=lk.LetterId
                 JOIN Letters_Cases lc ON lc.LetterId=l.Id JOIN Cases cs ON cs.Id=lc.CaseId JOIN Milestones ms ON ms.Id=cs.MilestoneId
                 WHERE m.CaseId IS NULL AND ${visible(this.user, privateLetter('l'))}
         ), ranked AS (

@@ -59,7 +59,7 @@ test('utworzenie jest idempotentne, wieloznaczna odpowiedź wymaga świadomego w
 test.each(['REPLY', 'REPLY_ALL', 'FORWARD'])('%s bez aktywnej kopii w wybranej skrzynce zwraca 409 bez zapisu', async kind => {
     const insertDraft = jest.fn();
     const locations = jest.fn().mockResolvedValue([]);
-    const controller = new Controller({ boxes: async () => [box], locations, insertDraft,
+    const controller = new Controller({ boxes: async () => [box], locations, insertDraft, forwardedLetter: async () => null,
         person: async () => ({ name: 'Jan', phone: null }) } as any);
     await expect(controller.createDraft(actor, { kind, sourceMailId: 7, mailboxId: 5 }))
         .rejects.toMatchObject({ status: 409, message: 'Wiadomość zmieniła się. Odśwież widok.' });
@@ -103,7 +103,7 @@ test.each([
     });
     let saved: any;
     const controller = new Controller({
-        boxes: async () => [box], mailboxAddresses: async (ids: number[]) => {
+        boxes: async () => [box], forwardedLetter: async () => null, mailboxAddresses: async (ids: number[]) => {
             expect(ids).toEqual([5, 6]);
             return [box.address, other.address];
         }, person: async () => ({ name: 'Jan', phone: null }),

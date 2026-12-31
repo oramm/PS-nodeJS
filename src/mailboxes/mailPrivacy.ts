@@ -19,8 +19,9 @@ export const privateDispatch = (d: string) =>
       OR EXISTS (SELECT 1 FROM MailDispatchAttempts pa JOIN MailThreadPrivacy pp ON pp.ThreadKey=pa.ThreadKey
                  WHERE pa.DispatchId=${d}.Id AND pp.Confidential=1))`;
 
+// Wystarczy jeden poufny mail niosący pismo. Mail, który pisma tylko dotyczy, nie zmienia jego poufności.
 export const privateLetter = (l: string) =>
-    `((${l}.IncomingMailId IS NOT NULL AND ${privateMailId(l + '.IncomingMailId')})
+    `(EXISTS (SELECT 1 FROM Letters_Mails pl WHERE pl.LetterId=${l}.Id AND pl.Role='CARRIES' AND ${privateMailId('pl.IncomingMailId')})
       OR EXISTS (SELECT 1 FROM MailDispatches pd JOIN MailDispatchAttempts pa ON pa.DispatchId=pd.Id
                  JOIN MailThreadPrivacy pp ON pp.ThreadKey=pa.ThreadKey
                  WHERE pd.LetterId=${l}.Id AND pp.Confidential=1))`;

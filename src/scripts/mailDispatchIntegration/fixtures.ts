@@ -9,6 +9,7 @@ import MailboxController from '../../mailboxes/MailboxController';
 import { Actor } from '../../letters/mailDispatches/MailDispatchController';
 import MailDispatchRepository from '../../letters/mailDispatches/MailDispatchRepository';
 import { Dispatch } from '../../letters/mailDispatches/dispatchDraft';
+import { envelopeOf } from '../../letters/letterMails';
 import DeliveryController from '../../letters/mailDispatches/DeliveryController';
 import { sha256 } from '../../letters/mailDispatches/dispatchComposer';
 import { warsawDay } from '../../letters/incomingMails/matchSentLetter';
@@ -146,7 +147,7 @@ function zeroMd5(size: number) {
 
 export async function letterProof(d: Dispatch, sent: boolean) {
     const [r] = await rows(
-        "SELECT l.Status outgoing, i.Status incoming, i.ResponseIKNumber answer, l.Number number, l.IncomingMailId mail, " +
+        "SELECT l.Status outgoing, i.Status incoming, i.ResponseIKNumber answer, l.Number number, " + envelopeOf('l.Id') + " mail, " +
         "DATE_FORMAT(l.RegistrationDate,'%Y-%m-%d') day, (SELECT COUNT(*) FROM LetterEvents WHERE LetterId=l.Id AND EventType=?) events " +
         "FROM Letters l JOIN Letters i ON i.Id=? WHERE l.Id=?", [Setup.LetterEventType.SENT, d.repliesToLetterId, d.letterId]);
     check(r && Number(r.events) === Number(sent), 'Liczba zdarzeń SENT');

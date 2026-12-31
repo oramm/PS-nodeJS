@@ -1,4 +1,5 @@
 import { BadRequestError } from '../../persons/projectAssignments/ProjectScopeGuard';
+import type { LetterMailRole } from '../letterMails';
 import { CorrespondenceFolder, ListCriteria, MailboxScope } from './CorrespondenceRepository';
 
 /** Walidacja wejścia tras korespondencji (osobna klasa wg architektury). Nic nie naprawia: błędne dane to 400. */
@@ -81,10 +82,12 @@ export default class CorrespondenceValidator {
         return { caseId: caseId === null ? null : this.positiveInt(caseId, 'caseId') };
     }
 
-    static letterRequest(body: unknown): { letterId: number; unlink: boolean } {
+    /** Bez `role`: mail niesie pismo, jak przed powiązaniami „dotyczy”. */
+    static letterRequest(body: unknown): { letterId: number; unlink: boolean; role: LetterMailRole } {
         const b = body as any;
         if (b?.unlink !== undefined && typeof b.unlink !== 'boolean') throw new BadRequestError('unlink ma być wartością logiczną.');
-        return { letterId: this.positiveInt(b?.letterId, 'letterId'), unlink: b?.unlink === true };
+        if (b?.role !== undefined && b.role !== 'CARRIES' && b.role !== 'ABOUT') throw new BadRequestError('role ma być CARRIES albo ABOUT.');
+        return { letterId: this.positiveInt(b?.letterId, 'letterId'), unlink: b?.unlink === true, role: b?.role ?? 'CARRIES' };
     }
 
     /** `mailboxId`: skrzynka, której kopię w Wysłanych osoba ogląda; bez niej wiadomość musi mieć jedną kopię w projekcie pisma. */

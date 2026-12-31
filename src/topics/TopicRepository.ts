@@ -43,6 +43,8 @@ const STEP_SELECT = `SELECT s.Id AS id, s.ContractId AS contractId, s.TopicId AS
     LEFT JOIN Entities e ON e.Id = s.EntityId
     LEFT JOIN Letters l ON l.Id = s.SourceLetterId`;
 
+/** Maile przypisane do tematu razem z pismami, które niosą. */
+const CARRIED = "FROM Topics_Mails x JOIN Letters_Mails lk ON lk.IncomingMailId = x.IncomingMailId AND lk.Role = 'CARRIES'";
 const CASE_JOINS = `JOIN Milestones m ON m.Id = c.MilestoneId JOIN Contracts co ON co.Id = m.ContractId`;
 
 const TOPIC_COLUMNS = {
@@ -193,29 +195,32 @@ export default class TopicRepository {
     static async setItem(topicId: number, item: TopicItem, conn: Conn) {
         const [table, column] = item.kind === 'letter' ? ['Topics_Letters', 'LetterId'] : ['Topics_Mails', 'IncomingMailId'];
         await q(item.assigned ? `INSERT IGNORE INTO ${table} (TopicId, ${column}) VALUES (?, ?)` : `DELETE FROM ${table} WHERE TopicId = ? AND ${column} = ?`, [topicId, item.id], conn);
-        // Pismo bywa w temacie przez swój mail, przypisany, zanim je z niego zarejestrowano.
-        if (item.kind === 'letter' && !item.assigned)
-            await q('DELETE x FROM Topics_Mails x JOIN Letters l ON l.IncomingMailId = x.IncomingMailId WHERE x.TopicId = ? AND l.Id = ?', [topicId, item.id], conn);
+        if (item.kind !== 'letter' || item.assigned) return;
+        // Pismo bywa w temacie przez swój mail, przypisany, zanim je z niego zarejestrowano. Inne pisma z tego maila zostają.
+        await q(`INSERT IGNORE INTO Topics_Letters (TopicId, LetterId) SELECT x.TopicId, other.LetterId ${CARRIED}
+            JOIN Letters_Mails other ON other.IncomingMailId = x.IncomingMailId AND other.Role = 'CARRIES' AND other.LetterId <> lk.LetterId
+            WHERE x.TopicId = ? AND lk.LetterId = ?`, [topicId, item.id], conn);
+        await q(`DELETE x ${CARRIED} WHERE x.TopicId = ? AND lk.LetterId = ?`, [topicId, item.id], conn);
     }
 
-    /** Mail, z którego zarejestrowano pismo, jeżeli jest osobno przypisany do tego tematu. */
-    static async mailOfLetter(topicId: number, letterId: number, conn: Conn): Promise<number | undefined> {
-        const [row] = await q('SELECT x.IncomingMailId id FROM Topics_Mails x JOIN Letters l ON l.IncomingMailId = x.IncomingMailId WHERE x.TopicId = ? AND l.Id = ?', [topicId, letterId], conn);
-        return row?.id;
+    /** Maile niosące pismo, które są osobno przypisane do tego tematu. */
+    static async mailsOfLetter(topicId: number, letterId: number, conn: Conn): Promise<number[]> {
+        return (await q(`SELECT x.IncomingMailId id ${CARRIED} WHERE x.TopicId = ? AND lk.LetterId = ?`, [topicId, letterId], conn)).map((row: any) => row.id);
     }
 
     static async mailReadable(mailId: number, mailboxIds: number[], conn: Conn): Promise<boolean> {
         return mailboxIds.length > 0 && (await q('SELECT 1 FROM MailboxMessages WHERE IncomingMailId = ? AND MailboxId IN (?) LIMIT 1', [mailId, mailboxIds], conn)).length > 0;
     }
 
-    /** Mail należy do projektu przez skrzynkę, sprawę PS albo pismo, którego dotyczy; liczą się tylko skrzynki, które osoba może czytać. */
+    /** Mail należy do projektu przez skrzynkę, sprawę PS albo powiązane pismo; liczą się tylko skrzynki, które osoba może czytać. */
     static async mailInProject(mailId: number, projectOurId: string, mailboxIds: number[], conn: Conn): Promise<boolean> {
         if (!mailboxIds.length) return false;
         const rows = await q(
             `SELECT 1 FROM MailboxMessages mm JOIN Mailboxes b ON b.Id = mm.MailboxId JOIN IncomingMails im ON im.Id = mm.IncomingMailId
              LEFT JOIN Projects p ON p.Id = b.ProjectId LEFT JOIN Contracts k ON k.Id = b.ContractId
              WHERE im.Id = ? AND mm.MailboxId IN (?) AND (p.OurId = ? OR k.ProjectOurId = ?
-                 OR EXISTS (SELECT 1 FROM Cases c ${CASE_JOINS} LEFT JOIN Letters_Cases lc ON lc.CaseId = c.Id AND lc.LetterId = im.RegardingLetterId
+                 OR EXISTS (SELECT 1 FROM Cases c ${CASE_JOINS} LEFT JOIN Letters_Cases lc ON lc.CaseId = c.Id
+                         AND lc.LetterId IN (SELECT lk.LetterId FROM Letters_Mails lk WHERE lk.IncomingMailId = im.Id)
                      WHERE (c.Id = im.CaseId OR lc.LetterId IS NOT NULL) AND co.ProjectOurId = ?)) LIMIT 1`,
             [mailId, mailboxIds, projectOurId, projectOurId, projectOurId], conn
         );
@@ -296,7 +301,7 @@ export default class TopicRepository {
                  UNION
                  SELECT x.TopicId, NULL, x.LetterId FROM Topics_Letters x ${topicJoin} WHERE ${inProjects}
                  UNION
-                 SELECT x.TopicId, NULL, l.Id FROM Topics_Mails x JOIN Letters l ON l.IncomingMailId = x.IncomingMailId ${topicJoin} WHERE ${inProjects}`,
+                 SELECT x.TopicId, NULL, lk.LetterId ${CARRIED} ${topicJoin} WHERE ${inProjects}`,
                 [projectOurIds, projectOurIds, projectOurIds]
             ),
             q(

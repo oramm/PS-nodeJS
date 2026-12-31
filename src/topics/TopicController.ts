@@ -133,9 +133,8 @@ export default class TopicController {
             if (!before) throw new TopicError(404, 'Nie ma takiego tematu.');
             if (!item.assigned) {
                 // Odpięcie pisma zdejmuje też jego maila, więc obowiązuje ta sama kontrola skrzynki.
-                const mailId = item.kind === 'mail' ? item.id : await TopicRepository.mailOfLetter(topicId, item.id, conn);
-                if (mailId && !(await TopicRepository.mailReadable(mailId, await mailboxIds(), conn)))
-                    throw new TopicError(403, item.kind === 'mail' ? 'Nie masz dostępu do skrzynki tego maila.' : 'To pismo trafiło do tematu razem z mailem ze skrzynki, do której nie masz dostępu.');
+                for (const mailId of item.kind === 'mail' ? [item.id] : await TopicRepository.mailsOfLetter(topicId, item.id, conn))
+                    if (!(await TopicRepository.mailReadable(mailId, await mailboxIds(), conn))) throw new TopicError(403, item.kind === 'mail' ? 'Nie masz dostępu do skrzynki tego maila.' : 'To pismo trafiło do tematu razem z mailem ze skrzynki, do której nie masz dostępu.');
             } else {
                 const project = await this.projectOf(before.contractId, conn);
                 if (item.kind === 'letter') await this.checkTopic({ letterIds: [item.id] }, project, topicId, conn);
