@@ -12,6 +12,7 @@ export async function topicMeetings(topicId: number) {
     if (!topic) throw new TopicError(404, 'Nie ma takiego tematu.');
     const { baseUrl, token } = Setup.FidmanSync;
     if (!topic.caseIds.length || !baseUrl || !token) return { available: false, arrangements: [] };
+    const contractOf = new Map((await TopicRepository.topicCases(topicId)).map((c: { id: number; contractId: number }) => [c.id, c.contractId]));
     let body: Record<string, unknown>;
     try {
         const reply = await fetch(baseUrl.replace(/\/$/, '') + '/api/ps-sync/meetings/cases', {
@@ -29,7 +30,9 @@ export async function topicMeetings(topicId: number) {
         console.warn('[tematy] ustalenia ze spotkań', (error as Error)?.message);
         throw new TopicError(503, 'Nie udało się wczytać ustaleń ze spotkań z FIDmana.');
     }
-    const rows = Array.isArray(body.arrangements) ? (body.arrangements as Record<string, unknown>[]) : [];
+    // Numer sprawy wpisany przy innej umowie nie może wnieść jej ustaleń do tego tematu.
+    const rows = (Array.isArray(body.arrangements) ? (body.arrangements as Record<string, unknown>[]) : [])
+        .filter((r) => typeof r.psContractId === 'number' && contractOf.get(Number(r.caseId)) === r.psContractId);
     return {
         available: true,
         arrangements: rows.map((r) => ({

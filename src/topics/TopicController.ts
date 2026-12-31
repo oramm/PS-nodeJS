@@ -12,9 +12,13 @@ export type Actor = { personId: number; isByAgent: boolean };
 const sha = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const normalized = (s: string | null) => (s ?? '').toLowerCase().replace(/\s+/g, ' ').replace(/[\s.;,!]+$/, '').trim();
 
-/** Klucz powtórki: tylko otwarty krok, który powstał z pisma. */
+const MEETING_SOURCE = /^Spotkanie nr \d+ z .+, ustalenie [\d.]+$/;
+
+/** Klucz powtórki: tylko otwarty krok, który powstał z pisma albo z ustalenia ze spotkania. */
 export function dedupKey(s: Partial<Step>): string | null {
-    if (s.status !== 'OPEN' || !s.sourceLetterId) return null;
+    if (s.status !== 'OPEN') return null;
+    // Jedno ustalenie to jeden otwarty krok tematu, także gdy dwie osoby klikną naraz albo poprawią treść.
+    if (!s.sourceLetterId) return s.topicId && MEETING_SOURCE.test(s.sourceText ?? '') ? sha(['spotkanie', s.topicId, s.sourceText]) : null;
     return sha([s.contractId, s.topicId ?? null, s.sourceLetterId, s.personId ?? null, s.entityId ?? null, normalized(s.partyName ?? null), normalized(s.action ?? null)]);
 }
 
@@ -276,14 +280,14 @@ export default class TopicController {
             throw new TopicError(400, 'Pismo źródłowe musi należeć do projektu umowy.');
     }
 
-    /** Drugi otwarty krok z tego samego pisma: baza odmawia (DedupKey), my oddajemy istniejący. */
+    /** Drugi otwarty krok z tego samego pisma albo ustalenia: baza odmawia (DedupKey), my oddajemy istniejący. */
     private static async unique(step: Partial<Step> | (() => Partial<Step>), run: () => Promise<Step>) {
         try {
             return await run();
         } catch (error: any) {
             if (error?.code !== 'ER_DUP_ENTRY' || !String(error.message).includes('uq_topic_steps_dedup')) throw error;
             const key = dedupKey(typeof step === 'function' ? step() : step)!;
-            throw new TopicError(409, 'Taki krok z tego pisma już jest otwarty.', { step: await TopicRepository.stepByDedupKey(key) });
+            throw new TopicError(409, 'Taki krok już jest otwarty.', { step: await TopicRepository.stepByDedupKey(key) });
         }
     }
 

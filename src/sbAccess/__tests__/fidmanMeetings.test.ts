@@ -25,8 +25,9 @@ test('wyłącznik, rola i poziom klucza decydują o trasach i połączeniu', asy
     expect([paths('rw', false), paths('ro', true), paths('rw', true)]).toEqual([[], ['GET', 'GET'], ['GET', 'GET', 'POST']]);
     expect(agentRefusalReason('ro', 'POST', '/fidmanMeetings/207/' + meetingId)).toBeTruthy();
     expect(['ADMIN', 'ENVI_EMPLOYEE', 'ENVI_COOPERATOR', null].map(meetingsRoleEnabled)).toEqual([true, true, false, false]);
-    for (const change of [{ machine: false }, { enabled: false }, { who: { isPersonAgent: false } }, { who: { systemRoleName: 'CLIENT' } }, { params: { contractId: '0' } }, { params: { meetingId: '../start' } },
-        { method: 'DELETE' }, { method: 'POST', sent: items, who: { personAgentPsDb: 'ro' } }]) {
+    const refused: Parameters<typeof run>[0][] = [{ machine: false }, { enabled: false }, { who: { isPersonAgent: false } }, { who: { systemRoleName: 'CLIENT' } }, { params: { contractId: '0' } }, { params: { meetingId: '../start' } },
+        { method: 'DELETE' }, { method: 'POST', sent: items, who: { personAgentPsDb: 'ro' } }];
+    for (const change of refused) {
         const { res, send } = await run(change);
         expect(send).not.toHaveBeenCalled();
         expect(res.status).toHaveBeenCalledWith(403);

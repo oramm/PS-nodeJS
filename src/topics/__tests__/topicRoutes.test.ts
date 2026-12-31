@@ -11,6 +11,7 @@ import { app } from '../../index';
 import projectScopedPolicy from '../../setup/Sessions/projectScopedPolicy';
 import { SystemRoleName } from '../../types/sessionTypes';
 import PlanningRepository from '../PlanningRepository';
+import { dedupKey } from '../TopicController';
 import TopicRepository from '../TopicRepository';
 
 let session: any;
@@ -151,6 +152,17 @@ test('ten sam krok z pisma = 409 z istniejącym; skrót pomija wielkość liter,
     expect(a).toEqual(expect.any(String));
     expect(b).toBe(a);
     expect(repo.stepByDedupKey).toHaveBeenLastCalledWith(a);
+});
+
+test('ustalenie ze spotkania ma jeden otwarty krok w temacie; zwykły tekst źródła nie blokuje', () => {
+    const source = { status: 'OPEN', topicId: 3, contractId: 1, sourceText: 'Spotkanie nr 12 z 16.06.2027, ustalenie 12.01' } as const;
+    const key = dedupKey({ ...source, action: 'Karty' });
+    expect(key).toEqual(expect.any(String));
+    expect(dedupKey({ ...source, action: 'Karty pomp' })).toBe(key);
+    expect(dedupKey({ ...source, sourceText: 'Spotkanie nr 12 z 16.06.2027, ustalenie 12.02' })).not.toBe(key);
+    expect(dedupKey({ ...source, topicId: 4 })).not.toBe(key);
+    expect(dedupKey({ ...source, status: 'DONE' })).toBeNull();
+    expect(dedupKey({ ...source, sourceText: 'telefon' })).toBeNull();
 });
 
 test('zamknięcie z otwartym krokiem = 400 z listą; bez kroków zamyka', async () => {
