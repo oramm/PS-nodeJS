@@ -65,7 +65,7 @@ function saved(row: unknown, id: number, sent: Draft) {
 }
 
 /** Powody odmowy z FIDmana: wyłącznie krótkie teksty. Nieczytelna treść nie zmienia samej odmowy. */
-async function refusalReasons(upstream: globalThis.Response): Promise<string[]> {
+export async function refusalReasons(upstream: globalThis.Response): Promise<string[]> {
     try {
         const { reasons } = await readDocumentBody(upstream, maxBytes);
         if (!Array.isArray(reasons)) return [];

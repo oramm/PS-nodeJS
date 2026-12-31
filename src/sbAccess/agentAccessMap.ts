@@ -1,5 +1,6 @@
 import { workspaceRoleEnabled } from './fidmanWorkspace';
 import { procedureRoleEnabled } from './fidmanProcedure';
+import { meetingsRoleEnabled } from './fidmanMeetings';
 import { nysaStartMode } from './fidmanStart';
 import { documentPilotEnabled } from './fidmanPilotDocuments';
 import { pilotContracts, proposalsEnabled } from './fidmanPilot';
@@ -125,9 +126,12 @@ export function agentAccessMap(input: AgentAccessInput): AgentAccessMap {
     const procedure = input.fidmanEnabled && psWorks && procedureRoleEnabled(input.activeFidmanRole);
     const procedureText = !procedure ? '' : ' Przez PS można czytać Start umowy, Odbiory i dokumenty w FIDmanie (trasa fidmanProcedure)' +
         (psDb === 'rw' ? ', a na wyraźne polecenie osoby zapisać propozycję kroków z pytaniami, o której decyduje człowiek w FIDmanie.' : ', bez zapisu.');
-    const startText = procedureText + (nysa ? ' Osobno przez PS dla Nysy (207, umowa 47/TIR/RB/2026) można sprawdzić stan uruchomienia.' +
+    const meetings = input.fidmanEnabled && psWorks && meetingsRoleEnabled(input.activeFidmanRole);
+    const meetingsText = !meetings ? '' : ' Przez PS można czytać spotkania umowy w FIDmanie (trasa fidmanMeetings)' +
+        (psDb === 'rw' ? ', a na polecenie osoby zapisać propozycje ustaleń i powiązań ze sprawami, o których decyduje człowiek w FIDmanie.' : ', bez zapisu.');
+    const startText = procedureText + meetingsText + (nysa ? ' Osobno przez PS dla Nysy (207, umowa 47/TIR/RB/2026) można sprawdzić stan uruchomienia.' +
         (psDb !== 'rw' ? '' : ' Można wykonać podgląd importu.' + (nysa === 'apply' ? ' Na wyraźne polecenie osoby po podglądzie można zapisać dane uruchomienia przez ps_write. Bez zatwierdzania, podpisywania i wysyłania.' : ' Zapis wyłączony.')) : '');
-    const routes = agentRoutesFor(psDb === 'rw' ? 'rw' : 'ro', !!pilot, documents, proposals, !!nysa, workspace, procedure).map((r) => ({ ...r, allowed: psWorks && r.allowed }));
+    const routes = agentRoutesFor(psDb === 'rw' ? 'rw' : 'ro', !!pilot, documents, proposals, !!nysa, workspace, procedure, meetings).map((r) => ({ ...r, allowed: psWorks && r.allowed }));
     const counts = { odczyt: 0, zapis: 0, zamkniete: 0 } as Record<AgentRouteAccess, number>;
     for (const r of routes) counts[r.access]++;
     const allowed = routes.filter((r) => r.allowed).length;

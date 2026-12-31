@@ -5,6 +5,7 @@ import MailboxController from '../mailboxes/MailboxController';
 import { AGENT_SYSTEM_EMAIL } from '../setup/Sessions/agentSystemIdentity';
 import TopicController, { Actor } from './TopicController';
 import PlanningRepository from './PlanningRepository';
+import { topicMeetings } from './topicMeetings';
 import { TopicError } from './topicTypes';
 import { id } from './TopicValidator';
 
@@ -31,6 +32,7 @@ app.get('/v2/topics/board', route((req) => TopicController.board(req.query)));
 app.get('/v2/planning', route(() => PlanningRepository.load()));
 app.put('/v2/planning', route((req, actor) => TopicController.review(actor, req.body)));
 app.get('/v2/topics/:id', route((req) => TopicController.details(id(req.params.id))));
+app.get('/v2/topics/:id/meetings', route((req) => topicMeetings(id(req.params.id))));
 app.post('/v2/topics', route((req, actor) => TopicController.createTopic(actor, req.body)));
 app.put('/v2/topics/:id', route((req, actor) => TopicController.updateTopic(actor, id(req.params.id), req.body)));
 app.put('/v2/topics/:id/items', route((req, actor) => TopicController.setItem(actor, id(req.params.id), req.body, () => MailboxController.readableMailboxIds(req.session.userData))));

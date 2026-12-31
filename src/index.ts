@@ -22,7 +22,7 @@ import agentTokenAuth, {
 } from './setup/Sessions/agentTokenAuth';
 import denyDestructiveForAgent from './setup/Sessions/denyDestructiveForAgent';
 import { fidmanMail } from './letters/fidmanMail/router';
-import { fidmanLetters } from './letters/fidmanLetters';
+import { fidmanCases, fidmanLetters } from './letters/fidmanLetters';
 import { fidmanNotes } from './topics/fidmanNotes';
 import { checkEagAccess } from './sbAccess/eagAccess';
 import sbAgentKeyAuth from './sbAccess/sbAgentKeyAuth';
@@ -360,6 +360,7 @@ const corsOptions = {
 app.use('/fidmanMail', fidmanMail);
 app.use('/fidmanNotes', fidmanNotes);
 app.post('/fidmanLetters/list', ...fidmanLetters);
+app.post('/fidmanLetters/cases', ...fidmanCases);
 app.post('/eagAccess/check', express.json({ limit: '1kb' }), checkEagAccess,
     (_error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
         res.status(400).end();
@@ -580,6 +581,7 @@ app.use((req, res, next) => {
     // Do not write document identifiers, proposal calls or the requesting session to application logs.
     if (/^\/fidmanWorkspace\//i.test(req.path)) return next();
     if (/^\/fidmanProcedure\//i.test(req.path)) return next();
+    if (/^\/fidmanMeetings\//i.test(req.path)) return next();
     if (/^\/fidmanStart\//i.test(req.path)) return next();
     if (/^\/fidmanPilot\/[^/]+\/(?:documents\/|proposals\/?$)/i.test(req.path)) return next();
     console.log(

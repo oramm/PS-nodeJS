@@ -62,6 +62,11 @@ async function describe(ids: number[], q: LettersQuery, systemRoleName: SystemRo
     });
 }
 
+async function role(personId: number) {
+    const account = await FidmanLettersRepository.account(personId);
+    return account?.active === 1 && account.fidman === 1 && canReadConfidential(account.role) ? account.role : undefined;
+}
+
 const list: RequestHandler = async (req, res) => {
     const input: unknown = req.body;
     if (!req.is('application/json') || !FidmanLettersValidator.valid(input)) {
@@ -69,15 +74,33 @@ const list: RequestHandler = async (req, res) => {
         return;
     }
     try {
-        const account = await FidmanLettersRepository.account(input.personId);
-        if (account?.active !== 1 || account.fidman !== 1 ||
-            !canReadConfidential(account.role)) {
+        const allowed = await role(input.personId);
+        if (!allowed) {
             res.status(403).end();
             return;
         }
-        const page = await FidmanLettersRepository.findIds(input, account.role);
+        const page = await FidmanLettersRepository.findIds(input, allowed);
         if (!page) res.status(404).end();
-        else res.json({ letters: await describe(page.ids, input, account.role), total: page.total });
+        else res.json({ letters: await describe(page.ids, input, allowed), total: page.total });
+    } catch {
+        res.status(503).end();
+    }
+};
+
+const cases: RequestHandler = async (req, res) => {
+    const input: unknown = req.body;
+    if (!req.is('application/json') || !FidmanLettersValidator.cases(input)) {
+        res.status(400).end();
+        return;
+    }
+    try {
+        if (!(await role(input.personId))) {
+            res.status(403).end();
+            return;
+        }
+        const found = await FidmanLettersRepository.cases(input);
+        if (!found) res.status(404).end();
+        else res.json({ cases: found });
     } catch {
         res.status(503).end();
     }
@@ -85,3 +108,4 @@ const list: RequestHandler = async (req, res) => {
 
 const invalidJson: ErrorRequestHandler = (_error, _req, res, _next) => { res.status(400).end(); };
 export const fidmanLetters = [fidmanAuth('FIDMAN_LETTERS_TOKEN'), express.json({ limit: '4kb' }), list, invalidJson];
+export const fidmanCases = [fidmanAuth('FIDMAN_LETTERS_TOKEN'), express.json({ limit: '4kb' }), cases, invalidJson];

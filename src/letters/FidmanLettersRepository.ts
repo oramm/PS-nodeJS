@@ -1,13 +1,19 @@
 import { letterReference } from '../mailboxes/mailPrivacy';
 import ToolsDb from '../tools/ToolsDb';
 import type { SystemRoleName } from '../types/sessionTypes';
-import type { LettersQuery } from './FidmanLettersValidator';
+import { caseDisplayNumber } from '../contracts/milestones/cases/caseDisplayNumber';
+import type { CasesQuery, LettersQuery } from './FidmanLettersValidator';
 import { letterListAccess } from './letterListAccess';
 import { deliveryTimeSql } from './mailDispatches/MailDispatchRepository';
 
 // Data samego pisma jak w feedPage, bez zdarzeń pocztowych.
 const day = 'COALESCE(Letters.RegistrationDate, Letters.CreationDate)';
 const pageSize = 50;
+
+type CaseRow = {
+    id: number; number: number | null; subCaseNumber: number | null; parentCaseId: number | null; parentNumber: number | null;
+    name: string | null; type: string | null; milestoneType: string | null; milestone: string | null;
+};
 
 export default class FidmanLettersRepository {
     static async account(personId: number) {
@@ -29,6 +35,10 @@ export default class FidmanLettersRepository {
         if (q.direction) {
             where.push('Letters.IsOur = ?');
             params.push(q.direction === 'OUT' ? 1 : 0);
+        }
+        if (q.caseId) {
+            where.push('Cases.Id = ?');
+            params.push(q.caseId);
         }
         if (q.dateFrom) {
             where.push(day + ' >= ?');
@@ -65,6 +75,28 @@ export default class FidmanLettersRepository {
         ) as { id: number | null; total: number }[];
         if (!rows.length) return undefined;
         return { ids: rows.flatMap(row => row.id ?? []), total: Number(rows[0].total) };
+    }
+
+    /** Sprawy umowy do agendy spotkania w FIDmanie, z tematami, w których leżą. */
+    static async cases(q: CasesQuery) {
+        const contract = await ToolsDb.getQueryCallbackAsync('SELECT Id FROM Contracts WHERE Id = ? AND FidmanContractId = ?', undefined, [q.contractId, q.fidmanContractId]) as { Id: number }[];
+        if (!contract.length) return undefined;
+        const [cases, topics] = await Promise.all([
+            ToolsDb.getQueryCallbackAsync(
+                `SELECT c.Id id, c.Number number, c.SubCaseNumber subCaseNumber, c.ParentCaseId parentCaseId, pc.Number parentNumber, c.Name name, ct.Name type, mt.Name milestoneType, m.Name milestone
+                 FROM Cases c JOIN Milestones m ON m.Id = c.MilestoneId LEFT JOIN MilestoneTypes mt ON mt.Id = m.TypeId
+                 LEFT JOIN CaseTypes ct ON ct.Id = c.TypeId LEFT JOIN Cases pc ON pc.Id = c.ParentCaseId
+                 WHERE m.ContractId = ? ORDER BY m.Id, COALESCE(pc.Number, c.Number), c.SubCaseNumber, c.Id LIMIT 2000`, undefined, [q.contractId]),
+            ToolsDb.getQueryCallbackAsync(
+                `SELECT x.CaseId caseId, t.Title title FROM Topics_Cases x JOIN Topics t ON t.Id = x.TopicId JOIN Cases c ON c.Id = x.CaseId JOIN Milestones m ON m.Id = c.MilestoneId
+                 WHERE m.ContractId = ? AND t.ClosedAt IS NULL ORDER BY t.Id`, undefined, [q.contractId]),
+        ]) as unknown as [CaseRow[], { caseId: number; title: string }[]];
+        const text = (value: string | null) => ToolsDb.sqlToString(value?.trim() ?? '') || null;
+        return cases.map((c) => ({
+            id: c.id, number: caseDisplayNumber(c), name: text(c.name), type: c.type,
+            milestone: [c.milestoneType, (c.milestone?.trim().length ?? 0) > 1 && c.milestone!.trim()].filter(Boolean).join(' - ') || null,
+            topics: topics.filter((t) => t.caseId === c.id).map((t) => ToolsDb.sqlToString(t.title)),
+        }));
     }
 
     /** Wysyłki mailem bez szkiców. */

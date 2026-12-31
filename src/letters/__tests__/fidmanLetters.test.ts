@@ -5,7 +5,7 @@ import type { AddressInfo } from 'net';
 import type { Server } from 'http';
 import type { RowDataPacket } from 'mysql2';
 import ToolsDb from '../../tools/ToolsDb';
-import { fidmanLetters } from '../fidmanLetters';
+import { fidmanCases, fidmanLetters } from '../fidmanLetters';
 import LettersController from '../LettersController';
 
 jest.mock('../../tools/ToolsDb', () => ({ getQueryCallbackAsync: jest.fn(), sqlToString: (value: string) => value }));
@@ -25,6 +25,7 @@ let url: string;
 beforeAll(async () => {
     const app = express();
     app.post('/fidmanLetters/list', ...fidmanLetters);
+    app.post('/fidmanLetters/cases', ...fidmanCases);
     server = app.listen(0, '127.0.0.1');
     await once(server, 'listening');
     url = 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/fidmanLetters/list';
@@ -135,4 +136,29 @@ it('składa wiersz jak na liście PS, bez spraw innych umów i pól spoza listy'
     expect(sql).not.toContain('abc');
     expect(params).toEqual([2, 3, 0, '2026-02-01', '2026-02-01', ...Array(9).fill('%!!!%!_%'), ...Array(9).fill('%abc%'), 50, 50, 2, 3]);
     expect(query.mock.calls[3][2]).toEqual([[8, 7]]);
+});
+
+it('sprawy umowy: ta sama kontrola osoby i pary umów, numer jak na ekranie PS, tematy przy sprawie', async () => {
+    const cases = (body: unknown = input) => fetch(url.replace('/list', '/cases'), { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    await denied(await cases({ ...input, searchText: 'x' }), 400);
+    query.mockResolvedValueOnce(rows({ ...account, role: 'CLIENT' }));
+    await denied(await cases(), 403);
+    query.mockResolvedValueOnce(rows(account)).mockResolvedValueOnce([]);
+    await denied(await cases(), 404);
+    query.mockResolvedValueOnce(rows(account)).mockResolvedValueOnce(rows({ Id: 2 }))
+        .mockResolvedValueOnce(rows({ id: 31, number: 7, subCaseNumber: null, parentCaseId: null, parentNumber: null, name: ' Karty ', type: 'Wnioski', milestoneType: 'Roboty', milestone: '-' }))
+        .mockResolvedValueOnce(rows({ caseId: 31, title: 'Karty pomp' }));
+    const response = await cases();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ cases: [{ id: 31, number: 'S07', name: 'Karty', type: 'Wnioski', milestone: 'Roboty', topics: ['Karty pomp'] }] });
+});
+
+it('zawęża listę do sprawy, ale umowę sprawdza dalej', async () => {
+    await denied(await post({ ...input, caseId: 0 }), 400);
+    query.mockResolvedValueOnce(rows(account)).mockResolvedValueOnce(rows({ id: null, total: 0 }));
+    expect((await post({ ...input, caseId: 31 })).status).toBe(200);
+    const [sql, , params] = query.mock.calls[1];
+    expect(sql).toContain('Cases.Id = ?');
+    expect(sql).toContain('Contracts.FidmanContractId = ?');
+    expect(params).toContain(31);
 });
