@@ -1,3 +1,10 @@
+## 2026-12-31 – MAIL_PISMO-1 – pismo w temacie: pliki, komentarze, podpis i wysyłka
+
+- Kolejność: serwer, zaraz po nim strona. Bez migracji, nowych zmiennych i zależności.
+- Między wydaniami stara strona przy wysyłce formalnej pisma bez podpisu w PS dostaje 409 z wyjaśnieniem, bo nie ma jeszcze pola potwierdzenia. Pisma podpisane w PS i maile robocze wychodzą normalnie. To samo dotyczy karty otwartej przed wydaniem, dopóki ktoś jej nie odświeży.
+- Po wydaniu, na piśmie próbnym: podgląd plików pisma wychodzącego i przychodzącego, otwarte komentarze Dokumentu Google, szkic założony przed podpisem dostaje podpisany PDF, wysyłka bez podpisu prosi o potwierdzenie i zapisuje, kto potwierdził. Współpracownik ENVI widzi pliki, a komentarzy nie.
+- Wycofanie w odwrotnej kolejności: strona, potem serwer. Baza bez zmian.
+
 ## 2026-12-29 – WIZYTY – wizyty na budowie przeniesione do FIDmana
 
 - Kolejność: najpierw działający i odebrany moduł wizyt w FIDmanie (https://nowy.fidman.eu/#/wizyty), potem serwer PS, na końcu strona PS. Nowa strona ze starym serwerem nie zapisze uprawnień pracownika, bo stary serwer wymaga pola `canLogSiteVisits`.
