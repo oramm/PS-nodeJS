@@ -186,12 +186,14 @@ test('miniatury wiadomości i szkicu dzielą jedno miejsce, pobranie i upload ko
 }, 12000);
 
 test('nadmiarowy upload dostaje 503, zwykły odczyt przechodzi', async () => {
-    await Promise.all([file(), file()]);
+    // Bez uchwytu do odpowiedzi sprzątanie pamięci zamyka strumień i zwalnia miejsce w kolejce.
+    const open = await Promise.all([file(), file()]);
     expect((await call('state')).status).toBe(200);
     const result = await call('draft/upload', { draftId: 1, version: 1, uploadId: 'a', contentType: 'text/plain', filename: 'a', base64: 'YQ==' });
     expect(result.status).toBe(503);
     expect(await result.json()).toEqual({ error: 'UNAVAILABLE' });
     expect(Repo.account).toHaveBeenCalledTimes(3);
+    expect(open.map((r) => r.status)).toEqual([200, 200]);
 }, 10000);
 
 test('zerwane i bezczynne połączenie oddają oba miejsca', async () => {
