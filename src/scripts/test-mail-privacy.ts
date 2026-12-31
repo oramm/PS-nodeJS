@@ -15,6 +15,7 @@ import { addressBook } from '../letters/mailDispatches/addressBook';
 import MailDispatchRepository from '../letters/mailDispatches/MailDispatchRepository';
 import type { Dispatch } from '../letters/mailDispatches/dispatchDraft';
 import LetterRepository from '../letters/LetterRepository';
+import LetterFilesRepository from '../letters/letterFiles/LetterFilesRepository';
 import CaseEventRepository from '../contracts/milestones/cases/caseEvents/CaseEventRepository';
 import { roleReachesRoute } from '../setup/Sessions/projectScopedPolicy';
 
@@ -170,6 +171,8 @@ async function main() {
                 check(await repo.mailForMatch(copy, conn, user), 'dopasowanie Wysłane');
                 check((await letters.find({ orConditions: [{ ids: [1, 2] }], milestoneParentType: 'CONTRACT', userData: user, scope: range })).length, 'rejestr');
                 check((await repo.letters([first], range, user)).length, 'powiązanie');
+                for (const id of [1, 2]) check(await new LetterFilesRepository().letter(id, user, range), 'pliki i komentarze pisma ' + id);
+                check(roleReachesRoute(role, 'GET', '/letter/1/comments'), 'trasa komentarzy');
                 check(await repo.visibleLetter(1, user, range), 'pismo otrzymane');
                 check(await repo.visibleLetter(2, user, range), 'pismo wysłane przed połączeniem kopii');
                 assert.equal((await letters.findNumberSeries('TEST1')).length, 1, 'zajęty numer');
@@ -201,6 +204,7 @@ async function main() {
             assert.equal(await sync.parentThreadKey(conn, ['<out@test>', '<one@test>']), '<one@test>');
             await repo.setConfidential(conn, first, [1], 1, false);
             assert.equal(await letters.canExport(1), true);
+            assert.ok(await new LetterFilesRepository().letter(1, coop, scope), 'pliki po zdjęciu poufności');
             assert.equal((await repo.threadMessages(first, [1], coop, scope)).length, 2);
             assert.equal((await countDrafts(coop, scope, [1])).draftCount, 1);
             await sql('UPDATE MailDispatches SET RegardingLetterId=1 WHERE Id=1');

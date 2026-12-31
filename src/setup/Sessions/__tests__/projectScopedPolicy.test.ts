@@ -115,6 +115,8 @@ describe('projectScopedPolicy', () => {
             ['POST', '/signingJob/5/cancel'],
             ['POST', '/letter/5/signedPdf'],
             ['GET', '/letter/5/signatures'],
+            // Komentarze z Dokumentu Google to uwagi zespołu do projektu pisma.
+            ['GET', '/letter/5/comments'],
             ['POST', '/letters/signatureSummary'],
             ['GET', '/signing/program/download'],
             ['GET', '/signing/program/info'],
@@ -196,6 +198,8 @@ describe('projectScopedPolicy', () => {
             ['PUT', '/mailDispatches/7'],
             ['DELETE', '/mailDispatches/7'],
             ['GET', '/mailDispatches/7/files'],
+            ['GET', '/letter/7/files'],
+            ['GET', '/letter/7/files/LETTER_FILE_ID_0001/content'],
             ['GET', '/mailDispatches/7/attachments/0/content'],
             ['POST', '/mailDispatches/7/send'],
             ['POST', '/mailDispatches/7/resolve'],
