@@ -57,9 +57,9 @@ const ENVI_TAX_NUMBER_DIGITS = '7471917575';
 export const isEnviTaxNumber = (taxNumber: string | null | undefined): boolean =>
     (taxNumber ?? '').replace(/\D/g, '') === ENVI_TAX_NUMBER_DIGITS;
 
-/** Rola inspektora w zespole Inżyniera; nazwy ról są wpisywane ręcznie, stąd dopasowanie po słowie. */
+/** Rola inspektora w zespole Inżyniera; nazwy ról są wpisywane ręcznie, stąd dopasowanie po słowie. Koordynator inspektorów nim nie jest. */
 const isInspectorRole = (group: string | null | undefined, name: string | null | undefined): boolean =>
-    group === 'Inżynier' && (name ?? '').toLowerCase().includes('inspektor');
+    group === 'Inżynier' && /inspektor/i.test(name ?? '') && !/koordynator/i.test(name ?? '');
 
 /** Limit pola `phone` listy personelu po stronie FIDmana (ZK-T10/T14). */
 const FIDMAN_PERSONNEL_PHONE_MAX = 25;
@@ -839,11 +839,15 @@ export type FidmanUserSource = {
     roles?: { group: string | null; name: string | null }[];
 };
 
-/** Znacznik inspektora dla FIDmana. Osoba spoza ENVI bez roli inspektora (np. od Zamawiającego) nie dostaje żadnego. */
+/**
+ * Znacznik inspektora dla FIDmana. Osoba spoza ENVI bez roli inspektora (np. od Zamawiającego) nie dostaje żadnego,
+ * tak samo osoba z inną rolą w zespole Inżyniera (koordynator, projektant): znacznik zwęziłby jej zwykłe konto.
+ */
 function inspectorFlag(source: FidmanUserSource): boolean | undefined {
     if (source.entityTaxNumber === undefined) return undefined;
     if (isEnviTaxNumber(source.entityTaxNumber)) return false;
-    return source.roles?.some((role) => isInspectorRole(role.group, role.name)) ? true : undefined;
+    const engineer = source.roles?.filter((role) => role.group === 'Inżynier') ?? [];
+    return engineer.length && engineer.every((role) => isInspectorRole(role.group, role.name)) ? true : undefined;
 }
 
 /**

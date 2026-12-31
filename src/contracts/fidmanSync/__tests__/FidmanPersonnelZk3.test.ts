@@ -109,7 +109,7 @@ describe('ZK-3 tylko osoby ENVI w liście', () => {
             role({ PersonId: 11, Name: 'Koordynator, INSPEKTOR nadzoru' }), role({ PersonId: 8, Name: 'inspektor robót sanitarnych' }), role({ PersonId: 8, Name: 'Inspektor' }));
         const { payload } = await buildContractPersonnelPayload(42, makeConn());
         expect(payload.personnel.map((p) => p.psPersonId)).toEqual([7]);
-        expect(payload.inspectors).toEqual([8, 11]);
+        expect(payload.inspectors).toEqual([8]);
         expect(JSON.stringify(payload)).not.toMatch(/Zewn|firma-obca/);
     });
 
