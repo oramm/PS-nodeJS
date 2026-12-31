@@ -21,6 +21,7 @@ import Validator from './MailDispatchValidator';
 export type Actor = { user: UserData; scope?: ProjectScope };
 type LinkLabels = Pick<NonNullable<Awaited<ReturnType<MailDispatchRepository['folders']>>>,
     'contractNumber' | 'contractName' | 'caseName' | 'caseNumber'>;
+const SIGNED_ATTACHED = 'Pismo podpisano. PS dołączył podpisany PDF do szkicu.';
 export type Context = { unavailable?: string[]; labels?: LinkLabels; effectiveContractId?: number; detached?: string[]; box: Box; letter?: Letter; regarding?: Letter; caseFolder?: string | null; contractFolder?: string | null; incoming?: Letter; locations: Location[] };
 const folderOf = (ctx: Context, pin: DrivePin) => pin.source === 'CASE' ? ctx.caseFolder :
     pin.source === 'CONTRACT' ? ctx.contractFolder : (ctx.letter ?? ctx.regarding)?.folder;
@@ -147,7 +148,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         if (replaced.length) {
             const { detached = [] } = ctx;
             ctx = await access();
-            ctx.detached = [...detached, 'Pismo podpisano. PS dołączył podpisany PDF do szkicu.'];
+            ctx.detached = [...detached, SIGNED_ATTACHED];
         }
         if (mode === 'restore') {
             if (!d.deletedAt) throw conflict();
@@ -175,7 +176,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
             const pin = file && drivePin(file);
             if (!pin) continue;
             const signed: DrivePin = { ...pin, source: 'LETTER' };
-            const next = change.from ? d.attachments.map(p => p.kind === 'DRIVE' && p.gdFileId === change.from ? signed : p) : [signed, ...d.attachments];
+            const next = change.from ? d.attachments.map(p => p.kind === 'DRIVE' && p.gdFileId === change.from ? signed : p) : [...d.attachments, signed];
             d.attachments = next.filter((p, i) => next.findIndex(other => key(other) === key(p)) === i);
             done.push(change);
         }
@@ -375,6 +376,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
         const { d, ctx: before, replaced, signatures } = await this.load(actor, id, 'edit');
         const next = { ...d, ...Validator.edit(d, b) };
         const ctx = await this.access(actor, next, undefined, false, undefined, false);
+        if (replaced.length) ctx.detached = [...(ctx.detached ?? []), SIGNED_ATTACHED];
         next.attachments = d.attachments.filter(p => {
             if (p.kind === 'MAIL') return true;
             if (p.source === 'CASE') return !d.caseId || d.caseId === next.caseId;
