@@ -246,6 +246,8 @@ export default class PersonRepository extends BaseRepository<Person> {
         systemEmail: string | null;
         systemRoleName: string | null;
         cellphone: string | null;
+        entityTaxNumber: string | null;
+        roles: { group: string | null; name: string | null }[];
     } | undefined> {
         const [rows] = await conn.query<any[]>(
             `SELECT Persons.Id AS PersonId,
@@ -254,16 +256,22 @@ export default class PersonRepository extends BaseRepository<Person> {
                     Persons.Surname AS Surname,
                     Persons.Cellphone AS Cellphone,
                     PersonAccounts.SystemEmail AS SystemEmail,
-                    SystemRoles.Name AS SystemRoleName
+                    SystemRoles.Name AS SystemRoleName,
+                    Entities.TaxNumber AS EntityTaxNumber
              FROM Persons
              LEFT JOIN PersonAccounts ON PersonAccounts.PersonId = Persons.Id
              LEFT JOIN SystemRoles ON PersonAccounts.SystemRoleId = SystemRoles.Id
+             LEFT JOIN Entities ON Entities.Id = Persons.EntityId
              WHERE Persons.Id = ?
              LIMIT 1`,
             [personId],
         );
         const row = rows[0];
         if (!row) return undefined;
+        const [roles] = await conn.query<any[]>(
+            'SELECT DISTINCT GroupName, Name FROM Roles WHERE PersonId = ?',
+            [personId],
+        );
         return {
             personId: row.PersonId,
             entityId: row.EntityId ?? null,
@@ -272,6 +280,8 @@ export default class PersonRepository extends BaseRepository<Person> {
             systemEmail: row.SystemEmail ?? null,
             systemRoleName: row.SystemRoleName ?? null,
             cellphone: row.Cellphone ?? null,
+            entityTaxNumber: row.EntityTaxNumber ?? null,
+            roles: roles.map((role) => ({ group: role.GroupName ?? null, name: role.Name ?? null })),
         };
     }
 

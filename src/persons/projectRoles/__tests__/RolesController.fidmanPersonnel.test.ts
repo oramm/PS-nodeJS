@@ -2,12 +2,13 @@ jest.mock('../../../tools/ToolsDb');
 jest.mock('../RoleRepository');
 jest.mock('../../../contracts/fidmanSync/FidmanSync', () => ({
     enqueueFidmanPersonnelForRoles: jest.fn(),
+    enqueueFidmanInspectorRefresh: jest.fn(),
     tryDeliverAfterCommit: jest.fn(),
 }));
 import ToolsDb from '../../../tools/ToolsDb';
 import RoleRepository from '../RoleRepository';
 import RolesController from '../RolesController';
-import { enqueueFidmanPersonnelForRoles, tryDeliverAfterCommit } from '../../../contracts/fidmanSync/FidmanSync';
+import { enqueueFidmanInspectorRefresh, enqueueFidmanPersonnelForRoles, tryDeliverAfterCommit } from '../../../contracts/fidmanSync/FidmanSync';
 
 describe('WNM-2 transakcje ról', () => {
     const conn = {} as any;
@@ -48,6 +49,13 @@ describe('WNM-2 transakcje ról', () => {
         expect(enqueueFidmanPersonnelForRoles).toHaveBeenCalledWith(expect.arrayContaining([expect.objectContaining({ ContractId: 42, ProjectOurId: null })]), conn);
         const write = method === 'addNewRole' ? 'addInDb' : method === 'updateRole' ? 'editInDb' : 'deleteFromDb';
         expect(events).toEqual(['begin', write, 'enqueue', 'commit', 'deliver']);
+    });
+
+    it.each([['addNewRole', true], ['updateRole', true], ['deleteRole', false]] as const)('%s: konto inspektora dosyłane razem z listą = %s', async (method, sent) => {
+        if (sent) (enqueueFidmanInspectorRefresh as jest.Mock).mockImplementationOnce(async () => 202);
+        await RolesController[method](role());
+        expect((enqueueFidmanInspectorRefresh as jest.Mock).mock.calls.map((c) => c.slice(0, 2))).toEqual(sent ? [[conn, 5]] : []);
+        expect((tryDeliverAfterCommit as jest.Mock).mock.calls.map(([id]) => id)).toEqual(sent ? [101, 202] : [101]);
     });
 
     it('dodanie projektu zachowuje kopie PS i kolejkuje ich umowy', async () => {

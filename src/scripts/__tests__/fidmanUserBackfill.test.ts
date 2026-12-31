@@ -38,7 +38,7 @@ it.each(['fidman', 'fin', 'all'])('backfill %s czyta każdy zbiór po własnej f
     const conn = { query: jest.fn(async (sql: string) => [[{ PersonId: sql.includes('FinEnabled') ? 2 : 1 }]]) };
     (ToolsDb.transaction as jest.Mock).mockImplementation((callback) => callback(conn));
     jest.spyOn(PersonRepository.prototype, 'getFidmanUserSourceInConn').mockImplementation(async (_conn, personId) => ({
-        personId, entityId: personId === 1 ? 7 : null, name: 'Anna', surname: 'Testowa', systemEmail: 'anna@envi.com.pl', systemRoleName: null, cellphone: null,
+        personId, entityId: personId === 1 ? 7 : null, name: 'Anna', surname: 'Testowa', systemEmail: 'anna@envi.com.pl', systemRoleName: null, cellphone: null, entityTaxNumber: null, roles: [],
     }));
     await main([`--recipient=${recipient}`, '--apply']);
     const recipients = userBackfillRecipients([`--recipient=${recipient}`]);

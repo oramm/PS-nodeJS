@@ -20,6 +20,7 @@ import Setup from '../setup/Setup';
 import {
     enqueueFidmanUserPush,
     enqueueFidmanPersonnelForPerson,
+    enqueueFinUserRefresh,
     validateFidmanUserSource,
     tryDeliverAfterCommit as tryDeliverFidmanAfterCommit,
     type FidmanUserSource,
@@ -229,10 +230,25 @@ export default class PersonsController extends BaseController<
             );
             // ZK-3: lista osób kontraktu w FIDmanie niesie imię, nazwisko, e-mail i telefon - odświeża się po zapisie.
             if (person.id) await enqueueFidmanPersonnelForPerson(person.id);
+            if (person.id && personFieldsToUpdate.includes('entityId')) await this.refreshFidmanAccount(person.id);
         }
         console.log(`Person ${person.name} ${person.surname} updated in db`);
 
         return person;
+    }
+
+    /**
+     * Przejście osoby z ENVI do własnej firmy (albo odwrotnie) zmienia rodzaj jej konta w FIDmanie, więc dosyłamy konto.
+     * Zapis osoby jest już zatwierdzony: błąd idzie do logu, a wpis w kolejce ponawia dostawę.
+     */
+    private static async refreshFidmanAccount(personId: number): Promise<void> {
+        try {
+            const outboxId = await ToolsDb.transaction<number | undefined>((conn) =>
+                enqueueFinUserRefresh(conn, personId, (c, id) => this.getInstance().repository.getFidmanUserSourceInConn(c, id), 'fidman'));
+            if (outboxId !== undefined) await tryDeliverFidmanAfterCommit(outboxId);
+        } catch (err) {
+            console.error('[FidmanSync] account refresh after person save error:', err);
+        }
     }
 
     /**
@@ -343,6 +359,7 @@ export default class PersonsController extends BaseController<
             }
             if (user.id && (personFieldsToUpdate.length > 0 || accountFieldsToSync.includes('systemEmail')))
                 await enqueueFidmanPersonnelForPerson(user.id);
+            if (user.id && personFieldsToUpdate.includes('entityId')) await this.refreshFidmanAccount(user.id);
             console.log(`User ${user.name} ${user.surname} updated in db`);
 
             // Lista pól zaszłej trasy zawsze zawiera rolę; brak pola w treści = rola nie była zapisywana.

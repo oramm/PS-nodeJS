@@ -3,9 +3,11 @@ import { ProjectRoleData, ContractRoleData } from '../../types/types';
 import ProjectRole from './ProjectRole';
 import ContractRole from './ContractRole';
 import RoleRepository, { RolesSearchParams } from './RoleRepository';
+import PersonRepository from '../PersonRepository';
 import BaseController from '../../controllers/BaseController';
 import mysql from 'mysql2/promise';
 import {
+    enqueueFidmanInspectorRefresh,
     enqueueFidmanPersonnelForRoles,
     FidmanRoleScope,
     tryDeliverAfterCommit,
@@ -54,7 +56,7 @@ export default class RolesController extends BaseController<
                 await instance.repository.addInDb(item, conn, true);
                 scopes.push({ ContractId: item.contractId ?? null, ProjectOurId: null });
             }
-            return this.enqueuePersonnel(scopes, conn);
+            return this.enqueuePersonnel(scopes, conn, item.personId);
         });
         for (const id of outboxIds) await tryDeliverAfterCommit(id);
         return item;
@@ -114,7 +116,7 @@ export default class RolesController extends BaseController<
                 oldRows.map((row) => row.Id), conn
             );
             scopes.push(...newRows as FidmanRoleScope[]);
-            return this.enqueuePersonnel(scopes, conn);
+            return this.enqueuePersonnel(scopes, conn, item.personId);
         });
         for (const id of outboxIds) await tryDeliverAfterCommit(id);
         return item;
@@ -136,10 +138,15 @@ export default class RolesController extends BaseController<
         return { id: item.id };
     }
 
-    private static async enqueuePersonnel(scopes: FidmanRoleScope[], conn: mysql.PoolConnection): Promise<number[]> {
+    /** `personId`: osoba, która dostała rolę; inspektorowi z własną firmą dosyłamy też konto. */
+    private static async enqueuePersonnel(scopes: FidmanRoleScope[], conn: mysql.PoolConnection, personId?: number | null): Promise<number[]> {
         // Kopie ról projektu zbiorczego nie mogą rozwinąć worka drobnych zleceń.
-        return enqueueFidmanPersonnelForRoles(scopes.filter((scope) =>
+        const ids = await enqueueFidmanPersonnelForRoles(scopes.filter((scope) =>
             !scope.ProjectOurId?.startsWith('ROZNE.')), conn);
+        const account = personId
+            ? await enqueueFidmanInspectorRefresh(conn, personId, (c, id) => new PersonRepository().getFidmanUserSourceInConn(c, id))
+            : undefined;
+        return account === undefined ? ids : [...ids, account];
     }
 
     static validateRole(role: ContractRoleData | ProjectRoleData) {
