@@ -2,7 +2,10 @@ import { createHash, timingSafeEqual } from 'crypto';
 import type { RequestHandler } from 'express';
 
 const digest = (value: string) => createHash('sha256').update(value).digest();
-function authenticated(key: 'FIDMAN_LETTERS_TOKEN' | 'FIDMAN_MAIL_TOKEN', header?: string) {
+// Każdy klucz musi się różnić od wcześniejszych, więc przejęcie jednego nie otwiera pozostałych.
+const KEYS = ['FIDMAN_LETTERS_TOKEN', 'FIDMAN_MAIL_TOKEN', 'FIDMAN_NOTES_TOKEN'] as const;
+type Key = (typeof KEYS)[number];
+function authenticated(key: Key, header?: string) {
     const token = /^Bearer ([!-~]{32,512})$/.exec(header ?? '')?.[1];
     const secret = process.env[key];
     if (!token || !secret || !/^[!-~]{32,512}$/.test(secret)) return false;
@@ -10,13 +13,13 @@ function authenticated(key: 'FIDMAN_LETTERS_TOKEN' | 'FIDMAN_MAIL_TOKEN', header
     return (
         timingSafeEqual(digest(token), expected) &&
         !timingSafeEqual(digest(process.env.EAG_FIDMAN_TOKEN ?? ''), expected) &&
-        (key !== 'FIDMAN_MAIL_TOKEN' || !timingSafeEqual(digest(process.env.FIDMAN_LETTERS_TOKEN ?? ''), expected)) &&
+        KEYS.slice(0, KEYS.indexOf(key)).every((other) => !timingSafeEqual(digest(process.env[other] ?? ''), expected)) &&
         !timingSafeEqual(digest(process.env.EAG_FIN_TOKEN ?? ''), expected)
     );
 }
 
 export const fidmanAuth =
-    (key: 'FIDMAN_LETTERS_TOKEN' | 'FIDMAN_MAIL_TOKEN'): RequestHandler =>
+    (key: Key): RequestHandler =>
     (req, res, next) => {
         res.set('Cache-Control', 'no-store');
         // Node fetch również wysyła Sec-Fetch-Mode: cors.

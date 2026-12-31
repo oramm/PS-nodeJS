@@ -5,7 +5,7 @@ export type Place = { projectOurId?: string; contractId?: number; topicId?: numb
 export type Note = {
     id: number; projectOurId: string; contractId: number | null; topicId: number | null;
     contractName: string | null; topicTitle: string | null;
-    personId: number; personName: string; isByAgent: boolean; body: string; tidyState: 'PENDING' | 'TIDIED' | 'KEPT';
+    personId: number; personName: string; isByAgent: boolean; fromInspector: boolean; body: string; tidyState: 'PENDING' | 'TIDIED' | 'KEPT';
     version: number; createdAt: string; updatedAt: string; photoIds: number[];
 };
 
@@ -19,12 +19,12 @@ const FROM = `FROM WorkNotes n
     LEFT JOIN Projects pr ON pr.Id = n.ProjectId`;
 const SELECT = `SELECT n.Id AS id, COALESCE(pr.OurId, co.ProjectOurId) AS projectOurId, co.Id AS contractId, n.TopicId AS topicId,
     CONCAT_WS(' · ', COALESCE(o.OurId, co.Number), COALESCE(NULLIF(co.Alias, ''), co.Name)) AS contractName, t.Title AS topicTitle,
-    n.PersonId AS personId, CONCAT(p.Name, ' ', p.Surname) AS personName, n.IsByAgent AS isByAgent, n.Body AS body,
+    n.PersonId AS personId, CONCAT(p.Name, ' ', p.Surname) AS personName, n.IsByAgent AS isByAgent, n.FromInspector AS fromInspector, n.Body AS body,
     n.TidyState AS tidyState, n.Version AS version, ${stamp('n.CreatedAt')} AS createdAt, ${stamp('n.UpdatedAt')} AS updatedAt,
     (SELECT GROUP_CONCAT(f.Id ORDER BY f.Id) FROM WorkNotePhotos f WHERE f.NoteId = n.Id) AS photoIds
     ${FROM} JOIN Persons p ON p.Id = n.PersonId`;
 const noteRow = ({ photoIds, contractName, topicTitle, ...r }: any): Note => ({
-    ...r, isByAgent: Boolean(r.isByAgent), contractName: r.contractId ? ToolsDb.sqlToString(contractName) : null,
+    ...r, isByAgent: Boolean(r.isByAgent), fromInspector: Boolean(r.fromInspector), contractName: r.contractId ? ToolsDb.sqlToString(contractName) : null,
     topicTitle: r.topicId ? ToolsDb.sqlToString(topicTitle) : null, photoIds: photoIds ? String(photoIds).split(',').map(Number) : [],
 });
 
@@ -55,6 +55,12 @@ export default class NoteRepository {
         return { notes: notes.map(noteRow), total };
     }
 
+    /** Notatki, które inspektor sam wysłał z telefonu, od najnowszej. */
+    static async sentByInspector(personId: number, contractId: number, limit: number, before?: number): Promise<Note[]> {
+        return (await q(`${SELECT} WHERE n.FromInspector = 1 AND n.PersonId = ? AND co.Id = ?${before ? ' AND n.Id < ?' : ''} ORDER BY n.Id DESC LIMIT ?`,
+            [personId, contractId, ...(before ? [before] : []), limit])).map(noteRow);
+    }
+
     static async find(id: number): Promise<Note | undefined> {
         const [row] = await q(`${SELECT} WHERE n.Id = ?`, [id]);
         return row && noteRow(row);
@@ -64,11 +70,11 @@ export default class NoteRepository {
         return (await q('SELECT Id AS id, RequestHash AS requestHash FROM WorkNotes WHERE PersonId = ? AND RequestId = ?', [personId, requestId]))[0];
     }
 
-    static insert(place: (number | null)[], note: { personId: number; isByAgent: boolean; body: string; requestId: string | null; requestHash: string | null }, photos: Buffer[]): Promise<number> {
+    static insert(place: (number | null)[], note: { personId: number; isByAgent: boolean; fromInspector: boolean; body: string; requestId: string | null; requestHash: string | null }, photos: Buffer[]): Promise<number> {
         return ToolsDb.transaction<number>(async (conn) => {
             const { insertId } = await q(
-                'INSERT INTO WorkNotes (ProjectId, ContractId, TopicId, PersonId, IsByAgent, Body, TidyState, RequestId, RequestHash) VALUES (?)',
-                [[...place, note.personId, note.isByAgent ? 1 : 0, note.body, note.body ? 'PENDING' : 'KEPT', note.requestId, note.requestHash]], conn
+                'INSERT INTO WorkNotes (ProjectId, ContractId, TopicId, PersonId, IsByAgent, FromInspector, Body, TidyState, RequestId, RequestHash) VALUES (?)',
+                [[...place, note.personId, note.isByAgent ? 1 : 0, note.fromInspector ? 1 : 0, note.body, note.body ? 'PENDING' : 'KEPT', note.requestId, note.requestHash]], conn
             );
             for (const photo of photos) await q('INSERT INTO WorkNotePhotos (NoteId, Data) VALUES (?, ?)', [insertId, photo], conn);
             return insertId;

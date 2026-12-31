@@ -407,6 +407,22 @@ export async function findFidmanPersonnelContracts(
         .map((row) => row.Id as number))];
 }
 
+/** Role osób na umowie: jej własne i z całego projektu, bez worka drobnych zleceń. */
+const CONTRACT_ROLES = `FROM Contracts c
+         JOIN Roles r ON (r.ContractId = c.Id AND
+             (r.ProjectOurId IS NULL OR LEFT(r.ProjectOurId, 6) <> 'ROZNE.')) OR
+             (r.ContractId IS NULL AND r.ProjectOurId = c.ProjectOurId
+              AND LEFT(c.ProjectOurId, 6) <> 'ROZNE.')`;
+
+/** Czy osoba jest teraz inspektorem na tej umowie. Ta sama reguła, która wysyła listę do FIDmana. */
+export async function isContractInspector(contractId: number, personId: number): Promise<boolean> {
+    const roles = (await ToolsDb.getQueryCallbackAsync(
+        `SELECT r.GroupName AS groupName, r.Name AS name ${CONTRACT_ROLES} WHERE c.Id = ? AND r.PersonId = ?`,
+        undefined, [contractId, personId]
+    )) as { groupName: string | null; name: string | null }[];
+    return roles.some((role) => isInspectorRole(role.groupName, role.name));
+}
+
 /** Pełna migawka po zmianie roli; odczyty korzystają z połączenia transakcji. */
 export async function buildContractPersonnelPayload(
     contractId: number,
@@ -416,11 +432,7 @@ export async function buildContractPersonnelPayload(
         `SELECT r.PersonId, p.Name AS FirstName, p.Surname AS LastName,
                 p.Email, p.Cellphone, pa.SystemEmail AS LoginEmail, r.Name AS RoleName, r.GroupName,
                 r.FidmanPhoneConsent, e.TaxNumber AS EntityTaxNumber
-         FROM Contracts c
-         JOIN Roles r ON (r.ContractId = c.Id AND
-             (r.ProjectOurId IS NULL OR LEFT(r.ProjectOurId, 6) <> 'ROZNE.')) OR
-             (r.ContractId IS NULL AND r.ProjectOurId = c.ProjectOurId
-              AND LEFT(c.ProjectOurId, 6) <> 'ROZNE.')
+         ${CONTRACT_ROLES}
          JOIN Persons p ON p.Id = r.PersonId
          LEFT JOIN Entities e ON e.Id = p.EntityId
          LEFT JOIN PersonAccounts pa ON pa.PersonId = p.Id AND pa.IsActive = 1

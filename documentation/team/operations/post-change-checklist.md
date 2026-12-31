@@ -1,3 +1,11 @@
+## 2026-12-31 – Notatki inspektorów z FIDmana
+
+- Najpierw FIDman, potem PS: starszy FIDman odrzuca listę osób z nowym polem inspectors.
+- Przed wydaniem serwera po kopii bazy zastosować migrację 004 z topics (kolumna FromInspector w WorkNotes; ponowne uruchomienie niczego nie zmienia).
+- Na obu serwerach ustawić nowy FIDMAN_NOTES_TOKEN (32–512 znaków ASCII bez spacji), inny niż klucze pism, poczty i EAG. Bez klucza notatki z telefonu nie wchodzą, reszta działa. Nie logować treści żądań.
+- Po wydaniu dosłać listy osób umów skryptem fidmanPersonnelBackfill, bo umowy bez późniejszej zmiany ról nie dostaną listy inspektorów.
+- Wycofanie: usunąć klucz. Kolumna może zostać.
+
 ## 2026-12-30 – Poczta projektu w FIDmanie
 
 - Na lokalnej kopii sprawdzono 016_fidman_mail w górę, w dół i ponownie w górę oraz rejestr migracji. Przed wydaniem po kopii bazy zastosować migrację 016 z letters. Sprawdzić cztery tabele i kaskadę usuwania plików. Ograniczyć dostęp do bajtów załączników także dla kont SQL.
