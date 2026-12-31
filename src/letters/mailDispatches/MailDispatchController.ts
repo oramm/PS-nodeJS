@@ -14,6 +14,7 @@ import { Box, checkDrive, Dispatch, Draft, drivePin, DrivePin, isLetterPdf, key,
 import { addresses, CHOOSE_REPLY, conflict, DispatchError, dispatchMailboxIds, letterSubject, unavailable } from './dispatchRules';
 import { fromSource, mailBytes, sourcePins } from './dispatchSource';
 import { addressBook } from './addressBook';
+import { followSigned, LetterSignature, Replacement, signedReplacements, unsigned } from './signedLetter';
 import MailDispatchRepository, { Conn } from './MailDispatchRepository';
 import Validator from './MailDispatchValidator';
 
@@ -139,7 +140,15 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
     protected async load(actor: Actor, id: unknown, mode: 'normal' | 'restore' | 'remove' | 'edit' = 'normal') {
         const [d] = await this.repository.find({ id: Validator.id(id) });
         if (!d) throw unavailable();
-        let ctx = await this.access(actor, d, undefined, !d.deletedAt && mode === 'normal');
+        const access = () => this.access(actor, d, undefined, !d.deletedAt && mode === 'normal');
+        let ctx = await access();
+        const signatures = d.letterId && d.state === 'DRAFT' && !d.deletedAt && mode !== 'remove' ? await this.repository.signatures(d.letterId, d.id) : [];
+        const replaced = await this.useSigned(d, signatures);
+        if (replaced.length) {
+            const { detached = [] } = ctx;
+            ctx = await access();
+            ctx.detached = [...detached, 'Pismo podpisano. PS dołączył podpisany PDF do szkicu.'];
+        }
         if (mode === 'restore') {
             if (!d.deletedAt) throw conflict();
             ctx = await this.access(actor, d);
@@ -152,7 +161,26 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
             if (d.fromName !== name || d.footer !== footer)
                 Object.assign(d, { fromName: name, footer, messageId: null, rawSha256: null, rawSize: null, dateHeader: null });
         }
-        return { d, ctx };
+        return { d, ctx, replaced, signatures };
+    }
+
+    /** Wymiana zapisuje się przy najbliższym zapisie szkicu albo wysyłce, więc działa też w karcie otwartej przed podpisem. */
+    private async useSigned(d: Dispatch, signatures: LetterSignature[]) {
+        const done: Replacement[] = [];
+        for (const change of signedReplacements(d.attachments, signatures)) {
+            const file = await MailDispatchController.withAuth((_, auth) => ToolsGd.getFileOrFolderMetaDataById(auth, change.to)).catch((error: any) => {
+                if ([403, 404].includes(Number(error.response?.status ?? error.code ?? error.status))) return null;
+                throw error;
+            });
+            const pin = file && drivePin(file);
+            if (!pin) continue;
+            const signed: DrivePin = { ...pin, source: 'LETTER' };
+            const next = change.from ? d.attachments.map(p => p.kind === 'DRIVE' && p.gdFileId === change.from ? signed : p) : [signed, ...d.attachments];
+            d.attachments = next.filter((p, i) => next.findIndex(other => key(other) === key(p)) === i);
+            done.push(change);
+        }
+        if (done.length) Object.assign(d, { messageId: null, rawSha256: null, rawSize: null, dateHeader: null });
+        return done;
     }
 
     protected async warning(d: Draft, ctx: Context) {
@@ -164,14 +192,15 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
     }
 
     async get(actor: Actor, id: unknown) {
-        const { d, ctx } = await this.load(actor, id);
-        return this.dto(d, ctx, d.state === 'DRAFT' ? await this.warning(d, ctx) : null);
+        const { d, ctx, signatures } = await this.load(actor, id);
+        return this.dto(d, ctx, d.state === 'DRAFT' ? await this.warning(d, ctx) : null, signatures);
     }
 
-    private dto(d: Dispatch, ctx: Context, warning: string | null) {
+    private dto(d: Dispatch, ctx: Context, warning: string | null, signatures: LetterSignature[]) {
         const attachments = d.attachments.map(pin => ctx.unavailable?.includes(key(pin)) ? { ...pin, unavailable: true } : pin);
         return {
             ...view({ ...d, attachments, warnings: [...d.warnings, ...(ctx.detached ?? [])] }, warning),
+            unsigned: d.letterId && d.state === 'DRAFT' ? unsigned(d.attachments, signatures) : null,
             ...ctx.labels, effectiveContractId: ctx.effectiveContractId,
             repliesToLetterId: ctx.incoming ? d.repliesToLetterId : null,
             regardingLetter: letterSummary(ctx.regarding), letter: letterSummary(ctx.letter), repliesToLetter: letterSummary(ctx.incoming),
@@ -343,7 +372,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
     }
 
     async save(actor: Actor, id: unknown, b: any) {
-        const { d, ctx: before } = await this.load(actor, id, 'edit');
+        const { d, ctx: before, replaced, signatures } = await this.load(actor, id, 'edit');
         const next = { ...d, ...Validator.edit(d, b) };
         const ctx = await this.access(actor, next, undefined, false, undefined, false);
         next.attachments = d.attachments.filter(p => {
@@ -353,7 +382,7 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
             return d.letterId === next.letterId && (d.regardingLetterId ?? null) === next.regardingLetterId;
         });
         if (b.repliesToLetterId !== undefined) next.warnings = next.warnings.filter(w => w !== CHOOSE_REPLY);
-        if (b.selection) next.attachments = await this.selected(next, ctx, actor, b.selection);
+        if (b.selection) next.attachments = await this.selected(next, ctx, actor, followSigned(b.selection, replaced));
         else {
             for (const pin of next.attachments) {
                 if (pin.kind === 'DRIVE' && !await this.inFolder(pin, ctx)) (ctx.unavailable ??= []).push(key(pin));
@@ -377,7 +406,9 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
                 await this.load(actor, d.id, 'remove');
                 throw conflict();
             }
-            return this.dto(saved, ctx, warning);
+            // Szkic dopiero powiązany z pismem nie ma jeszcze wczytanych podpisów.
+            return this.dto(saved, ctx, warning, saved.letterId === d.letterId ? signatures
+                : saved.letterId ? await this.repository.signatures(saved.letterId, saved.id) : []);
         } catch (e: any) { if (e.code === 'ER_DUP_ENTRY') throw conflict(); throw e; }
     }
     async remove(actor: Actor, id: unknown, version: unknown) {

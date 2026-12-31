@@ -27,6 +27,7 @@ test('utworzenie jest idempotentne, wieloznaczna odpowiedź wymaga świadomego w
         boxes: async () => [box],
         letter: async (id: number) => id === 4 ? { id, isOur: 1, number: '42', description: 'Opis', related: 'x' } : undefined,
         find: async () => saved ? [{ ...saved }] : [],
+        signatures: async () => [],
         person: async () => ({ name: 'Jan', phone: null }),
         recipients: async () => [{ role: 'MAIN', email: 'a@test.pl' }, { role: 'CC', email: 'p@envi.com.pl' }],
         candidates: async () => [{ id: 8 }, { id: 9 }],

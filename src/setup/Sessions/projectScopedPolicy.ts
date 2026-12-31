@@ -157,6 +157,9 @@ const COOPERATOR_EXTRA_ROUTES: RoutePattern[] = [
     { method: 'POST', path: '/mailboxes/:id/provision' },
     { method: 'POST', path: '/mailboxes/:id/agentCopy' },
     { method: 'POST', path: '/mailboxes/:id/project' },
+    // Pliki pism przypisanych projektów (bez komentarzy, tych nie widzi nikt poza pracownikami ENVI).
+    { method: 'GET', path: '/letter/:id/files' },
+    { method: 'GET', path: '/letter/:id/files/:gdFileId/content' },
     // Ekran Korespondencja: poczta przypisanych projektów (zakres: MailboxController.readableMailboxIds).
     { method: 'GET', path: '/mailDispatchBoxes' },
     { method: 'GET', path: '/mailDispatchAddresses' },

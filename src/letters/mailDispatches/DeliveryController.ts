@@ -17,6 +17,7 @@ import ImapSentAppender, { CopyMismatch } from './ImapSentAppender';
 import MailDispatchController, { Actor, Context } from './MailDispatchController';
 import { Conn } from './MailDispatchRepository';
 import Validator from './MailDispatchValidator';
+import { unsigned, UNSIGNED_MESSAGE, unsignedNote, wasUnsigned } from './signedLetter';
 import SmtpDispatchGateway, { finalEnvelope } from './SmtpDispatchGateway';
 import { Outcome } from './smtpOutcome';
 
@@ -77,7 +78,7 @@ export default class DeliveryController extends MailDispatchController {
         return now;
     }
 
-    private async claim(d: Dispatch, actor: Actor, ctx: Context) {
+    private async claim(d: Dispatch, actor: Actor, ctx: Context, consent: string | null) {
         return withMutableLetter(d.letterId, lock => ToolsDb.transaction<{ claimed: Dispatch; incoming: Context['incoming'] }>(async c => {
             const { incoming } = await this.sendAccess(actor, d, ctx, c);
             const current = await this.locked(c, d);
@@ -89,27 +90,32 @@ export default class DeliveryController extends MailDispatchController {
                 ...d, ...next, version: d.version + 1, claimedBy: actor.user.enviId, claimedAt: now,
                 messageId: d.messageId ?? '<ps-' + randomUUID() + '@envi.com.pl>', dateHeader: d.dateHeader ?? now, smtpStartedAt: null
             };
+            // Po zmianie zakresu skrzynki numer może już nie być dostępny przy rozstrzygnięciu.
+            const note = [d.repliesToLetterId && sourceNote(d.repliesToLetterId, incoming?.number), consent].filter(Boolean).join('\n') || null;
             const affected = await this.repository.change(c, d, next, {
                 ClaimedBy: claimed.claimedBy, ClaimedAt: now, SmtpStartedAt: null, MessageId: claimed.messageId, DateHeader: claimed.dateHeader,
                 FromName: d.fromName, Footer: d.footer, RawSha256: d.rawSha256, RawSize: d.rawSize,
                 SmtpResponse: null, AcceptedRecipients: null, RejectedRecipients: null, LastError: null, ResolvedBy: null,
-                // Po zmianie zakresu skrzynki numer może już nie być dostępny przy rozstrzygnięciu.
-                ResolutionNote: d.repliesToLetterId ? sourceNote(d.repliesToLetterId, incoming?.number) : null,
+                ResolutionNote: note,
+                // Podpisany PDF mógł zastąpić plik dopiero przy tym odczycie.
+                Attachments: JSON.stringify(d.attachments),
             });
             if (affected !== 1) throw conflict();
-            await this.repository.beginAttempt(c, claimed, !!d.messageId);
+            await this.repository.beginAttempt(c, claimed, !!d.messageId, consent);
             return { claimed, incoming };
         }, lock, 'start'));
     }
 
     async send(actor: Actor, id: unknown, body: any) {
-        const { d, ctx } = await this.load(actor, id);
+        const { d, ctx, signatures } = await this.load(actor, id);
         Validator.version(d, body?.version);
         if (ctx.unavailable?.length) throw unavailable();
         finalEnvelope(d);
         ready(d, await this.warning(d, ctx));
+        const missing = d.letterId ? unsigned(d.attachments, signatures) : null;
+        if (missing && body.unsignedConfirmed !== missing) throw new DispatchError(UNSIGNED_MESSAGE[missing], 409);
         for (const p of d.attachments) if (p.kind === 'DRIVE') await this.current(p, ctx);
-        const { claimed, incoming } = await this.claim(d, actor, ctx);
+        const { claimed, incoming } = await this.claim(d, actor, ctx, missing && unsignedNote(missing, actor.user.userName));
         setImmediate(() => void this.deliver(claimed, actor, { ...ctx, incoming }).catch(() => report(claimed, 'BACKGROUND_ERROR')));
         return { state: claimed.state, attempt: claimed.attempt, version: claimed.version };
     }
@@ -305,7 +311,8 @@ export default class DeliveryController extends MailDispatchController {
             if (event === 'PRE_FAILURE') await this.repository.attempt(d, { Outcome: event, FinishedAt: new Date() }, c);
             if (!effect.closeLetter || !d.letterId) return;
             if (!letter?.isOur || !editor) throw conflict();
-            const comment = `Zlecenie ${d.id}, ${d.messageId}, ${box.address}, adresatów ${d.to.length + d.cc.length}`;
+            const comment = `Zlecenie ${d.id}, ${d.messageId}, ${box.address}, adresatów ${d.to.length + d.cc.length}` +
+                (wasUnsigned(current.resolutionNote) ? `. ${wasUnsigned(current.resolutionNote)}` : '');
             await this.letters.markSent(c, d.letterId, current.incomingMailId, warsawDay(at), editor, comment);
             if (sourceId && !stale) await this.letters.markReplied(c, sourceId, letter.number);
         });

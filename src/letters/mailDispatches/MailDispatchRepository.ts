@@ -6,6 +6,7 @@ import ToolsDb from '../../tools/ToolsDb';
 import { Box, Dispatch, Draft, Letter, Location } from './dispatchDraft';
 import { letterListAccess } from '../letterListAccess';
 import type { Actor } from './MailDispatchController';
+import type { LetterSignature } from './signedLetter';
 import { makeProjectScopeCondition } from '../../tools/ProjectScope';
 import { Sender } from './dispatchComposer';
 
@@ -102,6 +103,12 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
              ${actor ? 'AND ' + visibleLetter(actor, 'l.Id', !!conn) : ''} ${conn ? 'FOR UPDATE' : ''}`,
             conn, [id, box.projectId, box.contractId, box.contractId]);
         return (rows as Letter[])[0];
+    }
+    async signatures(letterId: number, dispatchId: number) {
+        return (await ToolsDb.getQueryCallbackAsync(
+            `SELECT s.SourceType sourceType,s.SourceGdFileId sourceId,s.SignedGdFileId signedId,s.SignedName signedName,s.SignedAt>=d.UpdatedAt isNew
+             FROM DocumentSignatures s JOIN MailDispatches d ON d.Id=? WHERE s.LetterId=? ORDER BY s.Id DESC`,
+            undefined, [dispatchId, letterId])) as LetterSignature[];
     }
     async missingLinks(d: Draft, conn?: Conn) {
         const [row] = await ToolsDb.getQueryCallbackAsync(
@@ -212,11 +219,11 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
             [{ ...fields, State: next.state, Attempt: next.attempt, ClarifyReason: next.clarifyReason }, d.id, d.state, d.attempt, d.version]);
         return result.affectedRows;
     }
-    async beginAttempt(conn: Conn, d: Dispatch, reused: boolean) {
+    async beginAttempt(conn: Conn, d: Dispatch, reused: boolean, note: string | null = null) {
         await conn.query(
-            `INSERT INTO MailDispatchAttempts (DispatchId,Attempt,MessageId,ReusedMessageId,ClaimedBy,ClaimedAt)
-             VALUES (?,?,?,?,?,UTC_TIMESTAMP())`,
-            [d.id, d.attempt, reused ? null : d.messageId, reused ? d.messageId : null, d.claimedBy]);
+            `INSERT INTO MailDispatchAttempts (DispatchId,Attempt,MessageId,ReusedMessageId,ClaimedBy,ClaimedAt,ResolutionNote)
+             VALUES (?,?,?,?,?,UTC_TIMESTAMP(),?)`,
+            [d.id, d.attempt, reused ? null : d.messageId, reused ? d.messageId : null, d.claimedBy, note]);
     }
     async attempt(d: Dispatch, fields: object, conn?: Conn) {
         const [result] = await (conn ?? ToolsDb.pool).query<mysql.ResultSetHeader>(

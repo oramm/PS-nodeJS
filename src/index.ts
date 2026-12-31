@@ -744,6 +744,7 @@ require('./contracts/securities/SecuritiesRouters');
 require('./documentTemplates/DocumentTemplatesRouters');
 
 require('./letters/LettersRouters');
+require('./letters/letterFiles/LetterFilesRouters');
 require('./letters/incomingMails/IncomingMailsRouters');
 require('./letters/mailDispatches/MailDispatchRouters');
 // Tematy projektów (tablica, tematy, kroki).
