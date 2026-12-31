@@ -51,11 +51,11 @@ describe('WNM-2 transakcje ról', () => {
         expect(events).toEqual(['begin', write, 'enqueue', 'commit', 'deliver']);
     });
 
-    it.each([['addNewRole', true], ['updateRole', true], ['deleteRole', false]] as const)('%s: konto inspektora dosyłane razem z listą = %s', async (method, sent) => {
-        if (sent) (enqueueFidmanInspectorRefresh as jest.Mock).mockImplementationOnce(async () => 202);
+    it.each(['addNewRole', 'updateRole', 'deleteRole'] as const)('%s: konto inspektora dosyłane razem z listą', async (method) => {
+        (enqueueFidmanInspectorRefresh as jest.Mock).mockImplementationOnce(async () => 202);
         await RolesController[method](role());
-        expect((enqueueFidmanInspectorRefresh as jest.Mock).mock.calls.map((c) => c.slice(0, 2))).toEqual(sent ? [[conn, 5]] : []);
-        expect((tryDeliverAfterCommit as jest.Mock).mock.calls.map(([id]) => id)).toEqual(sent ? [101, 202] : [101]);
+        expect((enqueueFidmanInspectorRefresh as jest.Mock).mock.calls.map((c) => c.slice(0, 2))).toEqual([[conn, 5]]);
+        expect((tryDeliverAfterCommit as jest.Mock).mock.calls.map(([id]) => id)).toEqual([101, 202]);
     });
 
     it('dodanie projektu zachowuje kopie PS i kolejkuje ich umowy', async () => {

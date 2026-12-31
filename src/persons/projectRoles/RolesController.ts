@@ -132,13 +132,13 @@ export default class RolesController extends BaseController<
             for (const row of rows) {
                 await instance.repository.deleteFromDb(new ContractRole({ ...item, id: row.Id }), conn, true);
             }
-            return this.enqueuePersonnel(rows, conn);
+            return this.enqueuePersonnel(rows, conn, rows[0]?.PersonId);
         });
         for (const id of outboxIds) await tryDeliverAfterCommit(id);
         return { id: item.id };
     }
 
-    /** `personId`: osoba, która dostała rolę; inspektorowi z własną firmą dosyłamy też konto. */
+    /** `personId`: osoba, której role się zmieniły (także po usunięciu drugiej roli); inspektorowi z własną firmą dosyłamy też konto. */
     private static async enqueuePersonnel(scopes: FidmanRoleScope[], conn: mysql.PoolConnection, personId?: number | null): Promise<number[]> {
         // Kopie ról projektu zbiorczego nie mogą rozwinąć worka drobnych zleceń.
         const ids = await enqueueFidmanPersonnelForRoles(scopes.filter((scope) =>
