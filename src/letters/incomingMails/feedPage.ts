@@ -184,8 +184,9 @@ export function feedPage(input: Candidate[], request: FeedRequest, personId: num
                 .map(item => ({ id: item.id, date: item.date, ...item.data })) }),
             ...(hasMail && request.letterId && { regardingMails: [...mail.values()]
                 .flatMap(item => {
-                    const link = item.active && item.id !== l.mailId && item.data.letters?.find(linkedTo => linkedTo.id === l.id);
-                    return link ? [{ id: item.id, date: item.date, ...item.data, role: link.role }] : [];
+                    const link = item.id !== l.mailId && item.data.letters?.find(linkedTo => linkedTo.id === l.id);
+                    // Mail niosący pismo zostaje przy nim także po usunięciu ze skrzynki, tak jak koperta.
+                    return link && (item.active || link.role === 'CARRIES') ? [{ id: item.id, date: item.date, ...item.data, role: link.role }] : [];
                 })
                 .sort((a,b) => b.date.localeCompare(a.date) || b.id-a.id) }),
             ...(d && { draft: { id: d.id, date: d.date, ...d.data } }),

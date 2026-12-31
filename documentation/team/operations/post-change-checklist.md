@@ -1,11 +1,14 @@
 ## 2026-12-31 – MAIL_PISMO-2 – powiązania pism z mailami, wiele do wielu
 
-- Kolejność: kopia bazy, migracja 017 z letters (tabela Letters_Mails i przeniesienie powiązań), serwer, zaraz potem strona. Bez nowych zmiennych i zależności. Między migracją a wydaniem serwera nie zmieniać ustawień Heroku.
-- Przed migracją i po niej porównać: liczba pism z IncomingMailId = liczba wierszy CARRIES, liczba maili z RegardingLetterId = liczba wierszy ABOUT, pary identyczne.
-- Po wydaniu serwera powtórzyć oba INSERT IGNORE z 017: dopiszą powiązania zapisane przez starą wersję w trakcie wydania. Potem jeszcze raz porównać liczby.
-- Nie ustawiać kolumn Letters.IncomingMailId i IncomingMails.RegardingLetterId ręcznie. Są lustrem dla starej wersji i skilla rejestracji pism, zapisuje je tylko letterMails.ts. Usunąć je razem z funkcją mirror osobnym wydaniem, gdy wydanie się przyjmie i skill przestanie je czytać.
+- Kolejność: kopia bazy, migracja 017 z letters (tabela Letters_Mails i przeniesienie powiązań), serwer, zaraz potem strona. Poza godzinami pracy: do startu nowego serwera stary zapisuje powiązania tylko w starych polach. Bez nowych zmiennych i zależności. Między migracją a wydaniem serwera nie zmieniać ustawień Heroku.
+- Kontrola par, a nie samych liczb. Oba zapytania mają dać 0, po migracji i po wydaniu serwera:
+  - `SELECT COUNT(*) FROM Letters l WHERE NOT (l.IncomingMailId <=> (SELECT k.IncomingMailId FROM Letters_Mails k WHERE k.LetterId=l.Id AND k.Role='CARRIES' ORDER BY k.Id LIMIT 1));`
+  - `SELECT COUNT(*) FROM IncomingMails m WHERE NOT (m.RegardingLetterId <=> (SELECT k.LetterId FROM Letters_Mails k WHERE k.IncomingMailId=m.Id AND k.Role='ABOUT' ORDER BY k.Id LIMIT 1));`
+- Po wydaniu serwera najpierw kontrola par, dopiero potem ewentualna naprawa. Rozbieżność to zapis starego serwera z okna wydania i obowiązuje stare pole: powiązanie dopisane powtarza INSERT IGNORE z 017, a odpięte albo zamienione trzeba usunąć z Letters_Mails. Zanim ktoś zacznie wiązać maile w nowej wersji, bo wtedy obowiązuje już tabela.
+- Kolumn Letters.IncomingMailId i IncomingMails.RegardingLetterId nie ustawiać ręcznie. Są lustrem dla starej wersji i skilla rejestracji pism, zapisuje je tylko letterMails.ts. Po trwałym skasowaniu maila lustro bywa puste mimo kolejnego maila z pismem. Usunąć je razem z funkcją mirror osobnym wydaniem, gdy wydanie się przyjmie i skill przestanie je czytać.
+- PUT /letter/:id z innym incomingMailId niż zapisany zwraca 409 (dotąd po cichu podmieniał mail). Mail zmienia się w widoku wiadomości.
 - Po wydaniu: pismo z odpowiedzią na maila pokazuje całą rozmowę z powodem przy każdym mailu, przekazanie maila z pismem dostaje „dotyczy pisma”, odpięcie działa. Współpracownik nie widzi numerów pism spoza swoich projektów.
-- Wycofanie: strona, potem serwer; stare kolumny są aktualne. Skrypt 017_letters_mails_down usuwa tabelę, tracone są tylko drugie i kolejne powiązania. Wymaga uzgodnienia rejestru migracji.
+- Wycofanie strony: w każdej chwili. Wycofanie serwera: najpierw przeliczyć oba stare pola dwoma UPDATE z 017_letters_mails_down (bez DROP). Stary serwer zna jeden mail przy piśmie, więc gdy `SELECT LetterId FROM Letters_Mails WHERE Role='CARRIES' GROUP BY LetterId HAVING COUNT(*)>1` coś zwraca, cofnąć tylko stronę albo świadomie zostawić drugie powiązania w tabeli, niewidoczne do ponownego wydania. Tabeli nie usuwać. Stary serwer nie zna wpisu 017 w rejestrze migracji, więc jego weryfikacja (migrate.js verify) go odrzuci: przed cofnięciem uzgodnić rejestr.
 
 ## 2026-12-31 – MAIL_PISMO-1, poprawki po odbiorze
 

@@ -230,8 +230,10 @@ describe('CorrespondenceController', () => {
         repo.mailsOfLetter.mockResolvedValue([3, 4]);
         for (const body of [{ unlink: true }, { role: 'ABOUT' }])
             await expect(controller.setLetter(u, undefined, 3, { letterId: 8, ...body })).rejects.toMatchObject({ status: 409 });
-        repo.forbiddenEnvelope.mockResolvedValue(true); // ponowne przekazanie z PS
         await expect(controller.setLetter(u, undefined, 4, { letterId: 8 })).resolves.toMatchObject({ linked: true });
+        repo.forbiddenEnvelope.mockResolvedValue(true); // ponowne przekazanie z PS: po odpięciu pierwszego maila zostałoby kopertą
+        await expect(controller.setLetter(u, undefined, 4, { letterId: 8 })).rejects.toMatchObject({ status: 409 });
+        await expect(controller.setLetter(u, undefined, 4, { letterId: 8, role: 'ABOUT' })).resolves.toMatchObject({ linked: true });
         await expect(controller.setLetter(u, undefined, 4, { letterId: 8, unlink: true })).resolves.toMatchObject({ linked: false });
     });
 
@@ -423,6 +425,15 @@ describe('CorrespondenceController', () => {
         await expect(controller.assertLetterMailLinkAllowed(u, 8, 3)).rejects.toMatchObject({ status: 409 });
         await expect(controller.assertMailLinkAllowed(u, 3)).rejects.toMatchObject({ status: 409 });
         expect(repo.linkLetter).not.toHaveBeenCalled();
+    });
+
+    test('edycja pisma nie podmienia maila po cichu', async () => {
+        repo.mailReadable.mockResolvedValue(true);
+        repo.mailsOfLetter.mockResolvedValue([2, 4]);
+        await expect(controller.assertLetterMailLinkAllowed(u, 8, 4)).resolves.toBeUndefined();
+        await expect(controller.assertLetterMailLinkAllowed(u, 8, 3)).rejects.toMatchObject({ status: 409, message: expect.stringContaining('odepnij') });
+        repo.mailsOfLetter.mockResolvedValue([]);
+        await expect(controller.assertLetterMailLinkAllowed(u, 8, 3)).resolves.toBeUndefined();
     });
 
     test('K4: confirmSent odmawia dla kopii wysylki z PS (mail roboczy nie ustawia statusu pisma)', async () => {

@@ -124,14 +124,15 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
             .map(field => `UNION SELECT ${field} FROM MailDispatches WHERE ${field} IS NOT NULL`).join(' ') : ''}
     )`, letters('linkedLetters', 'JOIN pointed ON pointed.Id=Letters.Id'));
     // Koperta stoi w wierszu swojego pisma, więc numer drugiego pisma z tej samej koperty nie może jej znaleźć.
-    // `letters` ma też pisma z pozostałych wiadomości rozmowy; reszta kolumn liczy tylko własne powiązania maila.
+    // `letters` ma też pisma z pozostałych wiadomości rozmowy; po ich numerach też się szuka. Pozostałe kolumny liczą tylko własne powiązania maila.
     const envelope = 'k.mailId=im.Id AND k.mailId<=>l.envelope', other = 'k.mailId=im.Id AND NOT (k.mailId<=>l.envelope)';
+    // Kolejność złączeń stała: przy 3 tys. maili ta wybierana przez bazę była do trzech razy wolniejsza.
     if (ids.length) ctes.push(`mailLinks AS (
         SELECT im.Id, MAX(IF(${envelope},l.hit,NULL)) hit, MAX(${envelope}) carried,
             MAX(${other}) linked, MIN(IF(${other},l.contractId,NULL)) contractId,
-            GROUP_CONCAT(IF(${other},CONCAT_WS(' ',l.Number,l.Description),NULL) SEPARATOR ' ') txt,
+            GROUP_CONCAT(IF(${envelope},NULL,CONCAT_WS(' ',l.Number,l.Description)) SEPARATOR ' ') txt,
             CONCAT('[',GROUP_CONCAT(JSON_OBJECT('id',l.Id,'number',l.Number,'mailId',k.mailId,'role',k.role)),']') letters
-        FROM (${threadLinksSql}) k JOIN linkedLetters l ON l.Id=k.letterId JOIN IncomingMails im ON ${threadOf('im')}=k.threadKey GROUP BY im.Id
+        FROM linkedLetters l STRAIGHT_JOIN (${threadLinksSql}) k ON k.letterId=l.Id STRAIGHT_JOIN IncomingMails im ON ${threadOf('im')}=k.threadKey GROUP BY im.Id
     )`);
     const reviewed = (alias: string) => `'reviewedAt',CONCAT(LEFT(DATE_FORMAT(${alias}.ReviewedAt,'%Y-%m-%dT%H:%i:%s.%f'),23),'Z'),
                 'reviewedByName',IF(${alias}.ReviewedAt IS NULL,NULL,NULLIF(TRIM(CONCAT_WS(' ',rv.Name,rv.Surname)),''))`;
@@ -251,7 +252,8 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
             ${q.letterId ? mysql.format(`AND (d.LetterId=? OR d.RegardingLetterId=? OR d.IncomingMailId IN
                 (SELECT IncomingMailId FROM Letters_Mails WHERE LetterId=?) OR d.CopyState IN ('PENDING','FAILED'))`, [q.letterId, q.letterId, q.letterId]) : ''}`);
     }
-    const sql = 'WITH ' + ctes.join(',\n') + '\n' + parts.join('\nUNION ALL\n');
+    // Błąd MariaDB (sprawdzone na 10.6.25): przy nieaktualnych statystykach split_materialized gubił z wyniku wszystkie maile.
+    const sql = "SET STATEMENT optimizer_switch='split_materialized=off' FOR WITH " + ctes.join(',\n') + '\n' + parts.join('\nUNION ALL\n');
     const rows = await ToolsDb.getQueryCallbackAsync(sql) as (mysql.RowDataPacket & Candidate)[];
     return rows.map(r => {
         const parse = (value: unknown) => typeof value === 'string' || Buffer.isBuffer(value) ? JSON.parse(String(value)) : value;

@@ -15,7 +15,7 @@ import { addressBook } from '../letters/mailDispatches/addressBook';
 import MailDispatchRepository from '../letters/mailDispatches/MailDispatchRepository';
 import type { Dispatch } from '../letters/mailDispatches/dispatchDraft';
 import LetterRepository from '../letters/LetterRepository';
-import { linkLetterMail, LetterMailRole, unlinkLetterMail } from '../letters/letterMails';
+import { linkLetterMail, LetterMailRole, mailsOfLetter, unlinkLetterMail } from '../letters/letterMails';
 import LetterFilesRepository from '../letters/letterFiles/LetterFilesRepository';
 import CaseEventRepository from '../contracts/milestones/cases/caseEvents/CaseEventRepository';
 import FidmanMailRepository from '../letters/fidmanMail/FidmanMailRepository';
@@ -324,6 +324,9 @@ async function main() {
             assert.deepEqual(mailRows.map(row => [row.id, row.messagesInThread]).sort((a, b) => a[0] - b[0]), [[answer, 1], [passedAnswer, 2], [again, 1]]);
             assert.ok(mailRows.every(row => row.mail.letters.every((l: any) => l.id !== 22)), 'numer obcego pisma');
             assert.equal((await list({ filter: 'MAIL', withoutLetter: true })).filter(row => row.id >= envelope).length, 0);
+            const [[{ number }]] = await conn.query('SELECT Number number FROM Letters WHERE Id=20') as any;
+            const found = (await list({ filter: 'MAIL', searchText: number })).map(row => row.id);
+            assert.ok(found.includes(answer) && found.includes(passedAnswer), 'numer pisma znajduje też odpowiedzi z rozmowy');
             // Klucz rozmowy starych wiadomości bywa pusty.
             await conn.query('UPDATE IncomingMails SET ThreadKey=NULL WHERE Id=?', [envelope]);
             assert.deepEqual(await about(21), [envelope, { [answer]: 'THREAD' }]);
@@ -358,6 +361,11 @@ async function main() {
             assert.deepEqual(await lettersOf(answer, coop, scope), ['21:THREAD']);
             const [[mirrored]] = await conn.query('SELECT IncomingMailId id FROM Letters WHERE Id=20') as any;
             assert.equal(mirrored.id, again);
+            await link(20, envelope, 'CARRIES'); // starszy mail (niższy numer) dopisany później nie zostaje kopertą
+            assert.deepEqual(await mailsOfLetter(conn, 20), [again, envelope]);
+            assert.equal((await about(20))[0], again);
+            await conn.query('UPDATE MailboxMessages SET DeletedAt=UTC_TIMESTAMP() WHERE IncomingMailId IN (?)', [[envelope, passed]]);
+            assert.deepEqual((await about(20, staffUser))[1], { [envelope]: 'CARRIES', [answer]: 'THREAD', [passedAnswer]: 'THREAD' }, 'skasowany mail z pismem zostaje przy piśmie, skasowany mail o piśmie znika');
             console.log('SQL OK — wymiana maili przy piśmie, na liście, w temacie i w FIDmanie');
         });
     } finally {

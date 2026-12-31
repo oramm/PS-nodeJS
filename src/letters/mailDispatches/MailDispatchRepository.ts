@@ -344,12 +344,13 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
             [folder, validity, uid, mailId, d.id, d.attempt, d.messageId]);
         if (result.affectedRows !== 1) return false;
         await this.attempt(d, { IncomingMailId: mailId }, conn);
-        if (d.caseId) await conn.query(
-            'UPDATE IncomingMails SET CaseId=IF(CaseManuallySet,CaseId,COALESCE(CaseId,(SELECT Id FROM Cases WHERE Id=?))) WHERE Id=?', [d.caseId, mailId]);
         if (d.regardingLetterId) await linkLetterMail(conn, d.regardingLetterId, mailId, 'ABOUT', d.claimedBy);
         // Przed przyjęciem wysyłki kopertę dopisze markSent.
         const [sent] = await conn.query<mysql.RowDataPacket[]>("SELECT LetterId FROM MailDispatches WHERE Id=? AND State='SENT' AND LetterId IS NOT NULL", [d.id]);
         if (sent.length) await linkLetterMail(conn, sent[0].LetterId, mailId, 'CARRIES', d.claimedBy);
+        // Po powiązaniach: one blokują najpierw pismo, potem mail.
+        if (d.caseId) await conn.query(
+            'UPDATE IncomingMails SET CaseId=IF(CaseManuallySet,CaseId,COALESCE(CaseId,(SELECT Id FROM Cases WHERE Id=?))) WHERE Id=?', [d.caseId, mailId]);
         await conn.query('DELETE FROM MailDispatchUploads WHERE DispatchId=?', [d.id]);
         await conn.query('DELETE FROM MailDispatchRaw WHERE MessageId=?', [d.messageId]);
         return true;

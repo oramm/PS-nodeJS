@@ -414,7 +414,8 @@ export default class CorrespondenceController {
             if ((state === 'SENT' || state === 'ATTEMPTED') && (carries ? !mails.length : mails[0] === id))
                 throw new CorrespondenceError('Kopertą pisma zarządza wysyłka PS.', 409);
             if (carries) {
-                if (!mails.length && await repo.forbiddenEnvelope(id, letterId, conn))
+                // Także przy kolejnym mailu: po odpięciu pierwszego zostałby kopertą.
+                if (await repo.forbiddenEnvelope(id, letterId, conn))
                     throw new CorrespondenceError('Kopia wysyłki z PS nie może być ręcznie przypisana do pisma wychodzącego.', 409);
             } else if (unlink || mails.includes(id)) {
                 // Odpiąć wolno tylko pismo powiązane z TĄ wiadomością.
@@ -497,7 +498,11 @@ export default class CorrespondenceController {
     /** Jak wyżej dla edycji istniejącego pisma: porównuje z powiązaniami zapisanymi w bazie. */
     async assertLetterMailLinkAllowed(user: UserData | undefined, letterId: number, mailId: unknown): Promise<void> {
         if (mailId === undefined || mailId === null || mailId === '') return;
-        return this.assertMailLinkAllowed(user, mailId, await this.deps.repo.mailsOfLetter(letterId), letterId);
+        const mails = await this.deps.repo.mailsOfLetter(letterId);
+        await this.assertMailLinkAllowed(user, mailId, mails, letterId);
+        // Edycja pisma nie podmienia maila po cichu: nie wiadomo, czy ma to być kolejny mail, czy poprawka błędnego.
+        if (mails.length && !mails.includes(Number(mailId)))
+            throw new CorrespondenceError('Pismo ma już inny mail. Błędny najpierw odepnij, a kolejny przypisz do pisma w widoku wiadomości.', 409);
     }
     static assertLetterMailLinkAllowed(user: UserData | undefined, letterId: number, mailId: unknown) {
         return this.shared.assertLetterMailLinkAllowed(user, letterId, mailId);

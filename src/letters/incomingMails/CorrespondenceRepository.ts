@@ -325,15 +325,15 @@ export default class CorrespondenceRepository extends LetterDispatchRepository {
         return new MailboxMessageRepository().statuses(mailboxIds);
     }
 
-    /** Pisma maili: powiązane wprost i odziedziczone w rozmowie. */
+    /** Pisma maili: powiązane wprost i odziedziczone w rozmowie. Kolejność złączeń stała, bo baza potrafi zacząć od wszystkich spraw. */
     async letters(ids: number[], scope: ProjectScope | undefined, user: UserData | undefined): Promise<(MailLetter & { incomingMailId: number; envelopeLocked: boolean })[]> {
         if (!ids.length) return [];
         // Fragment zakresu doklejany po formatowaniu: sformatowany SQL nie przechodzi drugiego formatowania.
         const rows = (await ToolsDb.getQueryCallbackAsync(
-            `${mysql.format(`SELECT im.Id AS incomingMailId, l.Id AS id, l.Number AS number, t.mailId AS mailId, t.role AS role,
+            `${mysql.format(`SELECT STRAIGHT_JOIN im.Id AS incomingMailId, l.Id AS id, l.Number AS number, t.mailId AS mailId, t.role AS role,
                 (im.Id=${envelopeOf('l.Id')} AND EXISTS (SELECT 1 FROM MailDispatches d WHERE d.LetterId=l.Id
                     AND (d.Attempt>0 OR d.State IN ('SENT','SENDING','TO_CLARIFY')))) AS locked
-                FROM (${threadLinksSql}) t JOIN Letters l ON l.Id=t.letterId JOIN IncomingMails im ON ${THREAD}=t.threadKey
+                FROM IncomingMails im JOIN (${threadLinksSql}) t ON t.threadKey=${THREAD} JOIN Letters l ON l.Id=t.letterId
                 WHERE im.Id IN (?)`, [ids])}
              AND ${this.letterScope(user, scope)}`,
         )) as any[];

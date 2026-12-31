@@ -264,7 +264,7 @@ test('zmiana widoczności przez rolę i kontroler zmienia oba odczyty wątku', a
             return { affectedRows: 1 };
         }
         const excluded = hidden && !linked;
-        if (sql.startsWith('WITH ')) {
+        if (sql.startsWith('SET STATEMENT')) {
             expect(sql).toContain(hiddenMailSql);
             expect(sql).toContain('h.Id=im.HiddenBy');
             const onlyHidden = sql.includes('WHERE ' + hiddenMailSql);
@@ -316,6 +316,7 @@ test('czytelnik skrzynki B ze sprawą A widzi pismo i zmienia je dopiero z zakre
     const repo = new Repository();
     const conn = { query: jest.fn(async (sql: string) => {
         if (sql.startsWith('SELECT IncomingMailId id FROM Letters_Mails')) return [linked ? [{ id: 3 }] : []];
+        if (sql.startsWith('SELECT Id,Role role FROM Letters_Mails')) return [[{ Id: 1, role: 'CARRIES' }]];
         if (/^(INSERT INTO|DELETE FROM) Letters_Mails/.test(sql) && !sql.includes("Role='ABOUT'")) {
             writes.push(sql);
             linked = sql.startsWith('INSERT');
@@ -344,6 +345,8 @@ test('czytelnik skrzynki B ze sprawą A widzi pismo i zmienia je dopiero z zakre
             if (sql.includes('sl.Number LIKE') && !visible(sql, 'sl')) return [];
             return [mail];
         }
+        if (sql.startsWith('SELECT STRAIGHT_JOIN im.Id AS incomingMailId'))
+            return visible(sql, 'l') && linked ? [{ incomingMailId: 3, id: 8, number: '7093', mailId: 3, role: 'CARRIES', locked: 0 }] : [];
         if (sql.includes('FROM IncomingMails im')) {
             if (sql.includes('im.Body AS body')) {
                 expect(sql).toContain('MailDispatchAttempts a WHERE a.IncomingMailId=im.Id');
@@ -358,8 +361,6 @@ test('czytelnik skrzynki B ze sprawą A widzi pismo i zmienia je dopiero z zakre
             if (tx) expect(sql).toContain('FOR UPDATE');
             return visible(sql, 'l') && !(tx && lostUnderLock) ? [{ Id: 8 }] : [];
         }
-        if (sql.startsWith('SELECT im.Id AS incomingMailId'))
-            return visible(sql, 'l') && linked ? [{ incomingMailId: 3, id: 8, number: '7093', mailId: 3, role: 'CARRIES', locked: 0 }] : [];
         if (sql.startsWith('SELECT l.Id AS id')) {
             if (!visible(sql, 'l')) return [];
             return [{ id: 8, number: '7093', creationDay: '2026-12-05',
@@ -425,7 +426,7 @@ test('czytelnik skrzynki B ze sprawą A widzi pismo i zmienia je dopiero z zakre
     lostUnderLock = false;
     await expect(confirm(ab)).resolves.toMatchObject({ alreadyConfirmed: true });
     // Poza powiązaniem z mailem tylko status i jedno zdarzenie, mimo ponowienia.
-    expect(conn.query.mock.calls.map(([sql]) => sql).filter(sql => !sql.includes('Letters_Mails'))).toEqual([
+    expect(conn.query.mock.calls.map(([sql]) => sql).filter(sql => !/Letters_Mails|FOR UPDATE|SET IncomingMailId=/.test(sql))).toEqual([
         expect.stringContaining('UPDATE Letters'), expect.stringContaining('INSERT INTO LetterEvents'),
     ]);
 });
