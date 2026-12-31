@@ -1,3 +1,9 @@
+## 2026-12-31 – MAIL_PISMO-1, poprawki po odbiorze
+
+- Kolejność: po wspólnym wydaniu poczty i notatek; serwer, potem strona. Bez migracji, zmiennych i zależności. Obie części działają też osobno.
+- Po wydaniu: plik „Zał. 1 próba.pdf” wgrany do pisma próbnego ma na Dysku tę samą nazwę; po „Eksportuj do PDF” nowy plik sam pojawia się w panelu pisma. Nazwy plików wgranych wcześniej się nie zmieniają.
+- Wycofanie: poprzednia wersja strony i serwera, w dowolnej kolejności.
+
 ## 2026-12-31 – Wspólne wydanie: notatki inspektorów, poczta i pisma dla FIDmana
 
 - Jedna kolejność zamiast trzech opisanych niżej: FIDman bez nowych kluczy, kopia bazy PS, migracje 015 i 016 z letters oraz 004 z topics, serwer PS, strona PS, na końcu klucze, każdy po osobnej zgodzie.
