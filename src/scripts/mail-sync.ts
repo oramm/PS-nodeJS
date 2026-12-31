@@ -26,6 +26,10 @@ export async function main(): Promise<void> {
             console.log(`[MAILSYNC] ${m.address}: ${m.error ? `BŁĄD: ${m.error}` : m.busy ? 'zajęta (inny przebieg)' : 'ok'}`);
         console.log(`[MAILSYNC] do dokończenia: ${remaining}, z wiadomościami nieoddanymi przez serwer: ${report.held}`);
     } while (remaining > 0 && Date.now() < deadline);
+    if (process.env.FIDMAN_MAIL_NOTIFICATIONS === 'true') {
+        const { notifyMail } = await import('../letters/fidmanMail/notifications');
+        await notifyMail(mailboxIds);
+    }
     const { contactsFromMails } = await import('../letters/mailContacts/MailContacts');
     await contactsFromMails(deadline);
 }

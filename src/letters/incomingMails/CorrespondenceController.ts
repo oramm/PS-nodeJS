@@ -1,3 +1,5 @@
+import { canReadConfidential } from '../../mailboxes/mailboxAccessPolicy';
+import SbAccessRepository from '../../sbAccess/SbAccessRepository';
 import { caseLabel } from './caseLabel';
 import { canDisplayInline } from './canDisplayInline';
 export { canDisplayInline } from './canDisplayInline';
@@ -80,6 +82,11 @@ const defaultDeps = (): CorrespondenceDeps => ({
 export default class CorrespondenceController {
     constructor(private readonly deps: CorrespondenceDeps = defaultDeps()) {}
 
+    /** Wyłącznie dla jednej operacji, po sprawdzeniu dostępu w kontekście FIDmana. */
+    static forReadableMailbox(id: number, reader: UserData) {
+        return new CorrespondenceController({ ...defaultDeps(), readableMailboxIds: async user => user === reader ? [id] : [] });
+    }
+
     private static instance?: CorrespondenceController;
     static get shared(): CorrespondenceController {
         return (this.instance ??= new CorrespondenceController());
@@ -148,11 +155,30 @@ export default class CorrespondenceController {
         return this.shared.list(user, scope, body);
     }
 
+    async setConfidential(user: UserData, id: number, value: unknown) {
+        if (typeof value !== 'boolean') throw new CorrespondenceError('Wybierz stan poufności.', 400);
+        if (!canReadConfidential(user.systemRoleName)) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
+        const readable = await this.deps.readableMailboxIds(user);
+        for (let attempt = 1; ; attempt++) {
+            try {
+                await this.deps.transaction(async conn => {
+                    const account = await new SbAccessRepository().getPersonAccount(user.enviId, conn);
+                    if (!account?.isActive || !canReadConfidential(account.systemRoleName)
+                        || !await this.deps.repo.setConfidential(conn, id, readable, user.enviId, value))
+                        throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
+                });
+                return { confidential: value };
+            } catch (error: any) {
+                if (attempt >= 3 || !['ER_LOCK_DEADLOCK', 'ER_LOCK_WAIT_TIMEOUT'].includes(error?.code)) throw error;
+            }
+        }
+    }
+
     async setHidden(user: UserData, id: number, hidden: boolean) {
         const readable = await this.deps.readableMailboxIds(user);
         const repo = this.deps.repo;
-        if (!await repo.setHidden(id, readable, user.enviId, hidden)) {
-            if (!await repo.visibleMessage(id, readable, 'active')) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
+        if (!await repo.setHidden(id, readable, user.enviId, hidden, user)) {
+            if (!await repo.visibleMessage(id, readable, 'active', user)) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
             throw new CorrespondenceError('Nie można zmienić widoczności. Sprawdź stan wiadomości i jej powiązania.', 409);
         }
         return { id, hidden };
@@ -161,8 +187,8 @@ export default class CorrespondenceController {
     /** Bez zmiany wiersza (ktoś był szybszy) to też sukces: stan jest już taki, jakiego chciała osoba. */
     async setReviewed(user: UserData, id: number, reviewed: boolean) {
         const readable = await this.deps.readableMailboxIds(user);
-        if (!await this.deps.repo.setReviewed(id, readable, user.enviId, reviewed)
-            && !await this.deps.repo.visibleMessage(id, readable, 'active')) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
+        if (!await this.deps.repo.setReviewed(id, readable, user.enviId, reviewed, user)
+            && !await this.deps.repo.visibleMessage(id, readable, 'active', user)) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
         return { id, reviewed };
     }
 
@@ -171,9 +197,9 @@ export default class CorrespondenceController {
         const mailboxId = CorrespondenceValidator.optionalMailboxId(viewedMailbox);
         const readable = await this.deps.readableMailboxIds(user);
         // Obca albo nieistniejąca wiadomość to 404, nie 403: nie zdradzamy, że istnieje.
-        if (!(await this.deps.repo.visibleMessage(id, readable))) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
+        if (!(await this.deps.repo.visibleMessage(id, readable, 'history', user))) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
         const rows = await this.deps.repo.threadMessages(id, readable, user, scope);
-        const locations = await this.deps.repo.locations(rows.map((r) => r.id), readable);
+        const locations = await this.deps.repo.locations(rows.map((r) => r.id), readable, user);
         const pilot = dispatchMailboxIds();
         const allowed = readable.filter(id => pilot.has(String(id)));
         const boxes = allowed.length ? await this.deps.repo.syncableInScope(allowed, {}) : [];
@@ -218,7 +244,7 @@ export default class CorrespondenceController {
     ) {
         const { repo } = this.deps;
         const ids = rows.map((r) => r.id);
-        const locations = opts.locations ?? (await repo.locations(ids, readable));
+        const locations = opts.locations ?? (await repo.locations(ids, readable, user));
         const mailboxes = new Map((await repo.mailboxes([...new Set(locations.map((l) => l.mailboxId))])).map((m) => [m.mailboxId, m]));
         const states = new Map((await repo.syncStates([...mailboxes.keys()])).map((s) => [s.mailboxId, s]));
         const letters = await repo.letters(ids, scope, user);
@@ -240,6 +266,7 @@ export default class CorrespondenceController {
             const copy = pickRecipientCopy(own, opts.mailboxId);
             return {
                 id: row.id,
+                confidential: !!row.confidential,
                 subject: row.subject,
                 from: row.from,
                 to: copy?.toText ?? '',
@@ -314,10 +341,10 @@ export default class CorrespondenceController {
         const part = CorrespondenceValidator.attachmentPart(rawPart);
         const { repo } = this.deps;
         const readable = await this.deps.readableMailboxIds(user);
-        if (!(await repo.visibleMessage(id, readable))) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
-        const meta = parseAttachments(await repo.attachmentsJson(id)).find((a) => a.part === part);
+        if (!(await repo.visibleMessage(id, readable, 'history', user))) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
+        const meta = parseAttachments(await repo.attachmentsJson(id, user)).find((a) => a.part === part);
         if (!meta) throw new CorrespondenceError('Nie ma takiego załącznika w tej wiadomości.', 400);
-        const target = await repo.attachmentTarget(id, readable);
+        const target = await repo.attachmentTarget(id, readable, user);
         if (!target) throw new CorrespondenceError('Wiadomości nie ma już na serwerze poczty, załącznik jest niedostępny.', 409);
 
         let gateway: MailGateway | undefined;
@@ -358,7 +385,7 @@ export default class CorrespondenceController {
     async setCase(user: UserData | undefined, scope: ProjectScope | undefined, id: number, body: unknown) {
         const { caseId } = CorrespondenceValidator.caseRequest(body);
         const readable = await this.deps.readableMailboxIds(user);
-        if (!(await this.deps.repo.visibleMessage(id, readable))) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
+        if (!(await this.deps.repo.visibleMessage(id, readable, 'history', user))) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
         if (caseId !== null) await this.deps.scope.assertCaseInScope(caseId, scope);
         await this.deps.repo.setCase(id, caseId);
         return { id, caseId };
@@ -376,7 +403,7 @@ export default class CorrespondenceController {
         const { letterId, unlink } = CorrespondenceValidator.letterRequest(body);
         const { repo } = this.deps;
         const readable = await this.deps.readableMailboxIds(user);
-        if (!(await repo.visibleMessage(id, readable))) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
+        if (!(await repo.visibleMessage(id, readable, 'history', user))) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
         await this.requireLetter(letterId, user, scope);
         return withMutableLetter(letterId, lock => this.deps.transaction(async conn => {
             await this.requireLetter(letterId, user, scope, conn);
@@ -411,7 +438,7 @@ export default class CorrespondenceController {
                 if (!letter || !letter.IsOur) throw new CorrespondenceError('Nie znaleziono naszego pisma.', 404);
                 // Najpierw kopia w Wysłanych tą samą funkcją i na tym samym zbiorze co propozycja (wszystkie czytelne kopie OUT),
                 // dopiero potem projekt pisma: także odpowiedź "już potwierdzone" jej wymaga, a adresaci pochodzą z tej kopii.
-                const location = pickOutLocation(await repo.visibleOutLocations(conn, id, readable), mailboxId);
+                const location = pickOutLocation(await repo.visibleOutLocations(conn, id, readable, user), mailboxId);
                 if (!location)
                     throw new CorrespondenceError('Nie da się jednoznacznie wskazać kopii tej wiadomości w Wysłanych (kilka kopii albo różni adresaci) - otwórz ją w skrzynce, z której wyszła.', 409);
                 if (location.locationId !== locationId)
@@ -419,7 +446,7 @@ export default class CorrespondenceController {
                 if (!letter.ProjectId || location.projectDbId !== letter.ProjectId)
                     throw new CorrespondenceError('Ta wiadomość leży w Wysłanych skrzynki innego projektu niż projekt pisma.', 409);
                 if (/anul|cancel/i.test(letter.Status)) throw new CorrespondenceError('Pismo jest anulowane.', 409);
-                const mail = await repo.mailForMatch(id, conn);
+                const mail = await repo.mailForMatch(id, conn, user);
                 if (!mail) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
                 if (Number(mail.psCopy))
                     throw new CorrespondenceError('Ta wiadomość wyszła z PS. Status pisma zmienia tylko wysyłka pisma z PS, nie mail roboczy.', 409);
@@ -449,7 +476,10 @@ export default class CorrespondenceController {
         const id = CorrespondenceValidator.positiveInt(mailId, 'incomingMailId');
         if (currentMailId === id) return;
         const { repo } = this.deps;
-        if (await repo.mailProtected(id) && !isSystemAgent(user) && !(await repo.mailReadable(id, await this.deps.readableMailboxIds(user))))
+        if (!isSystemAgent(user) && !canReadConfidential(user?.systemRoleName)) {
+            if (!await repo.mailReadable(id, await this.deps.readableMailboxIds(user), user))
+                throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
+        } else if (await repo.mailProtected(id) && !isSystemAgent(user) && !(await repo.mailReadable(id, await this.deps.readableMailboxIds(user), user)))
             throw new CorrespondenceError('Brak uprawnień do tej wiadomości.', 403);
         if (outgoing && await repo.forbiddenEnvelope(id, letterId))
             throw new CorrespondenceError('Kopia wysyłki z PS nie może być ręcznie przypisana do pisma wychodzącego.', 409);
@@ -476,7 +506,7 @@ export default class CorrespondenceController {
     async envelopeFor(user: UserData | undefined, mailId: number): Promise<{ to: string; account: string } | 'legacy' | null> {
         const { repo } = this.deps;
         if (!(await repo.mailProtected(mailId))) return 'legacy';
-        const copy = pickRecipientCopy(await repo.mailCopies(mailId, isSystemAgent(user) ? null : await this.deps.readableMailboxIds(user)));
+        const copy = pickRecipientCopy(await repo.mailCopies(mailId, isSystemAgent(user) ? null : await this.deps.readableMailboxIds(user), user));
         return copy ? { to: copy.toText ?? '', account: copy.code } : null;
     }
     static envelopeFor(user: UserData | undefined, mailId: number) {

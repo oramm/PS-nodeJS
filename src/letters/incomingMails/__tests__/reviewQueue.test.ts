@@ -76,7 +76,7 @@ test('„Przejrzane”: obca wiadomość to 404, już przejrzana to nadal sukces
     const controller = new CorrespondenceController({ repo, readableMailboxIds: async () => [5] } as any);
     await expect(controller.setReviewed(user(), 7, true)).resolves.toEqual({ id: 7, reviewed: true });
     await expect(controller.setReviewed(user(), 9, true)).rejects.toMatchObject({ status: 404 });
-    expect(repo.setReviewed).toHaveBeenCalledWith(7, [5], 8, true);
+    expect(repo.setReviewed).toHaveBeenCalledWith(7, [5], 8, true, user());
 });
 test('mail przypisany do sprawy z tablicy nie czeka w kolejce, a listy spraw nie liczą kolejki', async () => {
     await correspondenceFeed(user(), undefined, { filter: 'ATTENTION' });

@@ -1,3 +1,4 @@
+import { letterReference, MailReader, privateLetter, visible } from '../mailboxes/mailPrivacy';
 import { assertMutable } from './LetterDispatchGuard';
 import mysql from 'mysql2/promise';
 import { milestoneVisibilitySql } from '../contracts/milestones/sharing/milestoneVisibilitySql';
@@ -76,6 +77,23 @@ export default class LetterRepository extends BaseRepository<Letter> {
         super('Letters');
     }
 
+    async references(id: number, user: MailReader, conn?: mysql.PoolConnection) {
+        // W transakcji edycji NULL rezerwujemy dla ukrytych pól. Puste pole można wypełnić.
+        const project = (field: string) => letterReference(user, conn ? `COALESCE(${field},'')` : field);
+        const [row] = await ToolsDb.getQueryCallbackAsync(
+            `SELECT ${project('l.RelatedLetterNumber')} relatedLetterNumber,
+                    ${project('l.ResponseIKNumber')} responseIKNumber
+             FROM Letters l WHERE l.Id=? AND ${visible(user, privateLetter('l'))} ${conn ? 'FOR UPDATE' : ''}`,
+            conn, [id]) as Pick<Letter, 'relatedLetterNumber' | 'responseIKNumber'>[];
+        return row;
+    }
+
+    async canExport(id: number): Promise<boolean> {
+        const rows = await ToolsDb.getQueryCallbackAsync(
+            `SELECT 1 FROM Letters l WHERE l.Id=? AND NOT ${privateLetter('l')}`, undefined, [id]);
+        return (rows as unknown[]).length > 0;
+    }
+
     async findNumberSeries(baseNumber: string): Promise<string[]> {
         const prefix = `${baseNumber}|`;
         const sql = mysql.format(
@@ -106,7 +124,7 @@ export default class LetterRepository extends BaseRepository<Letter> {
 
     async findIncomingNumberConflicts(
         baseNumber: string,
-        scope?: ProjectScope
+        scope?: ProjectScope, user?: MailReader
     ): Promise<IncomingLetterNumberConflict[]> {
         const prefix = `${baseNumber}|`;
         const sql = mysql.format(
@@ -129,7 +147,7 @@ export default class LetterRepository extends BaseRepository<Letter> {
                 ON Letters_Entities.LetterId = Letters.Id
                 AND Letters_Entities.LetterRole = 'MAIN'
              LEFT JOIN Entities ON Entities.Id = Letters_Entities.EntityId
-             WHERE Letters.IsOur = 0
+             WHERE Letters.IsOur = 0 AND ${visible(user, privateLetter('Letters'))}
                AND (Letters.Number = ? OR LEFT(Letters.Number, ?) = ?)
                AND ${makeProjectScopeCondition('Contracts.ProjectOurId', scope)}
              GROUP BY Letters.Id, Letters.Number, Letters.IsOur, Letters.Description,
@@ -298,9 +316,9 @@ export default class LetterRepository extends BaseRepository<Letter> {
                 Letters.Status,
                 Letters.LetterFilesCount,
                 Letters.LastUpdated,
-                Letters.RelatedLetterNumber,
+                ${letterReference(userData, 'Letters.RelatedLetterNumber')} AS RelatedLetterNumber,
                 Letters.ResponseDueDate,
-                Letters.ResponseIKNumber,
+                ${letterReference(userData, 'Letters.ResponseIKNumber')} AS ResponseIKNumber,
                 Letters.AddedToApprovedDocumentation,
 
                 -- Pobieranie danych powiązanego projektu
@@ -360,7 +378,7 @@ export default class LetterRepository extends BaseRepository<Letter> {
             ${this.makeCreationEventJoins()}
             WHERE (${ToolsDb.makeOrGroupsConditions(
                 orConditions,
-                this.makeAndConditions.bind(this)
+                (group: LetterSearchParams) => this.makeAndConditions(group, userData)
             )})
             AND ${access.where}
             GROUP BY Letters.Id
@@ -684,7 +702,7 @@ export default class LetterRepository extends BaseRepository<Letter> {
      * podmiotach i mieście. Podmioty idą przez EXISTS, bo złączenie daje po jednym odbiorcy
      * na wiersz i dwa słowa z różnych odbiorców nigdy by się nie spotkały.
      */
-    private makeSearchTextCondition(searchText: string | undefined): string {
+    private makeSearchTextCondition(searchText: string | undefined, user?: MailReader): string {
         const words = searchText?.split(/\s+/).filter(Boolean) ?? [];
         if (!words.length) return '1';
         return words
@@ -696,8 +714,8 @@ export default class LetterRepository extends BaseRepository<Letter> {
                 return `(${any(
                     'Letters.Description',
                     'Letters.Number',
-                    'Letters.RelatedLetterNumber',
-                    'Letters.ResponseIKNumber',
+                    letterReference(user, 'Letters.RelatedLetterNumber'),
+                    letterReference(user, 'Letters.ResponseIKNumber'),
                     'Letters.Status',
                     'Cases.Name',
                     'CaseTypes.Name',
@@ -727,7 +745,7 @@ export default class LetterRepository extends BaseRepository<Letter> {
     /**
      * Tworzy warunki AND dla pojedynczej grupy parametrów wyszukiwania
      */
-    makeAndConditions(searchParams: LetterSearchParams): string {
+    makeAndConditions(searchParams: LetterSearchParams, user?: MailReader): string {
         const idsCondition = searchParams.ids
             ? searchParams.ids.length
                 ? mysql.format('Letters.Id IN (?)', [searchParams.ids])
@@ -778,7 +796,7 @@ export default class LetterRepository extends BaseRepository<Letter> {
                 : '1';
 
         const searchTextCondition = this.makeSearchTextCondition(
-            searchParams.searchText?.toString()
+            searchParams.searchText?.toString(), user
         );
 
         const entitiesCondition = this.makeEntitiesCondition(searchParams._entities);

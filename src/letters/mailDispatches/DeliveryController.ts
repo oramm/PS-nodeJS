@@ -78,10 +78,12 @@ export default class DeliveryController extends MailDispatchController {
         return now;
     }
 
-    private async claim(d: Dispatch, actor: Actor, ctx: Context, consent: string | null) {
+    private async claim(d: Dispatch, actor: Actor, ctx: Context, consent: string | null, signal?: AbortSignal) {
         return withMutableLetter(d.letterId, lock => ToolsDb.transaction<{ claimed: Dispatch; incoming: Context['incoming'] }>(async c => {
             const { incoming } = await this.sendAccess(actor, d, ctx, c);
             const current = await this.locked(c, d);
+            // Po ewentualnym czekaniu na blokadę. Od CLAIM wysyłka jest niezależna od połączenia HTTP.
+            signal?.throwIfAborted();
             Validator.active(current);
             const next = transition(current, 'CLAIM', d.attempt);
             if (!next || d.version !== current.version) throw conflict();
@@ -106,7 +108,7 @@ export default class DeliveryController extends MailDispatchController {
         }, lock, 'start'));
     }
 
-    async send(actor: Actor, id: unknown, body: any) {
+    async send(actor: Actor, id: unknown, body: any, signal?: AbortSignal) {
         const { d, ctx, signatures } = await this.load(actor, id);
         Validator.version(d, body?.version);
         if (ctx.unavailable?.length) throw unavailable();
@@ -115,8 +117,10 @@ export default class DeliveryController extends MailDispatchController {
         const missing = d.letterId ? unsigned(d.attachments, signatures) : null;
         if (missing && body.unsignedConfirmed !== missing) throw new DispatchError(UNSIGNED_MESSAGE[missing], 409);
         for (const p of d.attachments) if (p.kind === 'DRIVE') await this.current(p, ctx);
-        const { claimed, incoming } = await this.claim(d, actor, ctx, missing && unsignedNote(missing, actor.user.userName));
-        setImmediate(() => void this.deliver(claimed, actor, { ...ctx, incoming }).catch(() => report(claimed, 'BACKGROUND_ERROR')));
+        const { claimed, incoming } = await this.claim(d, actor, ctx, missing && unsignedNote(missing, actor.user.userName), signal);
+        // Po wyjściu z żądania HTTP także odczyt skrzynek ponownie sprawdza aktualny dostęp.
+        const background = actor.fidman ? { ...actor, fidman: { ...actor.fidman, readable: undefined } } : actor;
+        setImmediate(() => void this.deliver(claimed, background, { ...ctx, incoming }).catch(() => report(claimed, 'BACKGROUND_ERROR')));
         return { state: claimed.state, attempt: claimed.attempt, version: claimed.version };
     }
 
@@ -130,7 +134,7 @@ export default class DeliveryController extends MailDispatchController {
         const files = [];
         for (const p of d.attachments) {
             signal.throwIfAborted();
-            files.push(await this.content(p, ctx, signal));
+            files.push(await this.content(p, ctx, signal, d.id));
         }
         signal.throwIfAborted();
         const raw = await compose(d, d.messageId!, d.dateHeader!, files);

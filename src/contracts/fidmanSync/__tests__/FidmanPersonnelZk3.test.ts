@@ -11,7 +11,7 @@ import {
  */
 const ENVI_NIP = '747-191-75-75';
 
-type Role = { Id: number; ContractId: number | null; ProjectOurId: string | null; PersonId: number; Name: string; FidmanPhoneConsent: number };
+type Role = { Id: number; ContractId: number | null; ProjectOurId: string | null; PersonId: number; Name: string; GroupName?: string; FidmanPhoneConsent: number };
 let roles: Role[];
 let persons: Record<number, any>;
 let contracts: { Id: number; TypeId: number; FidmanSyncEnabled: number; ProjectOurId: string | null }[];
@@ -43,7 +43,7 @@ function makeConn(): any {
                         PersonId: r.PersonId, FirstName: persons[r.PersonId].Name, LastName: persons[r.PersonId].Surname,
                         Email: persons[r.PersonId].Email, Cellphone: persons[r.PersonId].Cellphone,
                         EntityTaxNumber: persons[r.PersonId].TaxNumber, LoginEmail: null,
-                        RoleName: r.Name, GroupName: 'Inżynier', FidmanPhoneConsent: r.FidmanPhoneConsent,
+                        RoleName: r.Name, GroupName: r.GroupName ?? 'Inżynier', FidmanPhoneConsent: r.FidmanPhoneConsent,
                     }))];
             }
             if (sql.includes('FROM FidmanSyncOutbox') && sql.includes("Kind = 'contract.personnel'")) {
@@ -100,6 +100,22 @@ describe('ZK-3 tylko osoby ENVI w liście', () => {
         roles.push(role({ PersonId: 8 }), role({ PersonId: 7 }), role({ PersonId: 9 }));
         const { payload } = await buildContractPersonnelPayload(42, makeConn());
         expect(payload.personnel.map((p) => p.psPersonId)).toEqual([7]);
+    });
+
+    it('GLOS_INSPEKTORA-2: inspektor z własną firmą jedzie samym numerem, inne role i grupy spoza ENVI wcale', async () => {
+        const outside = { Surname: 'Zewn', Email: 'x@firma-obca.pl', TaxNumber: '123-456-78-90' };
+        for (const id of [8, 9, 10, 11]) persons[id] = person(outside);
+        roles.push(role({ PersonId: 7 }), role({ PersonId: 9, Name: 'Projektant' }), role({ PersonId: 10, Name: 'Inspektor', GroupName: 'Zamawiający' }),
+            role({ PersonId: 11, Name: 'Koordynator, INSPEKTOR nadzoru' }), role({ PersonId: 8, Name: 'inspektor robót sanitarnych' }), role({ PersonId: 8, Name: 'Inspektor' }));
+        const { payload } = await buildContractPersonnelPayload(42, makeConn());
+        expect(payload.personnel.map((p) => p.psPersonId)).toEqual([7]);
+        expect(payload.inspectors).toEqual([8]);
+        expect(JSON.stringify(payload)).not.toMatch(/Zewn|firma-obca/);
+    });
+
+    it('bez inspektorów z własnymi firmami pola nie ma, więc FIDman sprzed zmiany dalej przyjmuje listę', async () => {
+        roles.push(role({ PersonId: 7 }));
+        expect((await buildContractPersonnelPayload(42, makeConn())).payload).not.toHaveProperty('inspectors');
     });
 
     it('zmiana nazwiska osoby spoza ENVI niczego nie kolejkuje, bo lista się nie zmienia', async () => {

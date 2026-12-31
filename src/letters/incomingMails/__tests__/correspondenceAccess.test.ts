@@ -125,6 +125,43 @@ describe('CorrespondenceController', () => {
         controller = new CorrespondenceController(deps);
     });
 
+    test.each([SystemRoleName.ENVI_COOPERATOR, SystemRoleName.EXTERNAL_USER, SystemRoleName.CLIENT, SystemRoleName.CONTRACT_WORKER])(
+        '%s nie zmienia poufności i nie poznaje id przy próbie powiązania', async role => {
+            const reader = { ...user(5, role), isPersonAgent: true };
+            repo.setConfidential = jest.fn();
+            await expect(controller.setConfidential(reader, 3, true)).rejects.toMatchObject({ status: 404 });
+            await expect(controller.assertMailLinkAllowed(reader, 3)).rejects.toMatchObject({ status: 404 });
+            repo.mailProtected.mockResolvedValue(false);
+            await expect(controller.assertMailLinkAllowed(reader, 999)).rejects.toMatchObject({ status: 404 });
+            expect(repo.setConfidential).not.toHaveBeenCalled();
+        });
+
+    test.each([SystemRoleName.ADMIN, SystemRoleName.ENVI_MANAGER, SystemRoleName.ENVI_EMPLOYEE])(
+        '%s zmienia poufność tylko z aktualną rolą i czytelnym położeniem', async role => {
+            const reader = user(5, role);
+            const account = SbAccessRepository.prototype.getPersonAccount as jest.Mock;
+            account.mockResolvedValueOnce({ isActive: true, systemRoleName: SystemRoleName.ENVI_COOPERATOR });
+            repo.setConfidential = jest.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+            await expect(controller.setConfidential(reader, 3, true)).rejects.toMatchObject({ status: 404 });
+            expect(repo.setConfidential).not.toHaveBeenCalled();
+            account.mockResolvedValue({ isActive: true, systemRoleName: role });
+            await expect(controller.setConfidential(reader, 3, true)).rejects.toMatchObject({ status: 404 });
+            await expect(controller.setConfidential(reader, 3, false)).resolves.toEqual({ confidential: false });
+            expect(repo.setConfidential).toHaveBeenLastCalledWith(undefined, 3, [1], 5, false);
+        });
+
+    test.each(['ER_LOCK_DEADLOCK', 'ER_LOCK_WAIT_TIMEOUT'])('ponawia całą transakcję do 3 razy po %s', async code => {
+        (SbAccessRepository.prototype.getPersonAccount as jest.Mock).mockResolvedValue({ isActive: true, systemRoleName: u.systemRoleName });
+        const error = Object.assign(new Error('blokada'), { code });
+        repo.setConfidential = jest.fn().mockRejectedValueOnce(error).mockRejectedValueOnce(error)
+            .mockResolvedValueOnce(true).mockRejectedValue(error);
+        const transaction = jest.spyOn(deps, 'transaction');
+        await expect(controller.setConfidential(u, 3, true)).resolves.toEqual({ confidential: true });
+        expect(transaction).toHaveBeenCalledTimes(3);
+        await expect(controller.setConfidential(u, 3, false)).rejects.toBe(error);
+        expect(transaction).toHaveBeenCalledTimes(6);
+    });
+
     test('obca wiadomosc to 404, nie 403', async () => {
         repo.visibleMessage.mockResolvedValue(undefined);
         await expect(controller.thread(u, undefined, 3)).rejects.toMatchObject({ status: 404 });
@@ -199,7 +236,7 @@ describe('CorrespondenceController', () => {
         expect(await controller.envelopeFor(u, 3)).toBeNull();
         const agent = { ...u, systemEmail: 'agent@ps.envi.com.pl', isPersonAgent: false } as UserData;
         expect(await controller.envelopeFor(agent, 3)).toEqual({ to: 'only1@test', account: 'box1' });
-        expect(repo.mailCopies).toHaveBeenLastCalledWith(3, null);
+        expect(repo.mailCopies).toHaveBeenLastCalledWith(3, null, agent);
     });
 
     test('walidator listy: zamkniety zbior folderow, typy i dlugosc frazy', () => {
@@ -221,7 +258,7 @@ describe('CorrespondenceController', () => {
             markSent: jest.fn(),
         });
         await expect(controller.confirmSent(u, undefined, 3, { letterId: 8, locationId: 10 })).rejects.toMatchObject({ status: 409 });
-        expect(repo.visibleOutLocations).toHaveBeenCalledWith(undefined, 3, [1]); // wszystkie czytelne kopie OUT, projekt pisma sprawdzany po wyborze
+        expect(repo.visibleOutLocations).toHaveBeenCalledWith(undefined, 3, [1], u); // wszystkie czytelne kopie OUT, projekt pisma sprawdzany po wyborze
         repo.visibleOutLocations.mockResolvedValue([outLoc(1, 'klient@gmina.pl')]);
         Object.assign(repo, {
             mailForMatch: jest.fn().mockResolvedValue({ id: 3, date: new Date('2026-12-10T10:00:00Z'), subject: 'Pismo 7093', attachments: null }),
@@ -680,7 +717,8 @@ test('ukrycie i przywrócenie sprawdzają skrzynkę oraz powiązania przy zapisi
 test('P1.1 ponowny odczyt OUT zachowuje oryginalny Message-ID przy osobnym kluczu', async () => {
     const Store = require('../MailboxMessageRepository').default;
     const query = require('../../../tools/ToolsDb').default.getQueryCallbackAsync as jest.Mock;
-    const conn = {};
+    const conn = { query: async (sql: string) => sql.includes('FROM MailDispatchAttempts')
+        ? [[]] : [[{ threadKey: '<nowy@ps.collision>' }]] };
     const messageId = '<ps-test@envi.com.pl>';
     const derived = '<nowy@ps.collision>';
     const old = [{ id: 71, messageId, syncStatus: 'COMPLETE', contentHash: 'first' }];
@@ -689,7 +727,9 @@ test('P1.1 ponowny odczyt OUT zachowuje oryginalny Message-ID przy osobnym klucz
     for (const complete of [false, true]) {
         const known = complete ? [{ id: 72, messageId: derived, syncStatus: 'PARTIAL' }] : [];
         query.mockReset().mockResolvedValueOnce(known).mockResolvedValueOnce(old);
-        if (!complete) query.mockResolvedValueOnce([]).mockResolvedValueOnce({ insertId: 72 });
+        if (!complete) query.mockResolvedValueOnce([]);
+        query.mockResolvedValueOnce(old.map(r => ({ MessageId: r.messageId, ThreadKey: r.messageId })));
+        if (!complete) query.mockResolvedValueOnce({ insertId: 72 });
         const message = { messageId, threadKey: messageId, status: complete ? 'COMPLETE' : 'PARTIAL',
             contentHash: complete ? 'second' : null };
         expect(await store.storeMessage(conn, message, location, () => derived))

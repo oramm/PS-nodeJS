@@ -39,7 +39,7 @@ import LettersController from '../LettersController';
 import OurLetter from '../OurLetter';
 
 const auth = {} as OAuth2Client;
-const userData = { enviId: 125 } as any;
+const userData = { systemRoleName: 'ENVI_EMPLOYEE', enviId: 125 } as any;
 
 const dbContext = (status: string | null) => ({
     id: 6889,

@@ -19,16 +19,19 @@ export function sameReplySource(before: Letter | undefined, now: Letter | undefi
     return !!before && !!now && !now.isOur && isDeepStrictEqual(before, now)
         && !(claimedAt && now.lastUpdated > claimedAt);
 }
-export type Location = { direction?: 'IN' | 'OUT'; sourceMailId: number; mailboxId: number; uidValidity: string; folder: string; uid: number };
+export type Location = { confidential?: number; direction?: 'IN' | 'OUT'; sourceMailId: number; mailboxId: number; uidValidity: string; folder: string; uid: number };
 export type DrivePin = { kind: 'DRIVE'; source?: 'LETTER' | 'CASE' | 'CONTRACT'; gdFileId: string; name: string; mimeType: string; size: number; md5Checksum: string; version: string; modifiedTime: string };
 export type MailPin = Location & AttachmentMeta & { kind: 'MAIL' };
-export type Pin = DrivePin | MailPin;
+export type UploadPin = { kind: 'UPLOAD'; uploadId: string; filename: string; contentType: string; size: number; sha256: string };
+export type Pin = DrivePin | MailPin | UploadPin;
 export type Links = { mailboxId: number; letterId: number | null; repliesToLetterId: number | null; sourceMailId: number | null };
 export type Draft = Message & Links & {
+    confidential?: boolean; privacyChangedBy?: number | null; privacyChangedAt?: Date | null;
     caseId?: number | null; contractId?: number | null; regardingLetterId?: number | null; isByAgent?: number;
     kind: 'NEW' | 'LETTER' | 'REPLY' | 'REPLY_ALL' | 'FORWARD'; attachments: Pin[]; warnings: string[]; pdfOlderAck: string | null;
 };
 export type Dispatch = Draft & Snapshot & {
+    updatedAt?: Date | null; createdAt?: Date | null;
     deletedAt?: Date | null; deletedBy?: number | null; createdBy?: number; updatedBy?: number;
     id: number; version: number; messageId: string | null; dateHeader: Date | null; rawSize: number | null; rawSha256: string | null;
     claimedBy: number | null; claimedAt: Date | null;
@@ -36,7 +39,7 @@ export type Dispatch = Draft & Snapshot & {
     acceptedRecipients: string[]; rejectedRecipients: string[]; lastError: string | null; resolutionNote: string | null;
 };
 export const changed = () => new DispatchError('Załącznik uległ zmianie. Wybierz „Użyj nowej wersji”.', 409);
-export const key = (pin: Pin) => pin.kind === 'DRIVE' ? 'DRIVE:' + pin.gdFileId : 'MAIL:' + pin.part;
+export const key = (pin: Pin) => pin.kind === 'UPLOAD' ? 'UPLOAD:' + pin.uploadId : pin.kind === 'DRIVE' ? 'DRIVE:' + pin.gdFileId : 'MAIL:' + pin.part;
 export function drivePin(file: drive_v3.Schema$File): DrivePin | null {
     if (!file.id || !file.name || !file.mimeType || file.trashed || file.mimeType.startsWith('application/vnd.google-apps.') ||
         !file.md5Checksum || !file.version || !file.modifiedTime || file.size == null) return null;

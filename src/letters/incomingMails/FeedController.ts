@@ -1,6 +1,6 @@
 import MailboxController from '../../mailboxes/MailboxController';
 import { BadRequestError, ForbiddenError } from '../../persons/projectAssignments/ProjectScopeGuard';
-import { NO_PROJECT_MAIL_ROLES } from '../../mailboxes/mailboxAccessPolicy';
+import { canReadConfidential, NO_PROJECT_MAIL_ROLES } from '../../mailboxes/mailboxAccessPolicy';
 import { ProjectScope, SystemRoleName, UserData } from '../../types/sessionTypes';
 import { dispatchMailboxIds } from '../mailDispatches/dispatchRules';
 import CorrespondenceValidator from './CorrespondenceValidator';
@@ -10,9 +10,6 @@ import { countDrafts, feedCandidates, letterDraftCounts } from './FeedRepository
 import { feedPage, FeedRequest } from './feedPage';
 import { withContext } from './feedContext';
 import { assignTopics, candidateKey, topicLinks } from './feedTopics';
-
-/** Sprawy z tablicy widzi tylko zespół ENVI, tak jak trasy /v2/topics. */
-const TOPIC_ROLES = [SystemRoleName.ADMIN, SystemRoleName.ENVI_MANAGER, SystemRoleName.ENVI_EMPLOYEE];
 
 export function feedRequest(body: unknown): FeedRequest {
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw new BadRequestError('Podaj kryteria listy.');
@@ -106,7 +103,7 @@ const queue = (q: FeedRequest): FeedRequest => ({ ...q, filter: 'ATTENTION', dat
 
 async function readFeed(user: UserData, scope: ProjectScope | undefined, request: FeedRequest) {
     const byTopic = request.topicId || request.topics;
-    if (byTopic && !TOPIC_ROLES.includes(user.systemRoleName)) throw new ForbiddenError();
+    if (byTopic && !canReadConfidential(user.systemRoleName)) throw new ForbiddenError();
     // Baza jest w innej sieci niż serwer, więc każde pytanie po kolei to osobna podróż: niezależne idą razem.
     const [{ ids, pilot }, projectOurIds, links] = await Promise.all([permissions(user, scope),
         request.mine ? myProjects(user.enviId, scope) : undefined, byTopic ? topicLinks() : undefined]);

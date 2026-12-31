@@ -290,16 +290,12 @@ describe('SKO-2 hasła skrzynek zarządzanych', () => {
     });
 
     describe('uzgodnienie posiadaczy', () => {
-        it('współpracownik zdjęty z projektu -> zmiana hasła; nadal uprawniony -> nic', async () => {
+        it('współpracownik z przypisaniem traci hasło, pracownik je zachowuje', async () => {
             mailboxes = [mailbox(1, 'proj'), mailbox(2, 'inny')];
             person(7, 'ENVI_COOPERATOR');
             person(5, 'ENVI_EMPLOYEE');
             rows = [row(mailboxes[0], 7), row(mailboxes[1])];
             holders = [{ mailboxId: 1, personId: 7, version: 1 }, { mailboxId: 1, personId: 5, version: 1 }, { mailboxId: 2, personId: 5, version: 1 }];
-            expect(await MailboxPasswordService.reconcile()).toEqual({ rotated: [], failed: [] });
-            expect(DirectAdminGateway.changePassword).not.toHaveBeenCalled();
-
-            rows = [row(mailboxes[0]), row(mailboxes[1])];
             expect(await MailboxPasswordService.reconcile()).toEqual({ rotated: ['proj@envi.com.pl'], failed: [] });
             expect(mailboxes.map((m) => m.passwordVersion)).toEqual([2, 1]);
             expect(await MailboxPasswordService.reconcile()).toEqual({ rotated: [], failed: [] });
@@ -373,11 +369,11 @@ describe('SKO-2 hasła skrzynek zarządzanych', () => {
         async function call(route: string, parsedBody: any = {}, params: any = {}, systemRoleName?: string) {
             const response = { status: jest.fn().mockReturnThis(), send: jest.fn(), setHeader: jest.fn() };
             const next = jest.fn();
-            await handlers[route]({ parsedBody, body: parsedBody, params, query: {}, session: { userData: { enviId: 1, systemRoleName } } }, response, next);
+            await handlers[route]({ parsedBody, body: parsedBody, params, query: {}, session: { userData: { enviId: 1, systemRoleName: route.endsWith('autoSync') ? systemRoleName : systemRoleName ?? 'ADMIN' } } }, response, next);
             return { response, next, body: response.send.mock.calls[0]?.[0] as any, error: next.mock.calls[0]?.[0] as any };
         }
 
-        beforeEach(() => { jest.spyOn(SbAccessController, 'canManage').mockResolvedValue(true); });
+        beforeEach(() => { person(1, 'ADMIN'); jest.spyOn(SbAccessController, 'canManage').mockResolvedValue(true); });
 
         it('"Zmień hasło" w wyścigu z przejęciem: skrzynka przejęta przed blokadą wiersza -> zmiana przez PS, bez hasła jawnego', async () => {
             mailboxes = [mailbox(1, 'chc', { projectId: null, contractId: 21, passwordVersion: null })];

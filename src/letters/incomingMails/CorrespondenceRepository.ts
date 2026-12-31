@@ -1,3 +1,5 @@
+import { privateMail, privateMailId, visible } from '../../mailboxes/mailPrivacy';
+import { setThreadPrivacy } from './threadPrivacy';
 import LetterDispatchRepository from '../LetterDispatchRepository';
 import mysql from 'mysql2/promise';
 import ToolsDb from '../../tools/ToolsDb';
@@ -38,6 +40,7 @@ export type MessageRow = {
     id: number;
     /** 1 = kopia wysyłki z PS (formalnej albo maila roboczego): status pisma zmienia tylko sama wysyłka. */
     psCopy?: number;
+    confidential?: number;
     messageId: string;
     subject: string;
     from: string;
@@ -108,7 +111,7 @@ export const escapeLike = (text: string) => text.replace(/[\\%_]/g, '\\$&');
 const THREAD = 'COALESCE(im.ThreadKey, im.MessageId)';
 
 // Bez Do i DW: wspólne pola wiadomości niosą adresatów pierwszej zapisanej kopii, także z cudzej skrzynki (LocationRow.toText).
-const MESSAGE_COLUMNS = `im.Id AS id, im.MessageId AS messageId, im.Subject AS subject, im.\`From\` AS \`from\`,
+const MESSAGE_COLUMNS = `im.Id AS id, ${privateMail('im')} AS confidential, im.MessageId AS messageId, im.Subject AS subject, im.\`From\` AS \`from\`,
     im.Date AS date, im.InReplyTo AS inReplyTo, im.CaseId AS caseId, im.Attachments AS attachments, ${dispatchCopySql} AS psCopy`;
 
 /** Filtry skrzynki `mb` (z `p` = projekt skrzynki, `k` = kontrakt skrzynki): kontrakt = skrzynka kontraktu + skrzynka jego projektu. */
@@ -211,7 +214,7 @@ export default class CorrespondenceRepository extends LetterDispatchRepository {
                 ROW_NUMBER() OVER (PARTITION BY ${THREAD} ORDER BY im.Date DESC, im.Id DESC) AS rn,
                 COUNT(*) OVER (PARTITION BY ${THREAD}) AS messagesInThread
             FROM IncomingMails im
-            WHERE NOT ${hiddenMailSql} AND (${or}) AND ${this.locationExists(readableIds, undefined, 'history')}
+            WHERE NOT ${hiddenMailSql} AND ${visible(user, privateMail('im'))} AND (${or}) AND ${this.locationExists(readableIds, undefined, 'history')}
         ) t WHERE t.rn = 1 ORDER BY t.date DESC, t.id DESC LIMIT ${limit}`;
         // Bez parametrów: fragmenty są już sformatowane, drugie formatowanie wstawiłoby wartości w `?` z frazy użytkownika.
         return this.mapMessages((await ToolsDb.getQueryCallbackAsync(sql)) as any[]);
@@ -223,34 +226,43 @@ export default class CorrespondenceRepository extends LetterDispatchRepository {
         const rows = (await ToolsDb.getQueryCallbackAsync(
             `SELECT ${MESSAGE_COLUMNS}, ${this.regardingColumns(user, scope)}, im.Body AS body, im.Html AS html,
                 (im.IsHidden=0 AND ${unprotected}) canHide, ${hiddenMailSql} hidden FROM IncomingMails im
-             WHERE (im.Id=${mysql.escape(id)} OR NOT ${hiddenMailSql}) AND ${THREAD} = (SELECT COALESCE(x.ThreadKey, x.MessageId) FROM IncomingMails x WHERE ${mysql.format('x.Id = ?', [id])})
+             WHERE ${visible(user, privateMail('im'))} AND (im.Id=${mysql.escape(id)} OR NOT ${hiddenMailSql}) AND ${THREAD} = (SELECT COALESCE(x.ThreadKey, x.MessageId) FROM IncomingMails x WHERE ${mysql.format('x.Id = ?', [id])})
                AND ${this.locationExists(readableIds, undefined, 'history')}
              ORDER BY im.Date ASC, im.Id ASC`,
         )) as any[];
         return this.mapMessages(rows);
     }
 
-    async setHidden(id: number, readableIds: number[], person: number, hidden: boolean) {
+    async setConfidential(conn: mysql.PoolConnection, id: number, readable: number[], person: number, value: boolean) {
+        if (!readable.length) return false;
+        const [rows] = await conn.query<mysql.RowDataPacket[]>(
+            `SELECT COALESCE(im.ThreadKey, im.MessageId) threadKey FROM IncomingMails im WHERE im.Id=? AND ${this.locationExists(readable, undefined, 'history')} FOR UPDATE`, [id]);
+        if (!rows.length) return false;
+        await setThreadPrivacy(conn, rows[0].threadKey, value, person);
+        return true;
+    }
+
+    async setHidden(id: number, readableIds: number[], person: number, hidden: boolean, user?: UserData) {
         if (!readableIds.length) return false;
         const action = hidden ? 'Hidden' : 'Restored';
         const result = await ToolsDb.getQueryCallbackAsync(
             `UPDATE IncomingMails im SET IsHidden=?, ${action}By=?, ${action}At=UTC_TIMESTAMP(3)
-             WHERE im.Id=? AND im.IsHidden<>? AND ${this.locationExists(readableIds, undefined, 'active')}
+             WHERE ${visible(user, privateMail('im'))} AND im.Id=? AND im.IsHidden<>? AND ${this.locationExists(readableIds, undefined, 'active')}
              ${hidden ? 'AND ' + unprotected : ''}`, undefined, [Number(hidden), person, id, Number(hidden)]);
         return (result as mysql.ResultSetHeader).affectedRows === 1;
     }
 
     /** „Przejrzane” obejmuje wątek do tej wiadomości włącznie: nowsza wiadomość wraca do kolejki. Cofnięcie zdejmuje tylko tę samą decyzję. */
-    async setReviewed(id: number, readableIds: number[], person: number, reviewed: boolean) {
+    async setReviewed(id: number, readableIds: number[], person: number, reviewed: boolean, user?: UserData) {
         if (!readableIds.length) return false;
-        const visible = this.locationExists(readableIds, undefined, 'active');
+        const allowed = visible(user, privateMail('im')) + ' AND ' + this.locationExists(readableIds, undefined, 'active');
         const thread = 'COALESCE(im.ThreadKey,im.MessageId)=COALESCE(base.ThreadKey,base.MessageId)';
         const result = await ToolsDb.getQueryCallbackAsync(reviewed
             ? `UPDATE IncomingMails im JOIN IncomingMails base ON base.Id=? SET im.ReviewedBy=?, im.ReviewedAt=UTC_TIMESTAMP(3)
-                WHERE im.ReviewedAt IS NULL AND ${thread} AND im.Date<=base.Date AND ${visible}`
+                WHERE im.ReviewedAt IS NULL AND ${thread} AND im.Date<=base.Date AND ${allowed}`
             : `UPDATE IncomingMails im JOIN (SELECT Id,ThreadKey,MessageId,ReviewedBy,ReviewedAt FROM IncomingMails WHERE Id=?) base
                 SET im.ReviewedBy=NULL, im.ReviewedAt=NULL
-                WHERE ${thread} AND im.ReviewedAt=base.ReviewedAt AND im.ReviewedBy=base.ReviewedBy AND ${visible}`,
+                WHERE ${thread} AND im.ReviewedAt=base.ReviewedAt AND im.ReviewedBy=base.ReviewedBy AND ${allowed}`,
             undefined, reviewed ? [id, person] : [id]);
         return (result as mysql.ResultSetHeader).affectedRows > 0;
     }
@@ -262,10 +274,10 @@ export default class CorrespondenceRepository extends LetterDispatchRepository {
     }
 
     /** Pojedyncza wiadomość, o ile ma położenie w czytelnej skrzynce. */
-    async visibleMessage(id: number, readableIds: number[], mode: 'active' | 'history' = 'history'): Promise<MessageRow | undefined> {
+    async visibleMessage(id: number, readableIds: number[], mode: 'active' | 'history' = 'history', user?: UserData): Promise<MessageRow | undefined> {
         if (!readableIds.length) return undefined;
         const rows = (await ToolsDb.getQueryCallbackAsync(
-            `SELECT ${MESSAGE_COLUMNS} FROM IncomingMails im WHERE ${mysql.format('im.Id = ?', [id])} AND ${this.locationExists(readableIds, undefined, mode)}`,
+            `SELECT ${MESSAGE_COLUMNS} FROM IncomingMails im WHERE ${visible(user, privateMail('im'))} AND ${mysql.format('im.Id = ?', [id])} AND ${this.locationExists(readableIds, undefined, mode)}`,
         )) as any[];
         return this.mapMessages(rows)[0];
     }
@@ -274,12 +286,12 @@ export default class CorrespondenceRepository extends LetterDispatchRepository {
         return rows.map((r) => ({ ...r, messagesInThread: r.messagesInThread === undefined ? undefined : Number(r.messagesInThread) }));
     }
 
-    async locations(ids: number[], readableIds: number[]): Promise<LocationRow[]> {
+    async locations(ids: number[], readableIds: number[], user?: UserData): Promise<LocationRow[]> {
         if (!ids.length || !readableIds.length) return [];
         return (await ToolsDb.getQueryCallbackAsync(
             `SELECT Id AS locationId, IncomingMailId AS incomingMailId, MailboxId AS mailboxId, Folder AS folder, Direction AS direction, DeletedAt AS deletedAt,
                 RecipientAddresses AS recipientAddresses, ToText AS toText, CcText AS ccText
-             FROM MailboxMessages WHERE IncomingMailId IN (?) AND MailboxId IN (?) ORDER BY DeletedAt IS NOT NULL, Id`,
+             FROM MailboxMessages WHERE ${visible(user, privateMailId('MailboxMessages.IncomingMailId'))} AND IncomingMailId IN (?) AND MailboxId IN (?) ORDER BY DeletedAt IS NOT NULL, Id`,
             undefined,
             [ids, readableIds],
         )) as LocationRow[];
@@ -374,13 +386,13 @@ export default class CorrespondenceRepository extends LetterDispatchRepository {
     }
 
     /** Położenie nieusunięte w czytelnej skrzynce, z danymi do zalogowania na serwer poczty. */
-    async attachmentTarget(id: number, readableIds: number[]): Promise<AttachmentTarget | undefined> {
+    async attachmentTarget(id: number, readableIds: number[], user?: UserData): Promise<AttachmentTarget | undefined> {
         if (!readableIds.length) return undefined;
         const rows = (await ToolsDb.getQueryCallbackAsync(
             `SELECT mb.Id AS mailboxId, mb.Code AS code, mb.Address AS address, mb.PasswordVersion AS passwordVersion, mm.Folder AS folder,
                 mm.UidValidity AS uidValidity, mm.Uid AS uid
              FROM MailboxMessages mm JOIN Mailboxes mb ON mb.Id = mm.MailboxId
-             WHERE mm.IncomingMailId = ? AND mm.MailboxId IN (?) AND mm.DeletedAt IS NULL AND mb.StatusCode = 'ACTIVE' AND mb.PasswordVersion IS NOT NULL
+             WHERE ${visible(user, privateMailId('mm.IncomingMailId'))} AND mm.IncomingMailId = ? AND mm.MailboxId IN (?) AND mm.DeletedAt IS NULL AND mb.StatusCode = 'ACTIVE' AND mb.PasswordVersion IS NOT NULL
              ORDER BY mm.Id LIMIT 1`,
             undefined,
             [id, readableIds],
@@ -388,8 +400,8 @@ export default class CorrespondenceRepository extends LetterDispatchRepository {
         return rows[0] && { ...rows[0], uidValidity: String(rows[0].uidValidity), uid: Number(rows[0].uid) };
     }
 
-    async attachmentsJson(id: number): Promise<string | null> {
-        const rows = (await ToolsDb.getQueryCallbackAsync('SELECT Attachments FROM IncomingMails WHERE Id = ?', undefined, [id])) as any[];
+    async attachmentsJson(id: number, user?: UserData): Promise<string | null> {
+        const rows = (await ToolsDb.getQueryCallbackAsync(`SELECT Attachments FROM IncomingMails WHERE Id = ? AND ${visible(user, privateMail('IncomingMails'))}`, undefined, [id])) as any[];
         return rows[0]?.Attachments ?? null;
     }
 
@@ -439,24 +451,24 @@ export default class CorrespondenceRepository extends LetterDispatchRepository {
     }
 
     /** Położenia maila z kodem skrzynki (POST /incomingMail przy duplikacie); `readableIds` null = wszystkie (agent systemowy). */
-    async mailCopies(id: number, readableIds: number[] | null): Promise<{ locationId: number; mailboxId: number; toText: string | null; code: string }[]> {
+    async mailCopies(id: number, readableIds: number[] | null, user?: UserData): Promise<{ locationId: number; mailboxId: number; toText: string | null; code: string }[]> {
         if (readableIds && !readableIds.length) return [];
         return (await ToolsDb.getQueryCallbackAsync(
             `SELECT mm.Id AS locationId, mm.MailboxId AS mailboxId, mm.ToText AS toText, mb.Code AS code
-             FROM MailboxMessages mm JOIN Mailboxes mb ON mb.Id = mm.MailboxId WHERE mm.IncomingMailId = ?${readableIds ? ' AND mm.MailboxId IN (?)' : ''}`,
+             FROM MailboxMessages mm JOIN Mailboxes mb ON mb.Id = mm.MailboxId WHERE ${visible(user, privateMailId('mm.IncomingMailId'))} AND mm.IncomingMailId = ?${readableIds ? ' AND mm.MailboxId IN (?)' : ''}`,
             undefined,
             readableIds ? [id, readableIds] : [id],
         )) as any[];
     }
 
-    async mailReadable(id: number, readableIds: number[]): Promise<boolean> {
-        return !!(await this.visibleMessage(id, readableIds));
+    async mailReadable(id: number, readableIds: number[], user?: UserData): Promise<boolean> {
+        return !!(await this.visibleMessage(id, readableIds, 'history', user));
     }
 
     // ---- confirmSent: wywoływane w jednej transakcji z Controllera
 
     /** Wszystkie kopie w Wysłanych czytelnych skrzynek (przed zawężeniem do projektu pisma); wybór jednej - `pickOutLocation`. */
-    async visibleOutLocations(conn: mysql.PoolConnection, mailId: number, readableIds: number[]): Promise<(MailboxRow & LocationRow)[]> {
+    async visibleOutLocations(conn: mysql.PoolConnection, mailId: number, readableIds: number[], user?: UserData): Promise<(MailboxRow & LocationRow)[]> {
         if (!readableIds.length) return [];
         return (await ToolsDb.getQueryCallbackAsync(
             `SELECT mb.Id AS mailboxId, mb.Address AS address, mb.ProjectId AS projectId, mb.ContractId AS contractId,
@@ -465,16 +477,16 @@ export default class CorrespondenceRepository extends LetterDispatchRepository {
                 mm.RecipientAddresses AS recipientAddresses, mm.ToText AS toText, mm.CcText AS ccText
              FROM MailboxMessages mm JOIN Mailboxes mb ON mb.Id = mm.MailboxId LEFT JOIN Projects p ON p.Id = mb.ProjectId
              LEFT JOIN Contracts k ON k.Id = mb.ContractId LEFT JOIN Projects pk ON pk.OurId = k.ProjectOurId
-             WHERE mm.IncomingMailId = ? AND mm.Direction = 'OUT' AND mm.DeletedAt IS NULL AND mm.MailboxId IN (?) ORDER BY mm.Id`,
+             WHERE ${visible(user, privateMailId('mm.IncomingMailId'))} AND mm.IncomingMailId = ? AND mm.Direction = 'OUT' AND mm.DeletedAt IS NULL AND mm.MailboxId IN (?) ORDER BY mm.Id`,
             conn,
             [mailId, readableIds],
         )) as any[];
     }
 
-    async mailForMatch(mailId: number, conn?: mysql.PoolConnection) {
+    async mailForMatch(mailId: number, conn?: mysql.PoolConnection, user?: UserData) {
         const rows = (await ToolsDb.getQueryCallbackAsync(
             `SELECT im.Id AS id, im.Date AS date, im.Subject AS subject, im.Attachments AS attachments, ${dispatchCopySql} AS psCopy
-             FROM IncomingMails im WHERE im.Id = ?`,
+             FROM IncomingMails im WHERE im.Id = ? AND ${visible(user, privateMail('im'))}`,
             conn,
             [mailId],
         )) as any[];

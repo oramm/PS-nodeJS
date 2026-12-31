@@ -77,7 +77,7 @@ describe('widoczność zlecenia po kontroli roli', () => {
             "ctx.ProjectOurId IN ('A'", "'regardingLetterDescription',work.Description"]) expect(sql).toContain(fragment);
         (MailboxController.readableMailboxIds as jest.Mock).mockResolvedValue([]);
         await correspondenceFeed(user, scope, { filter: 'DRAFTS' });
-        expect(read.mock.lastCall![0]).not.toContain('MailDispatches');
+        expect(read.mock.lastCall![0]).not.toContain('FROM MailDispatches d JOIN boxes');
     });
     let project: string;
     let sourceProject: string;
@@ -337,7 +337,7 @@ test('czytelnik skrzynki B ze sprawą A widzi pismo i zmienia je dopiero z zakre
             if (sql.includes('sl.Number LIKE') && !visible(sql, 'sl')) return [];
             return [mail];
         }
-        if (sql.includes('FROM IncomingMails')) {
+        if (sql.includes('FROM IncomingMails im')) {
             if (sql.includes('im.Body AS body')) {
                 expect(sql).toContain('MailDispatchAttempts a WHERE a.IncomingMailId=im.Id');
                 expect(sql).toContain('Letters l WHERE l.IncomingMailId=im.Id');

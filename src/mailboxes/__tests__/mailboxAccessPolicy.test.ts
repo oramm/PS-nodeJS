@@ -90,10 +90,10 @@ describe('personMailboxes (reguła MBX-2 na przynależności DOSTEP-2)', () => {
         const levels = { repos: 'none', psDb: 'none', drive: 'none', mail: [] } as any;
         const of = (personId: number, manual: string[] = []) => personMailboxes(personId, mailboxAssigneeRows(boxes, edges), manual, 'ENVI_EMPLOYEE');
         expect(of(9).map((m) => m.code)).toEqual(['proj-a']);
-        expect(expectedSecretNames(levels, of(9), registry)).toEqual(['poczta-proj-a']);
+        expect(expectedSecretNames(levels, 'ENVI_EMPLOYEE', of(9), registry)).toEqual(['poczta-proj-a']);
         // przypisany (kierownik kontraktu 21) albo wyjątek ręczny - jak przed SKO, przez konto techniczne
         expect(of(1).map((m) => [m.code, m.source])).toEqual([['chc', 'assignment'], ['proj-a', 'assignment']]);
-        expect(expectedSecretNames(levels, of(1), registry)).toEqual(['poczta-proj-a', SB_SECRET_AGENT_MAIL]);
+        expect(expectedSecretNames(levels, 'ENVI_EMPLOYEE', of(1), registry)).toEqual(['poczta-proj-a', SB_SECRET_AGENT_MAIL]);
         expect(of(9, ['chc']).find((m) => m.code === 'chc')?.source).toBe('manual');
     });
 

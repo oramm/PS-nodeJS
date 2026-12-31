@@ -301,7 +301,7 @@ test('N3 odebrane przypisanie mimo dostępu ręcznego', async () => {
 });
 test('N4 N5 strażnik przekazuje połączenie i chroni kopertę SENT', async () => {
     const { withMutableLetter } = require('../../LetterDispatchGuard');
-    const conn = { query: jest.fn().mockResolvedValue([[{ State: 'SENT' }]]) };
+    const conn = { query: jest.fn().mockResolvedValue([[{ EffectiveState: 'SENT' }]]) };
     jest.spyOn(NamedLockRepository.prototype, 'tryLock').mockResolvedValue({ conn: conn as any, release: jest.fn() });
     await expect(withMutableLetter(1, async () => true, false, true)).rejects.toMatchObject({ status: 409 });
     expect(await withMutableLetter(1, async (db: unknown) => db)).toBe(conn);

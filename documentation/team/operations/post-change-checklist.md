@@ -1,9 +1,36 @@
+## 2026-12-31 – Wspólne wydanie: notatki inspektorów, poczta i pisma dla FIDmana
+
+- Jedna kolejność zamiast trzech opisanych niżej: FIDman bez nowych kluczy, kopia bazy PS, migracje 015 i 016 z letters oraz 004 z topics, serwer PS, strona PS, na końcu klucze, każdy po osobnej zgodzie.
+- Między migracjami a wydaniem serwera nie zmieniać ustawień Heroku: stary kod odrzuca nieznane mu wpisy rejestru migracji.
+- Po wydaniu serwera powtórzyć końcowy UPDATE z 015, bo stary kod mógł w tym czasie zapisać próby wysyłki bez ThreadKey.
+
+## 2026-12-31 – Notatki inspektorów z FIDmana
+
+- Najpierw FIDman, potem PS: starszy FIDman odrzuca listę osób z nowym polem inspectors.
+- Przed wydaniem serwera po kopii bazy zastosować migrację 004 z topics (kolumna FromInspector w WorkNotes; ponowne uruchomienie niczego nie zmienia).
+- Na obu serwerach ustawić nowy FIDMAN_NOTES_TOKEN (32–512 znaków ASCII bez spacji), inny niż klucze pism, poczty i EAG. Bez klucza notatki z telefonu nie wchodzą, reszta działa. Nie logować treści żądań.
+- Po wydaniu dosłać listy osób umów skryptem fidmanPersonnelBackfill, bo umowy bez późniejszej zmiany ról nie dostaną listy inspektorów.
+- Wycofanie: usunąć klucz. Kolumna może zostać.
+
 ## 2026-12-31 – MAIL_PISMO-1 – pismo w temacie: pliki, komentarze, podpis i wysyłka
 
 - Kolejność: serwer, zaraz po nim strona. Bez migracji, nowych zmiennych i zależności.
 - Między wydaniami stara strona przy wysyłce formalnej pisma bez podpisu w PS dostaje 409 z wyjaśnieniem, bo nie ma jeszcze pola potwierdzenia. Pisma podpisane w PS i maile robocze wychodzą normalnie. To samo dotyczy karty otwartej przed wydaniem, dopóki ktoś jej nie odświeży.
 - Po wydaniu, na piśmie próbnym: podgląd plików pisma wychodzącego i przychodzącego, otwarte komentarze Dokumentu Google, szkic założony przed podpisem dostaje podpisany PDF, wysyłka bez podpisu prosi o potwierdzenie i zapisuje, kto potwierdził. Współpracownik ENVI widzi pliki, a komentarzy nie.
 - Wycofanie w odwrotnej kolejności: strona, potem serwer. Baza bez zmian.
+
+## 2026-12-30 – Poczta projektu w FIDmanie
+
+- Na lokalnej kopii sprawdzono 016_fidman_mail w górę, w dół i ponownie w górę oraz rejestr migracji. Przed wydaniem po kopii bazy zastosować migrację 016 z letters. Sprawdzić cztery tabele i kaskadę usuwania plików. Ograniczyć dostęp do bajtów załączników także dla kont SQL.
+- Wydać serwer i stronę PS przed włączeniem poczty po stronie FIDmana. Ustawić na obu serwerach nowy niezależny FIDMAN_MAIL_TOKEN (32–512 znaków ASCII bez spacji), a w FIDmanie PS_MAIL_URL. Nie logować żądań, odpowiedzi ani klucza. Sprawdzić limity pośredników dla 25 MiB pliku w JSON, blokadę poufnych i ponowne nadanie tego samego pliku.
+- Zakres wysyłki i dozwolone adresy nadal wynikają z MAIL_DISPATCH_MAILBOX_IDS i MAIL_DISPATCH_RECIPIENT_ALLOWLIST. Dopiero po odbiorze zakładki i osobnej zgodzie ustawić FIDMAN_MAIL_WEB_URL (origin HTTPS) oraz FIDMAN_MAIL_NOTIFICATIONS=true w PS. Sprawdzić link do #/contract/{id}/poczta, automatyczną synchronizację i pierwszą partię powiadomień (nieprzeczytane z 30 dni).
+- Wycofanie zaczyna się od wyłączenia powiadomień i usunięcia klucza poczty. Przed powrotem do starego kodu rozliczyć szkice UPLOAD i kopie oczekujące na zapis. Tabele zachować. Skrypt 016_fidman_mail_down usuwa pliki, przypisania i historię odczytów, wymaga kopii oraz uzgodnienia rejestru migracji.
+
+## 2026-12-30 – Pisma z PS w FIDmanie
+
+- Bez migracji. Po zgodzie na wydanie ustawić wyłącznie na obu serwerach niezależny losowy `FIDMAN_LETTERS_TOKEN` (32–512 drukowalnych znaków ASCII bez spacji). Brak, błędny format lub powtórzenie któregokolwiek klucza EAG zamyka odczyt pism.
+- Kolejno wydać serwer PS, stronę PS i FIDmana. Sprawdzić odmowę bez klucza, listę powiązanej umowy i otwarcie pisma po zalogowaniu. Nie logować klucza ani danych pism.
+- Wycofanie w odwrotnej kolejności. Usunięcie klucza po stronie PS wyłącza odczyt.
 
 ## 2026-12-29 – WIZYTY – wizyty na budowie przeniesione do FIDmana
 
@@ -2026,3 +2053,11 @@ Copy the block below for each new change:
 - Migracja `src/scrumboard/migrations/006_planning_reviews.sql` (+ `_down.sql`): nowa tabela `PlanningReviews`. Zastępuje `ScrumboardContractStatuses` (stara zostaje nieużywana, do osobnego usunięcia). Sprawdzona up/down/up na `localhost/envikons_local`.
 - [ ] Na produkcji migracja przed wydaniem serwera (za zgodą właściciela): bez tabeli nie działa też znacznik „Omówiony na planowaniu” w Scrumboardzie i raport godzin.
 - Znacznik w Scrumboardzie dotyczy odtąd bieżącego tygodnia i w poniedziałek zaczyna się od zera. Bez nowych zmiennych środowiska.
+
+## 2026-12-30 — poufne rozmowy
+
+- Lokalnie zastosowano letters/015_mail_privacy. Zweryfikowano rejestr migracji, klucz główny MailThreadPrivacy, pola decyzji szkicu, indeks wątku prób i uzupełnienie identyfikatorów wcześniejszych prób.
+- Przed udostępnieniem zastosować migrację przed serwerem, uaktualnić wszystkie procesy synchronizacji, wycofać stare hasła IMAP i bazy oraz kopie osób bez uprawnień. Sprawdzić dostęp do plików poza PS.
+- Cofanie po wyłączeniu dostępu osób spoza ENVI i zabezpieczeniu decyzji. Plik 015_mail_privacy_down.sql usuwa oznaczenia.
+
+- [ ] Po wydaniu serwera i zatrzymaniu wszystkich starych procesów ponownie wykonać sam końcowy `UPDATE` z `src/letters/migrations/015_mail_privacy.sql`. Uzupełnia wyłącznie puste klucze prób z okna wydania. Serwer naprawia je też przy pierwszym dopasowaniu wiadomości lub ponowieniu. Sprawdzić, czy `SELECT COUNT(*) FROM MailDispatchAttempts WHERE MessageId IS NOT NULL AND ThreadKey IS NULL` zwraca zero.

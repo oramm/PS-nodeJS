@@ -65,7 +65,8 @@ export default class NoteController {
         return { ...page, speech };
     }
 
-    static async create(actor: Actor, input: unknown): Promise<Note> {
+    /** `fromInspector`: tylko z przejścia FIDmana (fidmanNotes.ts); trasa ekranu PS nie może tego ustawić. */
+    static async create(actor: Actor, input: unknown, fromInspector = false): Promise<Note> {
         const b = body(input, ['project', 'contractId', 'topicId', 'body', 'photos', 'requestId']);
         const place = placeOf(b), text = textOf(b.body), photos = photosOf(b.photos), request = requestId(b.requestId);
         if (!text && !photos.length) throw fail('Wpisz notatkę albo dodaj zdjęcie.');
@@ -81,7 +82,7 @@ export default class NoteController {
         if (!columns) throw noPlace();
         let noteId: number;
         try {
-            noteId = await NoteRepository.insert(columns, { ...actor, body: text, requestId: request, requestHash }, photos);
+            noteId = await NoteRepository.insert(columns, { ...actor, fromInspector, body: text, requestId: request, requestHash }, photos);
         } catch (error) {
             const twin = (error as any)?.code === 'ER_DUP_ENTRY' && (await earlier());
             if (twin) return twin;

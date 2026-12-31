@@ -5,7 +5,7 @@ app.get('/caseEvents', async (req: any, res: any, next) => {
     try {
         const result = await CaseEventsController.find(
             req.query,
-            req.projectScope
+            req.projectScope, req.session?.userData
         );
         res.send(result);
     } catch (error) {
@@ -17,7 +17,7 @@ app.get('/caseEvent/:id', async (req: any, res: any, next) => {
     try {
         const result = await CaseEventsController.find(
             req.params,
-            req.projectScope
+            req.projectScope, req.session?.userData
         );
         res.send(result);
     } catch (error) {

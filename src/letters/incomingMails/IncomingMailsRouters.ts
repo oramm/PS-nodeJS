@@ -18,7 +18,7 @@ import { decideContact, suggestContacts } from '../mailContacts/ContactSuggestio
  * Rejestrację pisma wolno puścić dalej tylko wtedy, gdy koperta nie ma jeszcze pisma
  * (`mail._lettersCount === 0`) — to ścieżka reklasyfikacji z G-PRZ-5.
  */
-app.post('/incomingMail', async (req: Request, res: Response, next) => {
+app.post('/incomingMail', requireStaffRole, async (req: Request, res: Response, next) => {
     try {
         if (!req.session.userData) throw new Error('Użytkownik niezalogowany');
 
@@ -39,7 +39,7 @@ app.post('/incomingMail', async (req: Request, res: Response, next) => {
  * Pusta odpowiedź (`scan: null`) znaczy „tej skrzynki jeszcze nikt nie skanował", a nie
  * „przeskanowano i nic nie było" — wtedy głębokość pierwszego okna podaje owner świadomie.
  */
-app.get('/mailScan', async (req: Request, res: Response, next) => {
+app.get('/mailScan', requireStaffRole, async (req: Request, res: Response, next) => {
     try {
         if (!req.session.userData) throw new Error('Użytkownik niezalogowany');
 
@@ -56,7 +56,7 @@ app.get('/mailScan', async (req: Request, res: Response, next) => {
 });
 
 /** Przesuwa znacznik — wolno wołać dopiero po zakończonym przebiegu, patrz MailScansController. */
-app.post('/mailScan', async (req: Request, res: Response, next) => {
+app.post('/mailScan', requireStaffRole, async (req: Request, res: Response, next) => {
     try {
         if (!req.session.userData) throw new Error('Użytkownik niezalogowany');
 
@@ -110,6 +110,12 @@ app.get('/correspondenceFeed/letters/:id', async (req: Request, res: Response, n
     res.setHeader('Cache-Control', 'no-store');
     try { res.send(await feedLetter(user(req), req.projectScope, req.params.id)); }
     catch (error) { next(error); }
+});
+
+app.put('/correspondenceMessages/:id/confidential', async (req: Request, res: Response, next) => {
+    try {
+        res.send(await CorrespondenceController.shared.setConfidential(user(req), messageId(req), req.parsedBody?.confidential ?? req.body?.confidential));
+    } catch (error) { next(error); }
 });
 
 app.post('/correspondenceMessages/:id/hide', async (req: Request, res: Response, next) => {

@@ -1,3 +1,4 @@
+import { canReadConfidential } from '../mailboxes/mailboxAccessPolicy';
 import Lifecycle from '../contracts/milestones/sharing/MilestoneLifecycleController';
 import ToolsDb from '../tools/ToolsDb';
 import EnviErrors from '../tools/Errors';
@@ -133,9 +134,15 @@ export default class LettersController extends BaseController<
         ]);
     }
 
+    static async responseFor(letter: Letter, user: UserData) {
+        if (canReadConfidential(user.systemRoleName)) return letter;
+        const refs = letter.id && await this.getInstance().repository.references(letter.id, user);
+        return Object.assign(letter, refs || { relatedLetterNumber: null, responseIKNumber: null });
+    }
+
     static async checkIncomingNumber(
         number: unknown,
-        scope?: ProjectScope
+        scope?: ProjectScope, user?: UserData
     ): Promise<IncomingLetterNumberCheckData> {
         const baseNumber = String(number ?? '').trim();
         if (!baseNumber) {
@@ -150,7 +157,7 @@ export default class LettersController extends BaseController<
         const instance = this.getInstance();
         const [existingNumbers, conflicts] = await Promise.all([
             instance.repository.findNumberSeries(baseNumber),
-            instance.repository.findIncomingNumberConflicts(baseNumber, scope),
+            instance.repository.findIncomingNumberConflicts(baseNumber, scope, user),
         ]);
         const hasConflicts = existingNumbers.length > 0;
         return {
@@ -217,10 +224,7 @@ export default class LettersController extends BaseController<
                         baseNumber,
                         existingNumbers
                     );
-                    throw new Error(
-                        `W systemie istnieje już pismo o numerze „${baseNumber}”. ` +
-                            `Sprawdź je i potwierdź rejestrację jako „${suggested}”.`
-                    );
+                    throw Object.assign(new Error(`Numer zajęty. Potwierdź rejestrację jako „${suggested}”.`), { status: 409 });
                 }
                 initParam.number = nextDuplicateNumber(
                     baseNumber,
@@ -814,6 +818,7 @@ export default class LettersController extends BaseController<
             return;
 
         try {
+            if (!letter.id || !await this.repository.canExport(letter.id)) return;
             const milestoneRepo = new MilestoneRepository();
             const milestoneIds = [
                 ...new Set(
@@ -860,7 +865,8 @@ export default class LettersController extends BaseController<
      */
     static async edit(
         letter: Letter,
-        fieldsToUpdate?: string[]
+        fieldsToUpdate?: string[],
+        user?: UserData
     ): Promise<void> {
         const instance = this.getInstance();
         console.log('Letter edit in Db Start');
@@ -872,6 +878,19 @@ export default class LettersController extends BaseController<
                 !fieldsToUpdate ||
                 fieldsToUpdate.includes('_entitiesMain') ||
                 fieldsToUpdate.includes('_entitiesCc');
+
+            // NULL w projekcji oznacza zamaskowane pole. Nie odtwarzamy numeru w obiekcie
+            // odpowiedzi i pomijamy kolumnę również przy pełnym zapisie formularza.
+            if (user && !canReadConfidential(user.systemRoleName) && letter.id) {
+                const refs = await instance.repository.references(letter.id, user, conn);
+                if (!refs) throw Object.assign(new Error('Nie znaleziono pisma.'), { status: 404 });
+                for (const field of ['relatedLetterNumber', 'responseIKNumber'] as const) {
+                    if (refs[field] !== null) continue;
+                    delete letter[field];
+                    fieldsToUpdate = fieldsToUpdate?.filter(k => k.toLowerCase() !== field.toLowerCase());
+                    if (fieldsToUpdate?.length === 0) return;
+                }
+            }
 
             // Lista pól ograniczona do samych powiązań (`_cases`, `_entitiesMain`,
             // `_entitiesCc`) nie ma ani jednej kolumny do zapisania. Bez tego
@@ -1168,7 +1187,7 @@ export default class LettersController extends BaseController<
             );
 
         // 1. Edytuj w bazie danych
-        await LettersController.edit(letter, fieldsToUpdate);
+        await LettersController.edit(letter, fieldsToUpdate, userData);
         console.log('Letter edited in DB');
 
         // 1a. Zatwierdzenie zaraz po zapisie statusu, przed Dyskiem: po błędzie Dysku
@@ -1415,9 +1434,9 @@ export default class LettersController extends BaseController<
     }
 
     /** Delete the document and DB row under one guard; recovery of partial effects is separate. */
-    static async deleteFromDto(dto: any, auth?: OAuth2Client): Promise<Letter> {
-        const letter = this.createProperLetter(dto);
-        return Lifecycle.queued(() => withMutableLetter(letter.id, async () => {
+    static async deleteFromDto(dto: any, auth?: OAuth2Client, user?: UserData): Promise<Letter> {
+        return Lifecycle.queued(() => withMutableLetter(Number(dto.id), async () => {
+            const letter = this.createProperLetter(dto);
             return ConsolidationGuard.letterDestruction(letter.id, async stored => {
                 letter.gdDocumentId = stored.GdDocumentId;
                 letter.gdFolderId = stored.GdFolderId;
@@ -1427,7 +1446,7 @@ export default class LettersController extends BaseController<
                 await this.getInstance().repository.deleteFromDb(letter);
                 return letter;
             });
-        }, true));
+        }, true, false, user));
     }
 
     /**

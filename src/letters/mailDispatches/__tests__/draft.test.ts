@@ -5,6 +5,30 @@ import { fromSource, mailBytes } from '../dispatchSource';
 import { connectMailbox } from '../../incomingMails/ImapMailboxGateway';
 
 jest.mock('../../incomingMails/ImapMailboxGateway');
+const fromEnvelope = async (subject: string, kind: 'FORWARD' | 'REPLY' | 'REPLY_ALL', date?: Date) => {
+    (connectMailbox as jest.Mock).mockResolvedValueOnce({
+        openReadOnly: async () => ({ uidValidity: '1' }), logout: jest.fn(), downloadRaw: async () => Buffer.from('abc'),
+        fetchMeta: async () => [{ uid: 1, bodyStructure: { type: 'text/plain', size: 3 },
+            envelope: { subject, date, messageId: '<a@example.invalid>', from: [{ address: 'a@example.invalid' }] } }],
+    });
+    return fromSource({ address: 'b@example.invalid' } as any, { uid: 1, uidValidity: '1' } as any, kind, []);
+};
+test.each(['Re: Roboty', ' rE: Roboty', 'oDp: Roboty'])('odpowiedź nie powtarza prefiksu %s', async subject => {
+    for (const kind of ['REPLY', 'REPLY_ALL'] as const) {
+        expect((await fromEnvelope(subject, kind)).subject).toBe(subject.trimStart());
+    }
+});
+test.each(['FWd: Roboty', 'pd: Roboty'])('przekazanie nie powtarza prefiksu %s', async subject => {
+    expect((await fromEnvelope(subject, 'FORWARD')).subject).toBe(subject);
+});
+test('zwykły temat dostaje przedrostek, niezależnie od słów w środku', async () => {
+    expect((await fromEnvelope('Remont Re: most', 'REPLY')).subject).toBe('Re: Remont Re: most');
+    expect((await fromEnvelope('Plan', 'FORWARD')).subject).toBe('Fwd: Plan');
+});
+test.each([['2026-12-30T23:15:00Z', '31 grudnia 2026, 00:15'], ['2026-06-15T12:05:00Z', '15 czerwca 2026, 14:05']])(
+    'data przekazania w Warszawie %s', async (utc, expected) => {
+        expect((await fromEnvelope('Plan', 'FORWARD', new Date(utc))).bodyText).toContain('Data: ' + expected);
+    });
 const pdf: DrivePin = { kind: 'DRIVE', gdFileId: 'a', mimeType: 'application/pdf', name: 'a.pdf', size: 3, md5Checksum: 'x', version: '1', modifiedTime: '2026-01-01' };
 test('autozapis zachowuje wersję, zmiana jawna, MD5 bajtów, zgoda na parę wersji', () => {
     const next = { ...pdf, version: '2' };

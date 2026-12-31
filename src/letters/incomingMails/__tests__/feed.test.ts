@@ -113,7 +113,7 @@ test.each([SystemRoleName.CLIENT,SystemRoleName.CONTRACT_WORKER,SystemRoleName.E
     const result = await correspondenceFeed(actor(role), external ? undefined : { projectOurIds: [] }, {});
     expect(boxes).not.toHaveBeenCalled();
     const sql = query.mock.calls[0][0];
-    expect(sql).not.toMatch(/MailboxMessages|MailDispatches|IncomingMails/);
+    expect(sql).not.toMatch(/MailboxMessages|FROM MailDispatches d JOIN boxes|im\.Body|d\.BodyText/);
     expect(sql).toContain(external ? 'Persons_Contracts.PersonId = 8' : 'WHERE 0');
     expect(result).not.toHaveProperty('myDraftCount');
 });

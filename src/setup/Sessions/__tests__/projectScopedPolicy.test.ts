@@ -192,10 +192,6 @@ describe('projectScopedPolicy', () => {
     describe('poczta projektu - współpracownik ją ma, pracownik kontraktowy i klient nie (D7)', () => {
         const MAIL: [string, string][] = [
             ['GET', '/mailboxes'],
-            ['POST', '/mailboxes/5/password'],
-            ['POST', '/mailboxes/5/provision'],
-            ['POST', '/mailboxes/5/agentCopy'],
-            ['POST', '/mailboxes/5/project'],
             ['POST', '/mailDispatches'],
             ['POST', '/mailDispatch'],
             ['GET', '/mailDispatches/7'],
@@ -217,6 +213,11 @@ describe('projectScopedPolicy', () => {
             ['PUT', '/correspondenceMessages/7/letter'],
             ['POST', '/correspondenceMessages/7/confirmSent'],
         ];
+
+        it.each(['password', 'agentCopy', 'project', 'provision'])('tylko przez PS, bez %s', operation => {
+            for (const role of [SystemRoleName.ENVI_COOPERATOR, SystemRoleName.EXTERNAL_USER, SystemRoleName.CLIENT, SystemRoleName.CONTRACT_WORKER])
+                expect(allowed(role)('POST', '/mailboxes/5/' + operation)).toBe(false);
+        });
 
         it.each(MAIL)('współpracownik dostaje %s %s', (method, path) => {
             expect(allowed(SystemRoleName.ENVI_COOPERATOR)(method, path)).toBe(true);

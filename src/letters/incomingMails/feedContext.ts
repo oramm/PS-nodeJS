@@ -1,3 +1,4 @@
+import { privateMail, visible } from '../../mailboxes/mailPrivacy';
 import mysql from 'mysql2/promise';
 import Case from '../../contracts/milestones/cases/Case';
 import ToolsDb from '../../tools/ToolsDb';
@@ -35,7 +36,7 @@ export async function withContext(rows: Row[], user: UserData, scope?: ProjectSc
             JOIN Milestones ON Milestones.Id=Cases.MilestoneId JOIN MilestoneTypes mt ON mt.Id=Milestones.TypeId
             JOIN Contracts ON Contracts.Id=Milestones.ContractId
             WHERE ${makeProjectScopeCondition('Contracts.ProjectOurId', scope)} AND Cases.Id IN (?)`),
-        select(rows.flatMap(row => row.kind === 'mail' ? [row.id] : []), 'SELECT Id id, Attachments attachments FROM IncomingMails WHERE Id IN (?)'),
+        select(rows.flatMap(row => row.kind === 'mail' ? [row.id] : []), `SELECT Id id, Attachments attachments FROM IncomingMails WHERE Id IN (?) AND ${visible(user, privateMail('IncomingMails'))}`),
     ]);
     const items = new Map(letters.map(letter => [Number(letter.id), letter]));
     const contractById = new Map(contracts.map(row => [row.id, { ...row, _type: parse(row._type), _contractors: parse(row._contractors) ?? [] }]));

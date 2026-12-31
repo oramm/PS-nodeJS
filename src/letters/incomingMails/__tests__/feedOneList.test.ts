@@ -128,7 +128,7 @@ describe('trasa listy', () => {
     test('bez dostępu do poczty nie ma maili, szkiców ani liczników, także w powiązanych', async () => {
         query.mockResolvedValue([letter(1, 1, 1, { cases: '10' })]);
         const result = await correspondenceFeed(user(SystemRoleName.EXTERNAL_USER), undefined, { related: { kind: 'letter', id: 1, mode: 'CASE' } });
-        expect(query.mock.calls[0][0]).not.toMatch(/MailboxMessages|MailDispatches|IncomingMails/);
+        expect(query.mock.calls[0][0]).not.toMatch(/MailboxMessages|FROM MailDispatches d JOIN boxes|im\.Body|d\.BodyText/);
         expect(result.rows.map(row => row.key)).toEqual(['letter:1']);
         for (const field of ['myDraftCount', 'draftCount', 'attentionCount']) expect(result).not.toHaveProperty(field);
     });

@@ -17,7 +17,7 @@ const found = (field: string) => text(field).toLowerCase().match(/[^\s,;<>()"]+@
 /** Adresy z maila, których nie ma w kontaktach i których nikt nie pominął, z propozycją danych do formularza. */
 export async function suggestContacts(user: UserData, mailId: number) {
     const readable = await MailboxController.readableMailboxIds(user);
-    if (!await new CorrespondenceRepository().visibleMessage(mailId, readable)) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
+    if (!await new CorrespondenceRepository().visibleMessage(mailId, readable, 'history', user)) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
     const [mail] = await query(`SELECT im.\`From\` sender, im.\`To\` recipients, im.Cc cc, im.Body body, c.IncomingMailId checked
         FROM IncomingMails im LEFT JOIN MailContactChecks c ON c.IncomingMailId=im.Id WHERE im.Id=?`, [mailId]);
     // Nadawcę PS dodaje sam; podpowiadamy go dopiero, gdy to sprawdzenie nic nie dało.

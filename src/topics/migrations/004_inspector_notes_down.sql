@@ -1,0 +1,1 @@
+ALTER TABLE WorkNotes DROP COLUMN IF EXISTS FromInspector;

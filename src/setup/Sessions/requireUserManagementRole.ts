@@ -1,3 +1,4 @@
+import { ALL_PROJECT_MAIL_ROLES } from '../../mailboxes/mailboxAccessPolicy';
 import { NextFunction, Request, Response } from 'express';
 import { SystemRoleName } from '../../types/sessionTypes';
 
@@ -56,11 +57,7 @@ export const USER_MANAGEMENT_ROLES: SystemRoleName[] = [
  * albo przycisk prowadzący w 403, albo funkcję ukrytą w menu i dostępną żądaniem.
  * Backend rozstrzyga.
  */
-export const STAFF_ROLES: SystemRoleName[] = [
-    SystemRoleName.ADMIN,
-    SystemRoleName.ENVI_MANAGER,
-    SystemRoleName.ENVI_EMPLOYEE,
-];
+export const STAFF_ROLES = ALL_PROJECT_MAIL_ROLES;
 
 const FORBIDDEN_MESSAGE = 'Brak uprawnień do zarządzania kontami';
 

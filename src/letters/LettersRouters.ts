@@ -90,7 +90,7 @@ app.post(
             res.send(
                 await LettersController.checkIncomingNumber(
                     number,
-                    req.projectScope
+                    req.projectScope, req.session.userData
                 )
             );
         } catch (error) {
@@ -228,8 +228,10 @@ app.post(
                 throw new Error('Unknown letter type');
             }
 
-            res.send(item);
-        } catch (error) {
+            res.send(await LettersController.responseFor(item, req.session.userData));
+        } catch (error: any) {
+            if (error?.code === 'ER_DUP_ENTRY' && /Unique Number/i.test(error.message))
+                return void res.status(409).send({ errorMessage: 'Numer zajęty.' });
             next(error);
         }
     }
@@ -295,8 +297,10 @@ app.put(
                 req.session.userData,
                 _fieldsToUpdate
             );
-            res.send(item);
-        } catch (error) {
+            res.send(await LettersController.responseFor(item, req.session.userData));
+        } catch (error: any) {
+            if (error?.code === 'ER_DUP_ENTRY' && /Unique Number/i.test(error.message))
+                return void res.status(409).send({ errorMessage: 'Numer zajęty.' });
             next(error);
         }
     }
@@ -330,7 +334,7 @@ app.put(
                 req.parsedBody._blobEnviObjects
             );
 
-            res.send(item);
+            res.send(await LettersController.responseFor(item, req.session.userData));
         } catch (error) {
             next(error);
         }
@@ -349,7 +353,7 @@ app.put('/exportOurLetterToPDF', async (req: Request, res: Response, next) => {
         if (!(item instanceof OurLetter))
             throw new Error('Nie można wyeksportować listu otrzymanego do PDF');
         await LettersController.exportToPDF(item);
-        res.send(item);
+        res.send(await LettersController.responseFor(item, req.session.userData));
     } catch (error) {
         next(error);
     }
@@ -369,7 +373,7 @@ app.put('/approveOurLetter/:id', async (req: Request, res: Response, next) => {
         if (!(item instanceof OurLetter))
             throw new Error('Błąd przy zatwierdzaniu pisma');
         await LettersController.approveLetter(item, req.session.userData);
-        res.send(item);
+        res.send(await LettersController.responseFor(item, req.session.userData));
     } catch (error) {
         next(error);
     }
@@ -395,9 +399,9 @@ app.delete('/letter/:id', async (req: Request, res: Response, next) => {
         // Id z adresu jest rozstrzygający. Ta trasa kasuje pismo razem z jego folderem
         // na Dysku, a cel brała wyłącznie z ciała żądania — adres był dekoracją.
         req.body.id = resolveRouteLetterId(req.params.id, req.body.id);
-        const item = await LettersController.deleteFromDto(req.body);
+        const item = await LettersController.deleteFromDto(req.body, undefined, req.session.userData);
 
-        res.send(item);
+        res.send(await LettersController.responseFor(item, req.session.userData));
     } catch (error) {
         next(error);
     }

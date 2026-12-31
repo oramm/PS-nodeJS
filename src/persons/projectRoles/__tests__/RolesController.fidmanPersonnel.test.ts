@@ -2,12 +2,13 @@ jest.mock('../../../tools/ToolsDb');
 jest.mock('../RoleRepository');
 jest.mock('../../../contracts/fidmanSync/FidmanSync', () => ({
     enqueueFidmanPersonnelForRoles: jest.fn(),
+    enqueueFidmanInspectorRefresh: jest.fn(),
     tryDeliverAfterCommit: jest.fn(),
 }));
 import ToolsDb from '../../../tools/ToolsDb';
 import RoleRepository from '../RoleRepository';
 import RolesController from '../RolesController';
-import { enqueueFidmanPersonnelForRoles, tryDeliverAfterCommit } from '../../../contracts/fidmanSync/FidmanSync';
+import { enqueueFidmanInspectorRefresh, enqueueFidmanPersonnelForRoles, tryDeliverAfterCommit } from '../../../contracts/fidmanSync/FidmanSync';
 
 describe('WNM-2 transakcje ról', () => {
     const conn = {} as any;
@@ -48,6 +49,18 @@ describe('WNM-2 transakcje ról', () => {
         expect(enqueueFidmanPersonnelForRoles).toHaveBeenCalledWith(expect.arrayContaining([expect.objectContaining({ ContractId: 42, ProjectOurId: null })]), conn);
         const write = method === 'addNewRole' ? 'addInDb' : method === 'updateRole' ? 'editInDb' : 'deleteFromDb';
         expect(events).toEqual(['begin', write, 'enqueue', 'commit', 'deliver']);
+    });
+
+    it.each(['addNewRole', 'updateRole', 'deleteRole'] as const)('%s: konto inspektora dosyłane razem z listą', async (method) => {
+        (enqueueFidmanInspectorRefresh as jest.Mock).mockImplementationOnce(async () => 202);
+        await RolesController[method](role());
+        expect((enqueueFidmanInspectorRefresh as jest.Mock).mock.calls.map((c) => c.slice(0, 2))).toEqual([[conn, 5]]);
+        expect((tryDeliverAfterCommit as jest.Mock).mock.calls.map(([id]) => id)).toEqual([101, 202]);
+    });
+
+    it('zmiana osoby na roli odświeża konto nowej i poprzedniej osoby', async () => {
+        await RolesController.updateRole(role({ personId: 6 }));
+        expect((enqueueFidmanInspectorRefresh as jest.Mock).mock.calls.map(([, id]) => id)).toEqual([6, 5]);
     });
 
     it('dodanie projektu zachowuje kopie PS i kolejkuje ich umowy', async () => {

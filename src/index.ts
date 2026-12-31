@@ -21,6 +21,9 @@ import agentTokenAuth, {
     reportAgentTokenConfig,
 } from './setup/Sessions/agentTokenAuth';
 import denyDestructiveForAgent from './setup/Sessions/denyDestructiveForAgent';
+import { fidmanMail } from './letters/fidmanMail/router';
+import { fidmanLetters } from './letters/fidmanLetters';
+import { fidmanNotes } from './topics/fidmanNotes';
 import { checkEagAccess } from './sbAccess/eagAccess';
 import sbAgentKeyAuth from './sbAccess/sbAgentKeyAuth';
 import requireSession from './setup/Sessions/requireSession';
@@ -354,6 +357,9 @@ const corsOptions = {
     maxAge: 7200,
 };
 // Server-to-server only. No CORS, cookies, PS session or agent identity.
+app.use('/fidmanMail', fidmanMail);
+app.use('/fidmanNotes', fidmanNotes);
+app.post('/fidmanLetters/list', ...fidmanLetters);
 app.post('/eagAccess/check', express.json({ limit: '1kb' }), checkEagAccess,
     (_error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
         res.status(400).end();

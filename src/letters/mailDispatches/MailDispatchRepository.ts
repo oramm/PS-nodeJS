@@ -1,3 +1,5 @@
+import { letterReference, MailReader, privateDispatch, privateMailId, visible } from '../../mailboxes/mailPrivacy';
+import { attemptThreads, lockMailThread, setThreadPrivacy } from '../incomingMails/threadPrivacy';
 import { caseLabel } from '../incomingMails/caseLabel';
 import { STALLED_MINUTES, transition } from './dispatchRules';
 import mysql from 'mysql2/promise';
@@ -14,6 +16,7 @@ export type Conn = mysql.PoolConnection;
 const json = ['toAddresses', 'ccAddresses', 'warnings', 'attachments', 'acceptedRecipients', 'rejectedRecipients'];
 function columns(d: Draft) {
     return {
+        Confidential: Number(!!d.confidential), PrivacyChangedBy: d.privacyChangedBy ?? null, PrivacyChangedAt: d.privacyChangedAt ?? null,
         CaseId: d.caseId ?? null, ContractId: d.contractId ?? null, RegardingLetterId: d.regardingLetterId ?? null,
         Kind: d.kind, MailboxId: d.mailboxId, LetterId: d.letterId, RepliesToLetterId: d.repliesToLetterId, SourceMailId: d.sourceMailId,
         FromName: d.fromName, FromAddress: d.fromAddress, ToAddresses: JSON.stringify(d.to), CcAddresses: JSON.stringify(d.cc),
@@ -54,6 +57,7 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
             d[field === 'toAddresses' ? 'to' : field === 'ccAddresses' ? 'cc' : field] =
                 json.includes(field) ? JSON.parse(String(v ?? '[]')) : v;
         }
+        d.confidential = !!d.confidential;
         if (d.deletedAt) {
             d.letterId = d.trashLetterId;
             d.repliesToLetterId = d.trashRepliesToLetterId;
@@ -69,19 +73,24 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
         const { id, letterId, ids } = filter;
         if (!id && !letterId && !ids?.length) return [];
         // Wewnętrzne wyszukiwanie istniejącego szkicu musi nadal wykrywać konflikty unikalności.
-        let visibility = '';
+        let visibility = filter.summaryFor ? ' AND ' + visible(filter.summaryFor.user, privateDispatch('d')) : '';
         if (letterId && filter.summaryFor) {
-            visibility = ` AND ${visibleLetter(filter.summaryFor, 'd.LetterId')}
+            visibility += ` AND ${visibleLetter(filter.summaryFor, 'd.LetterId')}
                 AND (d.State<>'DRAFT' OR d.RepliesToLetterId IS NULL OR ${visibleLetter(filter.summaryFor, 'd.RepliesToLetterId')})`;
         }
+        const fidman = filter.summaryFor?.fidman;
+        if (fidman) visibility += mysql.format(' AND d.CreatedBy=? AND d.ContractId=? AND d.MailboxId=?',
+            [filter.summaryFor!.user.enviId, fidman.contractId, fidman.mailboxId]);
         const where = id ? 'Id=?' : letterId ? 'LetterId=?' : "MailboxId IN (?) AND (State <> 'SENT' OR CopyState <> 'OK')";
         const [rows] = await (conn ?? ToolsDb.pool).query<mysql.RowDataPacket[]>(
-            `SELECT d.*${letterId ? ', ' + deliveryTimeSql + ' AS DeliveryTime' : ''} FROM MailDispatches d WHERE ${where}${visibility} AND (d.DeletedAt IS NULL${id ? ' OR d.' + restorable : ''}) ORDER BY Id DESC ${lock ? 'FOR UPDATE' : ''}`, [id ?? letterId ?? ids]);
+            `SELECT d.*, IF(d.State='DRAFT', d.Confidential, ${privateDispatch('d')}) AS EffectivePrivacy${letterId ? ', ' + deliveryTimeSql + ' AS DeliveryTime' : ''} FROM MailDispatches d WHERE ${where}${visibility} AND (d.DeletedAt IS NULL${id ? ' OR d.' + restorable : ''}) ORDER BY Id DESC ${lock ? 'FOR UPDATE' : ''}`, [id ?? letterId ?? ids]);
         return rows.map(row => {
             if (letterId) {
                 row.SentAt = row.DeliveryTime;
                 delete row.DeliveryTime;
             }
+            row.Confidential = row.EffectivePrivacy;
+            delete row.EffectivePrivacy;
             return this.mapRowToModel(row);
         });
     }
@@ -95,8 +104,8 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
     async letter(id: number, box: Box, actor: Actor | null, conn?: Conn): Promise<Letter | undefined> {
         const rows = await ToolsDb.getQueryCallbackAsync(
             `SELECT l.Id id,l.IsOur isOur,l.Number number,l.Description description,l.Status status,l.GdFolderId folder,
-                l.GdDocumentId document,l.RelatedLetterNumber related,l.LastUpdated lastUpdated,
-                l.IncomingMailId incomingMailId,l.ResponseIKNumber responseNumber,l.ResponseDueDate responseDueDate,
+                l.GdDocumentId document,${letterReference(actor?.user, 'l.RelatedLetterNumber')} related,l.LastUpdated lastUpdated,
+                l.IncomingMailId incomingMailId,${letterReference(actor?.user, 'l.ResponseIKNumber')} responseNumber,l.ResponseDueDate responseDueDate,
                 l.CreationDate creationDate,l.RegistrationDate registrationDate,
                 (SELECT SignedGdFileId FROM DocumentSignatures WHERE SourceType='LETTER' AND LetterId=l.Id ORDER BY Id DESC LIMIT 1) signed
              FROM Letters l WHERE l.Id=? AND l.ProjectId=? AND (? IS NULL OR ? IN (${contracts}))
@@ -159,10 +168,10 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
         return rows.map(row => String(row.Address));
     }
 
-    async locations(source: number, mailbox: number, conn?: Conn) {
+    async locations(source: number, mailbox: number, conn?: Conn, user?: MailReader) {
         return (await ToolsDb.getQueryCallbackAsync(
-            `SELECT Direction direction,IncomingMailId sourceMailId,MailboxId mailboxId,Folder folder,CAST(UidValidity AS CHAR) uidValidity,Uid uid
-             FROM MailboxMessages WHERE ${activeLocationSql('?', '?')} ORDER BY (Direction='OUT') DESC,Id ${conn ? 'FOR UPDATE' : ''}`,
+            `SELECT ${privateMailId('MailboxMessages.IncomingMailId')} confidential,Direction direction,IncomingMailId sourceMailId,MailboxId mailboxId,Folder folder,CAST(UidValidity AS CHAR) uidValidity,Uid uid
+             FROM MailboxMessages WHERE ${activeLocationSql('?', '?')} AND ${visible(user, privateMailId('MailboxMessages.IncomingMailId'))} ORDER BY (Direction='OUT') DESC,Id ${conn ? 'FOR UPDATE' : ''}`,
             conn, [source, mailbox])) as Location[];
     }
     /** `role`: funkcja osoby w projekcie skrzynki; najpierw z umowy, której dotyczy mail, potem z umowy ENVI. */
@@ -220,10 +229,15 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
         return result.affectedRows;
     }
     async beginAttempt(conn: Conn, d: Dispatch, reused: boolean, note: string | null = null) {
+        // Przy ponowieniu klucz mógł już zostać przeniesiony przez scalenie.
+        const original = reused ? await attemptThreads(conn, [d.messageId!]) : [];
+        const thread = original[0]?.ThreadKey ?? (d.sourceMailId && (d.kind === 'REPLY' || d.kind === 'REPLY_ALL')
+            ? await lockMailThread(conn, d.sourceMailId) : d.messageId!);
         await conn.query(
-            `INSERT INTO MailDispatchAttempts (DispatchId,Attempt,MessageId,ReusedMessageId,ClaimedBy,ClaimedAt,ResolutionNote)
-             VALUES (?,?,?,?,?,UTC_TIMESTAMP(),?)`,
-            [d.id, d.attempt, reused ? null : d.messageId, reused ? d.messageId : null, d.claimedBy, note]);
+            `INSERT INTO MailDispatchAttempts (DispatchId,Attempt,MessageId,ReusedMessageId,ClaimedBy,ClaimedAt,ThreadKey,ResolutionNote)
+             VALUES (?,?,?,?,?,UTC_TIMESTAMP(),?,?)`,
+            [d.id, d.attempt, reused ? null : d.messageId, reused ? d.messageId : null, d.claimedBy, thread, note]);
+        if (d.confidential) await setThreadPrivacy(conn, thread, true, d.privacyChangedBy ?? d.claimedBy!);
     }
     async attempt(d: Dispatch, fields: object, conn?: Conn) {
         const [result] = await (conn ?? ToolsDb.pool).query<mysql.ResultSetHeader>(
@@ -246,6 +260,20 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
             'SELECT Outcome,SmtpResponse,AcceptedRecipients,RejectedRecipients FROM MailDispatchAttempts WHERE DispatchId=? AND Attempt=? FOR UPDATE',
             [d.id, d.attempt]);
         return rows[0];
+    }
+    async detachUpload(conn: Conn, id: number, uploadId: string) {
+        await conn.query('DELETE FROM MailDispatchUploads WHERE DispatchId=? AND UploadId=?', [id, uploadId]);
+    }
+    async uploadBytes(id: number, uploadId: string) {
+        const [rows] = await ToolsDb.pool.query<mysql.RowDataPacket[]>(
+            'SELECT Content FROM MailDispatchUploads WHERE DispatchId=? AND UploadId=? ORDER BY ChunkNumber', [id, uploadId]);
+        return Buffer.concat(rows.map(row => row.Content));
+    }
+    async storeUpload(conn: Conn, id: number, uploadId: string, bytes: Buffer) {
+        const size = 4 * 1024 * 1024;
+        for (let i = 0; i < bytes.length; i += size)
+            await conn.execute('INSERT INTO MailDispatchUploads (DispatchId,UploadId,ChunkNumber,Content) VALUES (?,?,?,?)',
+                [id, uploadId, i / size, bytes.subarray(i, i + size)]);
     }
     async raw(messageId: string, conn?: Conn) {
         const [rows] = await (conn ?? ToolsDb.pool).query<mysql.RowDataPacket[]>(
@@ -315,6 +343,7 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
         }
         await conn.query(`UPDATE Letters l JOIN MailDispatches d ON d.LetterId=l.Id
             SET l.IncomingMailId=? WHERE d.Id=? AND d.State='SENT' AND l.IncomingMailId IS NULL`, [mailId, d.id]);
+        await conn.query('DELETE FROM MailDispatchUploads WHERE DispatchId=?', [d.id]);
         await conn.query('DELETE FROM MailDispatchRaw WHERE MessageId=?', [d.messageId]);
         return true;
     }

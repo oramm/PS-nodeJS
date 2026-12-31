@@ -57,6 +57,10 @@ const ENVI_TAX_NUMBER_DIGITS = '7471917575';
 export const isEnviTaxNumber = (taxNumber: string | null | undefined): boolean =>
     (taxNumber ?? '').replace(/\D/g, '') === ENVI_TAX_NUMBER_DIGITS;
 
+/** Rola inspektora w zespole Inżyniera; nazwy ról są wpisywane ręcznie, stąd dopasowanie po słowie. Koordynator inspektorów nim nie jest. */
+const isInspectorRole = (group: string | null | undefined, name: string | null | undefined): boolean =>
+    group === 'Inżynier' && /inspektor/i.test(name ?? '') && !/koordynator/i.test(name ?? '');
+
 /** Limit pola `phone` listy personelu po stronie FIDmana (ZK-T10/T14). */
 const FIDMAN_PERSONNEL_PHONE_MAX = 25;
 
@@ -130,6 +134,8 @@ export type FidmanUserPayload = {
     phone?: string;
     systemRole: SystemRoleName | '';
     enabled: boolean;
+    /** true = inspektor z własną firmą (konto bez firmy, umowy z listy `inspectors`), false = osoba z ENVI, brak = bez zmiany. */
+    inspector?: boolean;
     /** EAG_FIN-5 / PE6: skrót osobistego klucza agenta SB; dokładany przy dostawie (withCurrentUserState), nie w kolejce. */
     sbAgentKeyHash?: string | null;
 };
@@ -361,6 +367,8 @@ export type FidmanPersonnelPayload = {
         /** Telefon komórkowy osoby - tylko przy roli ze zgodą (Roles.FidmanPhoneConsent), inaczej pola nie ma. */
         phone?: string;
     }[];
+    /** Inspektorzy z własnymi firmami: same numery osób, bez ich danych. Klucz pomijany, gdy nikogo nie ma. */
+    inspectors?: number[];
 };
 
 export type FidmanRoleScope = {
@@ -399,6 +407,22 @@ export async function findFidmanPersonnelContracts(
         .map((row) => row.Id as number))];
 }
 
+/** Role osób na umowie: jej własne i z całego projektu, bez worka drobnych zleceń. */
+const CONTRACT_ROLES = `FROM Contracts c
+         JOIN Roles r ON (r.ContractId = c.Id AND
+             (r.ProjectOurId IS NULL OR LEFT(r.ProjectOurId, 6) <> 'ROZNE.')) OR
+             (r.ContractId IS NULL AND r.ProjectOurId = c.ProjectOurId
+              AND LEFT(c.ProjectOurId, 6) <> 'ROZNE.')`;
+
+/** Czy osoba jest teraz inspektorem na tej umowie. Ta sama reguła, która wysyła listę do FIDmana. */
+export async function isContractInspector(contractId: number, personId: number): Promise<boolean> {
+    const roles = (await ToolsDb.getQueryCallbackAsync(
+        `SELECT r.GroupName AS groupName, r.Name AS name ${CONTRACT_ROLES} WHERE c.Id = ? AND r.PersonId = ?`,
+        undefined, [contractId, personId]
+    )) as { groupName: string | null; name: string | null }[];
+    return roles.some((role) => isInspectorRole(role.groupName, role.name));
+}
+
 /** Pełna migawka po zmianie roli; odczyty korzystają z połączenia transakcji. */
 export async function buildContractPersonnelPayload(
     contractId: number,
@@ -408,11 +432,7 @@ export async function buildContractPersonnelPayload(
         `SELECT r.PersonId, p.Name AS FirstName, p.Surname AS LastName,
                 p.Email, p.Cellphone, pa.SystemEmail AS LoginEmail, r.Name AS RoleName, r.GroupName,
                 r.FidmanPhoneConsent, e.TaxNumber AS EntityTaxNumber
-         FROM Contracts c
-         JOIN Roles r ON (r.ContractId = c.Id AND
-             (r.ProjectOurId IS NULL OR LEFT(r.ProjectOurId, 6) <> 'ROZNE.')) OR
-             (r.ContractId IS NULL AND r.ProjectOurId = c.ProjectOurId
-              AND LEFT(c.ProjectOurId, 6) <> 'ROZNE.')
+         ${CONTRACT_ROLES}
          JOIN Persons p ON p.Id = r.PersonId
          LEFT JOIN Entities e ON e.Id = p.EntityId
          LEFT JOIN PersonAccounts pa ON pa.PersonId = p.Id AND pa.IsActive = 1
@@ -420,10 +440,15 @@ export async function buildContractPersonnelPayload(
          ORDER BY (r.ContractId IS NULL), r.Id`, [contractId]
     );
     const personnel: FidmanPersonnelPayload['personnel'] = [];
+    const inspectors = new Set<number>();
     const seen = new Map<string, FidmanPersonnelPayload['personnel'][number]>();
     for (const row of rows as any[]) {
         // ZK-T3/T9: dane stron nigdy nie wychodzą z PS; osoba bez podmiotu albo spoza ENVI nie jedzie.
-        if (!isEnviTaxNumber(row.EntityTaxNumber)) continue;
+        // Inspektor z własną firmą dostaje dostęp do umowy samym numerem osoby.
+        if (!isEnviTaxNumber(row.EntityTaxNumber)) {
+            if (isInspectorRole(row.GroupName, row.RoleName)) inspectors.add(row.PersonId);
+            continue;
+        }
         const loginEmail = trimmedOrEmpty(row.LoginEmail);
         const cellphone = trimmedOrEmpty(row.Cellphone);
         // Za długi numer pominięty (nie przycinany): jedno złe pole odrzuciłoby całą listę, a obcięty numer wygląda na prawdziwy.
@@ -461,7 +486,10 @@ export async function buildContractPersonnelPayload(
         seen.set(key, entry);
         personnel.push(entry);
     }
-    return { kind: 'contract.personnel', payload: { legacyContractId: contractId, personnel } };
+    return { kind: 'contract.personnel', payload: {
+        legacyContractId: contractId, personnel,
+        ...(inspectors.size ? { inspectors: [...inspectors].sort((a, b) => a - b) } : {}),
+    } };
 }
 
 /**
@@ -805,7 +833,22 @@ export type FidmanUserSource = {
     systemRoleName?: string | null;
     /** PS Persons.Cellphone. */
     cellphone?: string | null;
+    /** NIP podmiotu osoby; undefined = nie odczytano. */
+    entityTaxNumber?: string | null;
+    /** Role osoby (nazwa i grupa) - z nich wynika, czy jest inspektorem. */
+    roles?: { group: string | null; name: string | null }[];
 };
+
+/**
+ * Znacznik inspektora dla FIDmana. Osoba spoza ENVI bez roli inspektora (np. od Zamawiającego) nie dostaje żadnego,
+ * tak samo osoba z inną rolą w zespole Inżyniera (koordynator, projektant): znacznik zwęziłby jej zwykłe konto.
+ */
+function inspectorFlag(source: FidmanUserSource): boolean | undefined {
+    if (source.entityTaxNumber === undefined) return undefined;
+    if (isEnviTaxNumber(source.entityTaxNumber)) return false;
+    const engineer = source.roles?.filter((role) => role.group === 'Inżynier') ?? [];
+    return engineer.length && engineer.every((role) => isInspectorRole(role.group, role.name)) ? true : undefined;
+}
 
 /**
  * Twarde limity strony przyjmującej (fidschm.users). Przekroczenie po stronie FIDmana to
@@ -919,6 +962,7 @@ export async function enqueueFidmanUserPush(
     const envelope = buildUserUpsert(source, enabled);
     // Jawna flaga kolejkuje FIN także bez konfiguracji, aby drainer mógł ponowić dostawę.
     if (recipient === 'fin') Object.assign(envelope.payload, { _recipient: 'fin' });
+    else if (inspectorFlag(source) !== undefined) Object.assign(envelope.payload, { inspector: inspectorFlag(source) });
     return enqueueRow(envelope, source.personId, conn);
 }
 
@@ -1311,6 +1355,17 @@ export async function enqueueFinUserRefresh(
     return enqueueFidmanUserPush(source, true, conn, recipient);
 }
 
+/** Rola inspektora nadana osobie z własną firmą, która ma już włączonego FIDmana: jej konto musi stać się kontem inspektora. */
+export async function enqueueFidmanInspectorRefresh(
+    conn: mysql.PoolConnection,
+    personId: number,
+    loadSource: (conn: mysql.PoolConnection, personId: number) => Promise<FidmanUserSource | undefined>,
+): Promise<number | undefined> {
+    const source = await loadSource(conn, personId);
+    if (!source || !inspectorFlag(source)) return undefined;
+    return enqueueFinUserRefresh(conn, personId, async () => source, 'fidman');
+}
+
 export async function tryDeliverAfterCommit(outboxId: number): Promise<void> {
     try {
         const rows = (await ToolsDb.getQueryCallbackAsync(
@@ -1357,6 +1412,8 @@ export function fidmanSkipReasonLabel(reason: string | null): string | null {
             return 'To ostatnie włączone konto administratora FIDmana — nie zostanie wyłączone.';
         case 'GOOGLE_EMAIL_TAKEN':
             return 'Ten adres Google należy już do innego konta w FIDmanie.';
+        case 'ACCOUNT_NOT_FOR_INSPECTOR':
+            return 'Konto z tym adresem należy w FIDmanie do innej firmy albo do administratora — FIDman nie zamienia go na konto inspektora.';
         // LMF wariant B: FIDman ma już nowszy komplet folderów umowy — starszy nie jest stosowany.
         case 'STALE_FOLDER_SET':
             return 'FIDman ma już nowszy komplet folderów tej umowy — starszy nie został zastosowany.';

@@ -1,3 +1,4 @@
+import { canReadConfidential } from '../mailboxes/mailboxAccessPolicy';
 import { NextFunction, Request, Response } from 'express';
 import { app } from '../index';
 import MailboxController from '../mailboxes/MailboxController';
@@ -10,7 +11,7 @@ import { id } from './TopicValidator';
 /** Osobę i to, czy pisze agent, bierzemy wyłącznie z sesji. */
 function actorOf(req: Request): Actor {
     const user = req.session?.userData;
-    if (!user?.enviId) throw new TopicError(403, 'Brak uprawnień do tego zasobu.');
+    if (!user?.enviId || !canReadConfidential(user.systemRoleName)) throw new TopicError(403, 'Brak uprawnień do tego zasobu.');
     return { personId: user.enviId, isByAgent: user.isPersonAgent === true || user.systemEmail === AGENT_SYSTEM_EMAIL };
 }
 

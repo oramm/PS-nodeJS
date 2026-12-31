@@ -12,10 +12,12 @@
 import { describe, it, expect, jest, beforeEach } from '@jest/globals';
 
 jest.mock('../../../tools/ToolsDb');
+import ToolsDb from '../../../tools/ToolsDb';
 
 import {
     buildUserUpsert,
     validateFidmanUserSource,
+    enqueueFidmanInspectorRefresh,
     enqueueFidmanUserPush,
     fidmanSkipReasonLabel,
     FIDMAN_USER_LIMITS,
@@ -185,6 +187,32 @@ describe('enqueueFidmanUserPush — wiersz outboxu w tej samej transakcji', () =
         });
     });
 
+    const [OUTSIDE, ENVI] = ['123-456-78-90', '747-191-75-75'];
+    const inspector = [{ group: 'Inżynier', name: 'Inspektor nadzoru' }];
+    it.each([
+        ['osoba z ENVI', { entityTaxNumber: ENVI, roles: inspector }, false],
+        ['własna firma i rola inspektora', { entityTaxNumber: OUTSIDE, roles: inspector }, true],
+        ['firma bez NIP-u i rola inspektora', { entityTaxNumber: null, roles: inspector }, true],
+        ['pracownik Zamawiającego', { entityTaxNumber: OUTSIDE, roles: [{ group: 'Zamawiający', name: 'Inspektor' }] }, undefined],
+        ['inspektor i koordynator', { entityTaxNumber: OUTSIDE, roles: [...inspector, { group: 'Inżynier', name: 'Kierownik zespołu' }] }, undefined],
+        ['koordynator inspektorów', { entityTaxNumber: OUTSIDE, roles: [{ group: 'Inżynier', name: 'Koordynator inspektorów' }] }, undefined],
+        ['inspektor także u Zamawiającego', { entityTaxNumber: OUTSIDE, roles: [...inspector, { group: 'Zamawiający', name: 'Doradca' }] }, true],
+        ['bez żadnej roli', { entityTaxNumber: OUTSIDE, roles: [] }, undefined],
+        ['firma nieodczytana', {}, undefined],
+    ] as const)('GLOS_INSPEKTORA-2: %s -> znacznik inspektora %s', async (_who, facts, expected) => {
+        const person = source(facts as Partial<FidmanUserSource>);
+        await enqueueFidmanUserPush(person, true, conn);
+        await enqueueFidmanUserPush(person, true, conn, 'fin');
+        const [fidman, fin] = conn.execute.mock.calls.map(([, params]: [string, any[]]) => JSON.parse(params[2]));
+        expect(fidman.inspector).toBe(expected);
+        expect(fin).not.toHaveProperty('inspector');
+        // Nadanie roli dosyła konto tylko inspektorowi z własną firmą.
+        conn.execute.mockClear();
+        (ToolsDb.getQueryCallbackAsync as jest.Mock).mockImplementation(async () => [{ flag: 1 }]);
+        await enqueueFidmanInspectorRefresh(conn, 5150, async () => person);
+        expect(conn.execute).toHaveBeenCalledTimes(expected === true ? 1 : 0);
+    });
+
     it('wyłączenie też idzie wierszem outboxu, nie osobną drogą', async () => {
         await enqueueFidmanUserPush(source(), false, conn);
         const params = conn.execute.mock.calls[0][1] as any[];
@@ -198,6 +226,7 @@ describe('fidmanSkipReasonLabel — powody pominięcia użytkownika po polsku', 
         'ENTITY_NOT_IN_FIDMAN',
         'LAST_STARTUP_USER',
         'GOOGLE_EMAIL_TAKEN',
+        'ACCOUNT_NOT_FOR_INSPECTOR',
     ])('%s ma własne zdanie, a nie „Nieznany powód"', (reason) => {
         const label = fidmanSkipReasonLabel(reason);
         expect(label).toBeTruthy();

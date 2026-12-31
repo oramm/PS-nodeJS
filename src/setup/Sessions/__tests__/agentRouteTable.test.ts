@@ -46,6 +46,9 @@ function expressRoutes(): Set<string> {
         }
     };
     collect(app._router.stack);
+    const { fidmanMail } = require('../../../letters/fidmanMail/router');
+    for (const layer of fidmanMail.stack) if (layer.route)
+        for (const method of Object.keys(layer.route.methods)) routes.add(method.toUpperCase() + ' /fidmanMail' + layer.route.path);
     return routes;
 }
 

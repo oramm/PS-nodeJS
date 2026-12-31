@@ -13,6 +13,11 @@ export const NO_PROJECT_MAIL_ROLES: SystemRoleName[] = [SystemRoleName.CONTRACT_
 /** Role, które mają każdą skrzynkę projektu i kontraktu oraz ogólnofirmowe "wszyscy pracownicy" (plan SKO, K1). */
 export const ALL_PROJECT_MAIL_ROLES: SystemRoleName[] = [SystemRoleName.ADMIN, SystemRoleName.ENVI_MANAGER, SystemRoleName.ENVI_EMPLOYEE];
 
+// Bezpośrednie hasło do IMAP albo bazy omijałoby kontrolę rozmowy w PS.
+export function canReadConfidential(role?: string | null): boolean {
+    return ALL_PROJECT_MAIL_ROLES.includes(role as SystemRoleName);
+}
+
 /** Właściciel skrzynki: projekt (contractId null) albo kontrakt; ogólnofirmowa = oba null. */
 export interface MailboxOwnerRow {
     code: string;
@@ -74,7 +79,7 @@ export function personMailboxes(
     manualCodes: string[],
     systemRoleName: string | null | undefined,
 ): PersonMailbox[] {
-    const allStaff = ALL_PROJECT_MAIL_ROLES.includes(systemRoleName as SystemRoleName);
+    const allStaff = canReadConfidential(systemRoleName);
     const byCode = new Map<string, PersonMailbox & { assigned: boolean; byRole: boolean }>();
     for (const row of rows) {
         const entry = byCode.get(row.code) ?? { code: row.code, address: row.address, source: 'manual' as const, assigned: false, byRole: false };
