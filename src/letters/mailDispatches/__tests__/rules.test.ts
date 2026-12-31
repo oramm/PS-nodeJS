@@ -50,7 +50,8 @@ test('przed SMTP limit biegnie od przejęcia, potem od rozpoczęcia transmisji',
 test('ostateczna koperta, limity, cytowanie, wątek', () => {
     const list = addresses('A <a@test.pl>, A@TEST.pl');
     expect(list).toHaveLength(1);
-    expect(() => addresses('zły adres')).toThrow();
+    expect(() => addresses('zły adres')).toThrow('„zły adres”');
+    expect(() => addresses('a@test.pl,biuro@firma.test. ')).toThrow('„biuro@firma.test.”');
     // Bez separatora Anna nie dostałaby maila, a nikt by o tym nie wiedział.
     expect(() => addresses("Anna anna@test.pl 'Dariusz' < > <dariusz@test.pl>")).toThrow('Oddziel adresy przecinkiem');
     expect(() => addresses('jan@test.pl ola@test.pl')).toThrow('Oddziel adresy przecinkiem');

@@ -2,6 +2,7 @@ import { NextFunction, Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import multer from 'multer';
+import { utf8FileNames } from '../../tools/uploadedNames';
 import { signingAssetsDir } from '../SigningAssets';
 import SigningJobsController, { SigningProgress } from './SigningJobsController';
 import SigningJobValidator from './SigningJobValidator';
@@ -171,6 +172,7 @@ export function registerSigningRoutes(
     const uploadMiddleware = multer({
         storage: multer.memoryStorage(),
         limits: { fileSize: MAX_UPLOAD_BYTES, files: 1 },
+        fileFilter: utf8FileNames,
     }).single('file');
 
     // ---------------------------------------------------------------- A. sesja

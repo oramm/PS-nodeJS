@@ -4,9 +4,10 @@ import { KsefController } from './KSeF';
 import { app } from '../index';
 import { Request, RequestHandler, Response } from 'express';
 import multer from 'multer';
+import { utf8FileNames } from '../tools/uploadedNames';
 
 // Middleware do parsowania plików
-const upload = multer({ storage: multer.memoryStorage() });
+const upload = multer({ storage: multer.memoryStorage(), fileFilter: utf8FileNames });
 const uploadSingleFile = upload.single('file') as unknown as RequestHandler;
 
 app.post('/invoices', salesInvoiceAccess('list'), async (req: Request, res: Response, next) => {

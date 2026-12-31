@@ -17,11 +17,12 @@ import {
     pinProjectFromDb,
 } from './letterWriteGuards';
 import multer from 'multer';
+import { utf8FileNames } from '../tools/uploadedNames';
 import ProjectScopeGuard from '../persons/projectAssignments/ProjectScopeGuard';
 import CorrespondenceController from './incomingMails/CorrespondenceController';
 
 // Middleware do parsowania plików
-const uploadLetters = multer({ storage: multer.memoryStorage() });
+const uploadLetters = multer({ storage: multer.memoryStorage(), fileFilter: utf8FileNames });
 
 app.post('/contractsLetters', async (req: Request, res: Response, next) => {
     try {
@@ -402,7 +403,7 @@ app.delete('/letter/:id', async (req: Request, res: Response, next) => {
     }
 });
 
-const upload = multer({ storage: multer.memoryStorage() });
+const upload = multer({ storage: multer.memoryStorage(), fileFilter: utf8FileNames });
 
 app.post(
   '/letters/analyze',

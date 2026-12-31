@@ -1,9 +1,10 @@
 import multer from 'multer';
+import { utf8FileNames } from '../tools/uploadedNames';
 import { Request, Response } from 'express';
 import LettersController from '../letters/LettersController';
 import { app } from '../index';
 
-const upload = multer({ storage: multer.memoryStorage() });
+const upload = multer({ storage: multer.memoryStorage(), fileFilter: utf8FileNames });
 
 app.post(
     '/ai/analyze-document',

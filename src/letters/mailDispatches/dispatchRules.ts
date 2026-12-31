@@ -65,7 +65,7 @@ export function addresses(input: string | Address[], exclude: Address[] = []): A
         const value = typeof a?.address === 'string' ? a.address.trim() : '';
         if (typeof name !== 'string' || /[\r\n\x00]/.test(name) || value.length > 254 ||
             !ADDRESS.test(value))
-            throw new DispatchError('Nieprawidłowy adres e-mail.');
+            throw new DispatchError(`Nieprawidłowy adres e-mail: „${`${name} ${value}`.trim().slice(0, 254)}”. Popraw go w wiadomości albo w kontaktach.`);
         // Bez separatora parser chowa adres jednej osoby w nazwie drugiej i mail do niej nie wychodzi.
         if (typeof input === 'string' && name.split(/[\s,;<>()"']+/).some(word => ADDRESS.test(word) && word.toLowerCase() !== value.toLowerCase()))
             throw new DispatchError(`Oddziel adresy przecinkiem: „${name} ${value}”.`);

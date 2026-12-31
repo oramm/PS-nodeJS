@@ -11,6 +11,7 @@ loadEnv();
 import './types/sessionTypes';
 import { keys } from './setup/Sessions/credentials';
 import multer from 'multer';
+import { utf8FileNames } from './tools/uploadedNames';
 import Tools from './tools/Tools';
 import ToolsDb from './tools/ToolsDb';
 import ToolsMail from './tools/ToolsMail';
@@ -52,7 +53,7 @@ declare global {
 }
 const port = process.env.PORT || 3000;
 const storage = multer.memoryStorage();
-export const upload = multer({ storage: storage }); // Użyj multer.memoryStorage()
+export const upload = multer({ storage: storage, fileFilter: utf8FileNames }); // Użyj multer.memoryStorage()
 
 const uri = process.env.MONGO_URI || keys.mongoDb.uri;
 const client = new MongoClient(uri);

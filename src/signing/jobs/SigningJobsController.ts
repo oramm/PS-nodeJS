@@ -5,6 +5,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import mysql from 'mysql2/promise';
 import ToolsDb from '../../tools/ToolsDb';
+import { utf8Name } from '../../tools/uploadedNames';
 import ProjectScopeGuard from '../../persons/projectAssignments/ProjectScopeGuard';
 import { ProjectScope } from '../../types/sessionTypes';
 import {
@@ -370,11 +371,10 @@ const isOwnSignedFileCopy = (name: string): boolean =>
 const hasSignedNameHint = (name: string): boolean =>
     /[-_](sig|podpisany)(?:_\d{8}-\d{6}(?:_\d+)?)?(?:\.pdf)?$/i.test(name);
 
-/** Nazwa pliku z przegladarki: multer oddaje ja jako latin1, a sciezka i znaki sterujace sa zbedne. */
+/** Nazwa pliku z przegladarki: sciezka i znaki sterujace sa zbedne. */
 function uploadedFileName(original: unknown): string | null {
     if (typeof original !== 'string' || original.length === 0) return null;
-    const utf8 = Buffer.from(original, 'latin1').toString('utf8');
-    const name = (utf8.includes('\uFFFD') ? original : utf8)
+    const name = utf8Name(original)
         .replace(/^.*[\\/]/, '')
         .replace(/[\u0000-\u001f]/g, '')
         .trim()
