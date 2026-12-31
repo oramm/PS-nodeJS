@@ -116,7 +116,7 @@ export default class RolesController extends BaseController<
                 oldRows.map((row) => row.Id), conn
             );
             scopes.push(...newRows as FidmanRoleScope[]);
-            return this.enqueuePersonnel(scopes, conn, item.personId);
+            return this.enqueuePersonnel(scopes, conn, item.personId, oldRows[0]?.PersonId);
         });
         for (const id of outboxIds) await tryDeliverAfterCommit(id);
         return item;
@@ -138,15 +138,17 @@ export default class RolesController extends BaseController<
         return { id: item.id };
     }
 
-    /** `personId`: osoba, której role się zmieniły (także po usunięciu drugiej roli); inspektorowi z własną firmą dosyłamy też konto. */
-    private static async enqueuePersonnel(scopes: FidmanRoleScope[], conn: mysql.PoolConnection, personId?: number | null): Promise<number[]> {
+    /** `personIds`: osoby, których role się zmieniły (także po utracie drugiej roli); inspektorowi z własną firmą dosyłamy też konto. */
+    private static async enqueuePersonnel(scopes: FidmanRoleScope[], conn: mysql.PoolConnection, ...personIds: (number | null | undefined)[]): Promise<number[]> {
         // Kopie ról projektu zbiorczego nie mogą rozwinąć worka drobnych zleceń.
         const ids = await enqueueFidmanPersonnelForRoles(scopes.filter((scope) =>
             !scope.ProjectOurId?.startsWith('ROZNE.')), conn);
-        const account = personId
-            ? await enqueueFidmanInspectorRefresh(conn, personId, (c, id) => new PersonRepository().getFidmanUserSourceInConn(c, id))
-            : undefined;
-        return account === undefined ? ids : [...ids, account];
+        for (const personId of new Set(personIds)) {
+            if (!personId) continue;
+            const account = await enqueueFidmanInspectorRefresh(conn, personId, (c, id) => new PersonRepository().getFidmanUserSourceInConn(c, id));
+            if (account !== undefined) ids.push(account);
+        }
+        return ids;
     }
 
     static validateRole(role: ContractRoleData | ProjectRoleData) {

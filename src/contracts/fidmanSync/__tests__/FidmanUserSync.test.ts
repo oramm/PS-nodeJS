@@ -197,6 +197,7 @@ describe('enqueueFidmanUserPush — wiersz outboxu w tej samej transakcji', () =
         ['inspektor i koordynator', { entityTaxNumber: OUTSIDE, roles: [...inspector, { group: 'Inżynier', name: 'Kierownik zespołu' }] }, undefined],
         ['koordynator inspektorów', { entityTaxNumber: OUTSIDE, roles: [{ group: 'Inżynier', name: 'Koordynator inspektorów' }] }, undefined],
         ['inspektor także u Zamawiającego', { entityTaxNumber: OUTSIDE, roles: [...inspector, { group: 'Zamawiający', name: 'Doradca' }] }, true],
+        ['bez żadnej roli', { entityTaxNumber: OUTSIDE, roles: [] }, undefined],
         ['firma nieodczytana', {}, undefined],
     ] as const)('GLOS_INSPEKTORA-2: %s -> znacznik inspektora %s', async (_who, facts, expected) => {
         const person = source(facts as Partial<FidmanUserSource>);

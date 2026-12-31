@@ -58,6 +58,11 @@ describe('WNM-2 transakcje ról', () => {
         expect((tryDeliverAfterCommit as jest.Mock).mock.calls.map(([id]) => id)).toEqual([101, 202]);
     });
 
+    it('zmiana osoby na roli odświeża konto nowej i poprzedniej osoby', async () => {
+        await RolesController.updateRole(role({ personId: 6 }));
+        expect((enqueueFidmanInspectorRefresh as jest.Mock).mock.calls.map(([, id]) => id)).toEqual([6, 5]);
+    });
+
     it('dodanie projektu zachowuje kopie PS i kolejkuje ich umowy', async () => {
         await RolesController.addNewRole(role({ _contract: undefined, _project: { ourId: 'PRJ.1' } }));
         expect(proto.addInDb).toHaveBeenCalledTimes(2);
