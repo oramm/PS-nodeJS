@@ -18,7 +18,7 @@ app.post(
             const personId = parsePositiveInt(req.params.personId, 'personId');
             if (!req.file) throw new Error('No file uploaded');
             const hint = typeof req.body?.hint === 'string' ? req.body.hint.trim() || undefined : undefined;
-            const result = await ToolsAI.analyzePersonProfile(req.file, hint);
+            const result = await ToolsAI.analyzePersonProfile(req.file, hint, req.session.userData?.enviId);
             res.send({
                 experiences: result.experiences,
                 educations: result.educations,

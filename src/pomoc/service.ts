@@ -7,9 +7,9 @@ import { runPomoc, ModelClient, PomocResult, DataTool } from '@envi/agent-server
 import { PomocInput } from './input';
 import { SessionTask } from '../types/sessionTypes';
 import { pomocUsageStore } from './store';
+import { AiUnavailable, chosenModel } from '../ai/aiTasks';
 import { AGENT_SYSTEM_EMAIL } from '../setup/Sessions/agentTokenAuth';
 
-export const POMOC_MODEL = 'claude-sonnet-5-5';
 export const POMOC_EFFORT = 'medium';
 
 export function createAnthropicClient(key: string, request: typeof fetch = fetch): ModelClient {
@@ -32,6 +32,7 @@ export interface PomocDependencies {
     readPolicy(token: string): Promise<ApiConfig>;
     client(key: string): ModelClient;
     store(): UsageStore;
+    model(): Promise<string>;
 }
 export const pomocDefaults: PomocDependencies = {
     env: process.env,
@@ -42,6 +43,7 @@ export const pomocDefaults: PomocDependencies = {
     })),
     client: createAnthropicClient,
     store: pomocUsageStore,
+    model: async () => (await chosenModel('HELP')).id,
 };
 
 export function pomocIdentity(req: Request, env = process.env): string | undefined {
@@ -84,10 +86,11 @@ export async function askPomoc(req: Request, input: PomocInput, dataTools: DataT
         const policy = await deps.readPolicy(access.token);
         const config = { ...policy, pomoc: { ...policy.pomoc!, users: [access.email] } };
         return await runPomoc({ ...input, client: deps.client(access.key), config, store: deps.store(),
-            user: access.email, model: POMOC_MODEL, effort: POMOC_EFFORT, system_name: 'PS ENVI',
+            user: access.email, model: await deps.model(), effort: POMOC_EFFORT, system_name: 'PS ENVI',
             system_version: access.version, code_dir: deps.codeDir, data_tools: dataTools,
             max_turns: 12, max_tokens: 8000, estimated_cost_per_call_usd: 0.5 });
-    } catch {
+    } catch (error) {
+        if (error instanceof AiUnavailable) return denied(error.message);
         // Szczegóły mogą zawierać klucze, politykę lub dane rozmowy.
         console.error('[pomoc] Nie udało się odczytać polityki, uzyskać odpowiedzi lub zapisać kosztu.');
         return denied('Nie udało się uzyskać odpowiedzi Pomocy lub zapisać kosztu. Spróbuj ponownie później.');

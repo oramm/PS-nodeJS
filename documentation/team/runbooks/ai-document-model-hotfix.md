@@ -4,6 +4,8 @@ Stan przygotowania: 2026-11-04. Baza: `origin/main`, commit
 `41fe84311bc1fea021f55c747031d9df374f0f6e`, po `git fetch origin main`.
 Galaz lokalna: `codex/ps-ai-model-20261104`.
 
+> 2027-01-01: modelu nie ustawia już zmienna `OPENAI_MODEL`. Wybiera się go w PS: Biuro, Administracja, „Modele AI” (`src/ai/aiTasks.ts`).
+
 ## Granice wydania
 
 Poprawka powstala w osobnym worktree, poniewaz glowny checkout zawiera zmiany

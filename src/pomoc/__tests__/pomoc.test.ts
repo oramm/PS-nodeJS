@@ -6,8 +6,9 @@ import { join } from 'path';
 import { tmpdir } from 'os';
 import { readApiPolicy } from '@envi/agent-server';
 import { registerPomocRoutes } from '../PomocRouters';
-import { pomocDefaults, POMOC_MODEL, createAnthropicClient, canReadPomocTask, askPomoc } from '../service';
+import { pomocDefaults, createAnthropicClient, canReadPomocTask, askPomoc } from '../service';
 import { createUsageStore } from '../store';
+import { AiUnavailable } from '../../ai/aiTasks';
 import { pomocDataTools } from '../data-tools';
 import { parsePomocInput } from '../input';
 import { pomocJson, pomocBodyError } from '../body';
@@ -27,6 +28,7 @@ jest.mock('../../setup/Sessions/ToolsGapi', () => ({ __esModule: true, default: 
 jest.mock('../../tools/ToolsGd', () => ({ __esModule: true, default: {} }));
 jest.mock('../../tools/ToolsMail', () => ({ __esModule: true, default: {} }));
 
+const POMOC_MODEL = 'claude-sonnet-5-5';
 let codeDir: string;
 let server: Server;
 let url: string;
@@ -34,7 +36,7 @@ let user: any;
 const execute = jest.fn();
 const create = jest.fn();
 const deps = { ...pomocDefaults, env: {} as NodeJS.ProcessEnv, codeDir: '',
-    readPolicy: jest.fn(), client: jest.fn(), store: () => createUsageStore({ execute } as any) };
+    readPolicy: jest.fn(), client: jest.fn(), store: () => createUsageStore({ execute } as any), model: jest.fn() };
 const input = { question: 'Jak dodać sprawę?', screen: { name: 'Sprawy', path: '/tasks' } };
 const serverSha = 'abc1234' + 'a'.repeat(33);
 const siteSha = 'def5678' + 'b'.repeat(33);
@@ -67,8 +69,9 @@ beforeEach(() => {
     deps.env = { POMOC_USERS: ' OSOBA@EXAMPLE.INVALID, druga@example.invalid ', POMOC_ANTHROPIC_API_KEY: 'atrapa', POMOC_CANON_TOKEN: 'atrapa-kanonu' };
     const policy = readApiPolicy({ api: { enabled: true, billing_day: 1, monthly_budget_usd: 100,
         kinds: [], users: [], pomoc: { enabled: true, monthly_budget_usd: 100, users: [], daily_questions_per_user: 100 },
-        prices_usd_per_mtok: { [POMOC_MODEL]: { input: 3, output: 15, cache_write: 3.75, cache_read: 0.3 } } } });
+        prices_usd_per_mtok: { [POMOC_MODEL]: { input: 3, output: 15, cache_write: 3.75, cache_read: 0.3 }, 'claude-sonnet-5-6': { input: 3, output: 15, cache_write: 3.75, cache_read: 0.3 } } } });
     deps.readPolicy.mockResolvedValue(policy);
+    deps.model.mockReset().mockResolvedValue(POMOC_MODEL);
     create.mockReset().mockResolvedValue({ model: POMOC_MODEL, content: [{ type: 'text', text: 'Wybierz Dodaj sprawę.' }], stop_reason: 'end_turn', usage: { input_tokens: 100, output_tokens: 20 } });
     deps.client.mockReturnValue({ messages: { create } });
     execute.mockReset().mockImplementation(async (sql: string) => sql.startsWith('SELECT') ? [[], []] : [{ affectedRows: 1 }, []]);
@@ -183,6 +186,18 @@ test('błąd zapisu kosztu nie zwraca udanej odpowiedzi', async () => {
     execute.mockImplementation(async (sql: string) => { if (sql.startsWith('INSERT')) throw new Error('atrapa awarii'); return [[], []]; });
     expect((await (await ask()).json()).decision).toBe('denied');
 });
+test('model wybiera się na ekranie „Modele AI”, a wyłączenie mówi osobie, co się stało', async () => {
+    deps.model.mockResolvedValueOnce('claude-sonnet-5-6');
+    create.mockResolvedValueOnce({ model: 'claude-sonnet-5-6', content: [{ type: 'text', text: 'Tak.' }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } });
+    const req = { session: { userData: user }, headers: {} } as any;
+    await askPomoc(req, { ...input, history: [] } as any, [], deps);
+    expect(create.mock.calls.at(-1)![0].model).toBe('claude-sonnet-5-6');
+    create.mockClear();
+    deps.model.mockRejectedValueOnce(new AiUnavailable('Czynność „Odpowiedzi w Pomocy” jest wyłączona.'));
+    expect(await askPomoc(req, { ...input, history: [] } as any, [], deps)).toMatchObject({ decision: 'denied', reason: expect.stringContaining('wyłączona') });
+    expect(create).not.toHaveBeenCalled();
+});
+
 test('błąd kanonu wyłącza model', async () => {
     deps.readPolicy.mockRejectedValue(new Error('atrapa awarii'));
     expect((await (await ask()).json()).decision).toBe('denied');

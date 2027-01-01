@@ -425,7 +425,7 @@ app.post(
     try {
       //console.log('After multer, file present?:', !!req.file, 'bytesRead after multer:', req.socket.bytesRead);
       if (!req.file) throw new Error("Nie załączono pliku do analizy.");
-      const analysisResult = await LettersController.analyzeDocument(req.file);
+      const analysisResult = await LettersController.analyzeDocument(req.file, req.session.userData?.enviId);
       res.send(analysisResult);
     } catch (error) {
       next(error);

@@ -1,4 +1,4 @@
-import OpenAI from 'openai';
+import { completeJson } from '../../ai/aiTasks';
 import ToolsAI from '../../tools/ToolsAI';
 
 /**
@@ -100,9 +100,7 @@ export function normalizeFields(aiResult: unknown): ReceiptFields {
     };
 }
 
-function buildPrompt(text: string): string {
-    return `
-Analizujesz tekst odczytany z paragonu albo faktury zakupowej polskiej firmy.
+const PROMPT = `Analizujesz tekst odczytany z paragonu albo faktury zakupowej polskiej firmy.
 Tekst pochodzi z OCR, wiec moze zawierac literowki i pociete wiersze.
 
 Zwroc obiekt JSON z dokladnie trzema polami:
@@ -117,13 +115,7 @@ Zasady bezwzglednie obowiazujace:
 - Nie wymyslaj zadnej wartosci. Czego nie ma w tekscie, to null.
 - Nie przeliczaj, nie zaokraglaj, nie poprawiaj kwot. Przepisz to, co widzisz.
 - Kwota bez groszy tez jest kwota (np. 50 to 50.00).
-
-Tekst:
----
-${text.substring(0, 4000)}
----
 `;
-}
 
 const EXAMPLES: Array<{ input: string; output: Record<string, unknown> }> = [
     {
@@ -142,7 +134,7 @@ const EXAMPLES: Array<{ input: string; output: Record<string, unknown> }> = [
 
 export default class ReceiptAnalyzer {
     /** Wolane przez kontroler: plik wchodzi, podpowiedzi wychodza. */
-    static async analyze(file: Express.Multer.File): Promise<ReceiptSuggestion> {
+    static async analyze(file: Express.Multer.File, readerId: number | null = null): Promise<ReceiptSuggestion> {
         const text = await ToolsAI.extractTextFromFile(file);
 
         if (!hasReceiptAnchors(text))
@@ -154,8 +146,9 @@ export default class ReceiptAnalyzer {
                     'Sprobuj zrobic zdjecie prosto z gory, w lepszym swietle - albo wpisz dane recznie.',
             };
 
-        const { aiResult, _model, _usage } = await this.askModel(text);
-        const fields = normalizeFields(aiResult);
+        const shown = EXAMPLES.map((example) => `Przykladowy tekst: ${example.input}\nOdpowiedz: ${JSON.stringify(example.output)}`).join('\n\n');
+        const { value, _model, _usage } = await completeJson('RECEIPT_READ', readerId, `${PROMPT}\n${shown}`, text.substring(0, 4000));
+        const fields = normalizeFields(value);
         const foundAnything =
             fields.grossAmount !== null ||
             fields.netAmount !== null ||
@@ -170,43 +163,5 @@ export default class ReceiptAnalyzer {
             _model,
             _usage,
         };
-    }
-
-    private static async askModel(text: string): Promise<{
-        aiResult: unknown;
-        _model?: string;
-        _usage?: {
-            promptTokens: number;
-            completionTokens: number;
-            totalTokens: number;
-        };
-    }> {
-        const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
-
-        const messages: any[] = [
-            {
-                role: 'system',
-                content:
-                    'Zwracaj tylko i wylacznie poprawny obiekt JSON, bez dodatkowego tekstu.',
-            },
-        ];
-        for (const example of EXAMPLES) {
-            messages.push({ role: 'user', content: `Przykladowy tekst: ${example.input}` });
-            messages.push({ role: 'assistant', content: JSON.stringify(example.output) });
-        }
-        messages.push({ role: 'user', content: buildPrompt(text) });
-
-        const completion = await ToolsAI.callOpenAiWithRetry(openai, {
-            model: process.env.OPENAI_MODEL ?? 'gpt-4o-mini',
-            messages,
-            temperature: 0,
-            response_format: { type: 'json_object' },
-        });
-
-        const content = completion?.choices?.[0]?.message?.content;
-        if (!content) throw new Error('Model nie zwrocil odpowiedzi');
-
-        const { _model, _usage } = ToolsAI.extractCompletionMeta(completion);
-        return { aiResult: JSON.parse(content), _model, _usage };
     }
 }

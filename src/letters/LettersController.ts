@@ -1514,8 +1514,8 @@ export default class LettersController extends BaseController<
      * @param file - plik przesłany przez multer (buffer)
      * @returns obiekt z polami { value, confidence } dla każdego rozpoznanego pola
      */
-    static async analyzeDocument(file: Express.Multer.File): Promise<any> {
-        const { aiResult, text, _model, _usage } = await ToolsAI.analyzeDocument(file);
+    static async analyzeDocument(file: Express.Multer.File, readerId: number | null = null): Promise<any> {
+        const { aiResult, text, _model, _usage } = await ToolsAI.analyzeDocument(file, readerId);
 
         // Normalize AI output into frontend-friendly schema:
         const normalizeValue = (v: any) => {

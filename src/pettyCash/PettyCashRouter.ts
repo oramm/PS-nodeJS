@@ -3,6 +3,7 @@ import { NextFunction, Request, Response } from 'express';
 import { app, upload } from '../index';
 import Setup from '../setup/Setup';
 import ReceiptAnalyzer from './documents/ReceiptAnalyzer';
+import { AiUnavailable } from '../ai/aiTasks';
 import { SystemRoleName } from '../types/sessionTypes';
 import PettyCashEntryController, {
     PettyCashError,
@@ -116,7 +117,7 @@ app.post(
                 res.status(400).json({ error: 'Brak pliku do analizy' });
                 return;
             }
-            res.json(await ReceiptAnalyzer.analyze(file));
+            res.json(await ReceiptAnalyzer.analyze(file, req.session.userData?.enviId));
         } catch (error) {
             // Nieobslugiwany format albo brak tesseracta to nie awaria wpisu - czlowiek
             // wpisuje dane recznie tak samo jak dotad.
@@ -126,7 +127,7 @@ app.post(
                 netAmount: null,
                 grossAmount: null,
                 recognized: false,
-                reason:
+                reason: error instanceof AiUnavailable ? `${error.message} Wpisz kwoty i numer recznie.` :
                     'Nie udalo sie odczytac tego pliku. Wpisz kwoty i numer recznie, ' +
                     'albo sprobuj z wyrazniejszym zdjeciem.',
             });

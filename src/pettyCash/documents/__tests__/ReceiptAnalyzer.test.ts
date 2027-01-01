@@ -1,4 +1,7 @@
-import {
+jest.mock('../../../ai/aiTasks', () => ({ completeJson: jest.fn() }));
+import { completeJson } from '../../../ai/aiTasks';
+import ToolsAI from '../../../tools/ToolsAI';
+import ReceiptAnalyzer, {
     hasReceiptAnchors,
     normalizeFields,
     parseAmount,
@@ -101,5 +104,15 @@ describe('normalizeFields - odpowiedz modelu w postaci nadajacej sie do formular
             netAmount: null,
             documentNumber: null,
         });
+    });
+});
+
+describe('analyze', () => {
+    it('czyta paragon modelem z ekranu „Modele AI”, z przykladami w poleceniu', async () => {
+        const text = 'SKLEP ABC\nSUMA PLN 4,50\nPARAGON FISKALNY';
+        jest.spyOn(ToolsAI, 'extractTextFromFile').mockResolvedValue(text);
+        jest.mocked(completeJson).mockResolvedValue({ value: { brutto: '4,50', netto: null, numer: null }, _model: 'm', _usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 } });
+        expect(await ReceiptAnalyzer.analyze({} as any, 8)).toMatchObject({ grossAmount: 4.5, recognized: true, _model: 'm' });
+        expect(completeJson).toHaveBeenCalledWith('RECEIPT_READ', 8, expect.stringMatching(/Nie przeliczaj[\s\S]*FV\/2026\/08\/123/), text);
     });
 });

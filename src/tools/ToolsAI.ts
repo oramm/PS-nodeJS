@@ -1,10 +1,10 @@
 import mammoth from 'mammoth';
-import OpenAI from 'openai';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { promisify } from 'util';
 import { execFile as execFileCb } from 'child_process';
+import { completeJson } from '../ai/aiTasks';
 const execFile = promisify(execFileCb);
 
 export type AiAnalyzeResult = any;
@@ -246,62 +246,17 @@ export default class ToolsAI {
     }
 
     /**
-     * Extract _model and _usage metadata from an OpenAI completion response
-     */
-    static extractCompletionMeta(completion: any): {
-        _model?: string;
-        _usage?: { promptTokens: number; completionTokens: number; totalTokens: number };
-    } {
-        const _model: string | undefined = completion?.model;
-        const rawUsage = completion?.usage;
-        const _usage = rawUsage
-            ? {
-                  promptTokens: rawUsage.prompt_tokens as number,
-                  completionTokens: rawUsage.completion_tokens as number,
-                  totalTokens: rawUsage.total_tokens as number,
-              }
-            : undefined;
-        return { _model, _usage };
-    }
-
-    /**
-     * Call OpenAI chat completion with retry on rate limits
-     */
-    static async callOpenAiWithRetry(
-        client: OpenAI,
-        payload: any,
-        maxAttempts = 3
-    ): Promise<any> {
-        let delay = 1000;
-        for (let i = 0; i < maxAttempts; i++) {
-            try {
-                return await client.chat.completions.create(payload);
-            } catch (err: any) {
-                const isRate =
-                    err?.status === 429 ||
-                    err?.code === 'insufficient_quota' ||
-                    err?.name === 'RateLimitError';
-                if (!isRate || i === maxAttempts - 1) throw err;
-                await new Promise((r) => setTimeout(r, delay));
-                delay *= 2;
-            }
-        }
-    }
-
-    /**
-     * High-level: extract text and analyze via OpenAI, returning parsed JSON
+     * High-level: extract text and analyze with the model chosen in „Modele AI”, returning parsed JSON
      */
     static async analyzeDocument(
-        file: Express.Multer.File
+        file: Express.Multer.File,
+        readerId: number | null = null,
     ): Promise<{ aiResult: AiAnalyzeResult; text: string; _model?: string; _usage?: { promptTokens: number; completionTokens: number; totalTokens: number } }> {
         const text = await this.extractTextFromFile(file);
-        // console.log('ToolsAI.analyzeDocument - text sent to AI:\n', text.substring(0, 2000));
         if (text.trim().length < 1)
             throw new Error('Empty document after extraction');
 
-        const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
-
-    const prompt = `
+        const prompt = `
             Jesteś asystentem biurowym w polskiej firmie. Twoim zadaniem jest precyzyjna analiza treści pisma urzędowego lub firmowego i zwrócenie danych w formacie JSON.
             Jeśli nie możesz znaleźć wartości w podanym tekście, ustaw tę wartość na null i NIE WYMYŚLAJ żadnych danych.
             Dla każdego pola oceń swoją pewność w skali: 3 (wysoka pewność), 2 (średnia), 1 (niska/nie znaleziono).
@@ -322,11 +277,6 @@ export default class ToolsAI {
               "responseDueDate": null,
               "senderNames": []
             }
-
-            Tekst do analizy (wcześniej wybierz pierwsze strony):
-            ---
-            ${text.substring(0, 2000)}
-            ---
         `;
 
         // few-shot examples to reduce hallucination
@@ -363,33 +313,8 @@ export default class ToolsAI {
             },
         ];
 
-        const messages: any[] = [
-            { role: 'system', content: 'Zwracaj tylko i wyłącznie poprawny obiekt JSON, bez dodatkowego tekstu.' },
-        ];
-        // include examples as assistant/user pairs
-        for (const ex of examples) {
-            messages.push({ role: 'user', content: `Przykładowy tekst: ${ex.input}` });
-            messages.push({ role: 'assistant', content: JSON.stringify(ex.output) });
-        }
-        messages.push({ role: 'user', content: prompt });
-
-        const model = process.env.OPENAI_MODEL ?? 'gpt-6-luna';
-        const payload = {
-            model,
-            messages,
-            // Luna supports temperature when reasoning is disabled.
-            ...(model === 'gpt-6-luna' ? { reasoning_effort: 'none' } : {}),
-            temperature: 1,
-            response_format: { type: 'json_object' },
-        };
-
-        const completion = await this.callOpenAiWithRetry(openai, payload, 3);
-        const responseContent = completion.choices?.[0]?.message?.content;
-        if (!responseContent) throw new Error('OpenAI returned empty response');
-
-        console.log('ToolsAI.analyzeDocument - AI response:\n', responseContent);
-        const aiResult = JSON.parse(responseContent);
-        const { _model, _usage } = this.extractCompletionMeta(completion);
+        const shown = examples.map((ex) => `Przykładowy tekst: ${ex.input}\nOdpowiedź: ${JSON.stringify(ex.output)}`).join('\n\n');
+        const { value: aiResult, _model, _usage } = await completeJson('LETTER_READ', readerId, `${prompt}\n${shown}`, text.substring(0, 2000));
         return { aiResult, text, _model, _usage };
     }
 
@@ -399,11 +324,10 @@ export default class ToolsAI {
     static async analyzePersonProfile(
         file: Express.Multer.File,
         hint?: string,
+        readerId: number | null = null,
     ): Promise<AiPersonProfileResult> {
         const text = await this.extractTextFromFile(file);
         if (text.trim().length < 1) throw new Error('Empty document after extraction');
-
-        const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
 
         const prompt = `
 Analizujesz CV i zwracasz JSON z trzema kluczami: experiences, educations, skills.
@@ -414,32 +338,9 @@ Struktura:
 - experiences: tablica obiektów { organizationName, positionName, description, dateFrom (YYYY-MM), dateTo (YYYY-MM lub null), isCurrent (bool) }
 - educations: tablica obiektów { schoolName, degreeName, fieldOfStudy, dateFrom (YYYY-MM), dateTo (YYYY-MM lub null) }
 - skills: tablica obiektów { skillName, levelCode (np. "basic"/"intermediate"/"advanced" lub null), yearsOfExperience (liczba lub null) }
-
-Tekst CV:
----
-${text.substring(0, 6000)}
----
         `.trim();
 
-        const payload = {
-            model: process.env.OPENAI_MODEL ?? 'gpt-4o-mini',
-            messages: [
-                {
-                    role: 'system' as const,
-                    content:
-                        'Zwracaj tylko i wyłącznie poprawny obiekt JSON, bez dodatkowego tekstu.',
-                },
-                { role: 'user' as const, content: prompt },
-            ],
-            temperature: 1,
-            response_format: { type: 'json_object' as const },
-        };
-
-        const completion = await this.callOpenAiWithRetry(openai, payload, 3);
-        const responseContent = completion.choices?.[0]?.message?.content;
-        if (!responseContent) throw new Error('OpenAI returned empty response');
-
-        const parsed = JSON.parse(responseContent);
+        const { value: parsed, _model, _usage } = await completeJson('CV_READ', readerId, prompt, text.substring(0, 6000));
 
         const normalizeDate = (d: unknown): string | undefined => {
             if (!d || typeof d !== 'string') return undefined;
@@ -480,8 +381,6 @@ ${text.substring(0, 6000)}
                               : undefined,
                   }))
             : [];
-
-        const { _model, _usage } = this.extractCompletionMeta(completion);
 
         return {
             experiences,

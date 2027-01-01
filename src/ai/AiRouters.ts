@@ -12,7 +12,7 @@ app.post(
     async (req: Request, res: Response, next: any) => {
         try {
             if (!req.file) throw new Error('Nie załączono pliku do analizy.');
-            const result = await LettersController.analyzeDocument(req.file);
+            const result = await LettersController.analyzeDocument(req.file, req.session.userData?.enviId);
             res.send(result);
         } catch (error) {
             next(error);
