@@ -18,6 +18,8 @@ it('styl: oddaje tylko zmienione wpisy, a zmiana liczby, jednostki albo przeczen
     expect(result).toEqual({ items: [{ id: 'a', text: 'Wykonawca dostarczy karty do 15.01.' }], rejected: 3 });
     const kept = async (before: string, after: string) => (await improveStyle([{ id: 'x', text: before }], says([{ n: 1, tekst: after }]))).items.length === 1;
     expect(await kept('roboty niezgodne z projektem', 'Roboty zgodne z projektem.')).toBe(false);
+    expect(await kept('roszczenie bezzasadne', 'Roszczenie zasadne.')).toBe(false);
+    expect(await kept('nie dostarczono kart, pilne', 'Dostarczono karty, niezwłoczne.')).toBe(false);
     expect(await kept('dokumentacja nie kompletna', 'Dokumentacja niekompletna.')).toBe(true);
     await expect(improveStyle(items, async () => 'nie umiem')).rejects.toThrow(/nie da się odczytać/);
 });

@@ -49,9 +49,9 @@ function rows(answer: string): Map<number, any> {
     } catch { /* niżej */ }
     throw new AiUnavailable('Model zwrócił odpowiedź, której nie da się odczytać. Spróbuj ponownie.');
 }
-// shortcut: liczy „nie” (także w „niezgodne”), „bez”, „brak”, „ani”; „odmawia” i podobne wyłapuje osoba, która widzi oba teksty.
+// shortcut: liczy „nie” i „bez” (także w „niezgodne”, „bezzasadne”), „brak”, „ani”; „odmawia” i podobne wyłapuje osoba, która widzi oba teksty.
 // „Nie” na początku słowa liczy się tak samo jak osobno, bo „nie kompletna” → „niekompletna” to poprawa pisowni.
-const denials = (value: string) => (value.toLowerCase().match(/(?<!\p{L})(?:nie|(?:bez|brak\p{L}*|ani)(?!\p{L}))/gu) ?? []).length;
+const denials = (value: string) => (value.toLowerCase().match(/(?<!\p{L})(?:nie(?!zwłoczn|zbędn|któr|(?:go|j|mu)(?!\p{L}))|bez|(?:brak\p{L}*|ani)(?!\p{L}))/gu) ?? []).length;
 
 type Ask = (system: string, text: string) => Promise<string>;
 
