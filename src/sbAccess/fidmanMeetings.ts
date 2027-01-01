@@ -15,10 +15,13 @@ export function meetingsRoleEnabled(role?: string | null): boolean {
     return process.env.FIDMAN_MEETINGS === '1' && enviRole(role);
 }
 
+interface PsCase { id: number; label: string; topics: string[] }
 interface Dependencies {
     enabled: (personId: number) => Promise<boolean>;
     target: () => { baseUrl?: string; token?: string };
     send: typeof fetch;
+    /** Sprawy umowy z tematami; numer umowy z FIDmana. */
+    cases: (fidmanContractId: number) => Promise<PsCase[]>;
 }
 
 export function fidmanMeetings(deps: Dependencies) {
@@ -36,12 +39,21 @@ export function fidmanMeetings(deps: Dependencies) {
             (meetingId === undefined ? writing : !UUID.test(meetingId))) return deny();
         if (writing && !(req.is('application/json') && exactKeys(req.body, ['scratchVersion', 'items'])))
             return fail(422, 'Wyślij JSON {scratchVersion, items}.');
-        const sent = writing ? JSON.stringify(req.body) : undefined;
-        if (sent && Buffer.byteLength(sent) > maxSent) return fail(413, 'Propozycje przekraczają 256 KiB.');
+        if (writing && Buffer.byteLength(JSON.stringify(req.body)) > maxSent) return fail(413, 'Propozycje przekraczają 256 KiB.');
         try {
             if (!(await deps.enabled(who.enviId))) return deny();
             const { baseUrl, token } = deps.target();
             if (!token || baseUrl?.replace(/\/$/, '') !== origin) throw new Error('config');
+            let sent: string | undefined;
+            if (writing) {
+                // FIDman nie zna spraw PS: numer musi być z tej umowy, a nazwę wpisuje PS, nie agent.
+                const items: { psCase?: { id?: unknown } | null }[] = Array.isArray(req.body.items) ? req.body.items : [];
+                const known = new Map<unknown, PsCase>(items.some((item) => item?.psCase) ? (await deps.cases(id)).map((c) => [c.id, c]) : []);
+                const reasons = items.flatMap((item, n) => (item?.psCase && !known.has(item.psCase.id) ? [`Pozycja ${n + 1}: nie ma takiej sprawy PS na tej umowie`] : []));
+                if (reasons.length) return fail(422, 'Popraw wskazane miejsca. Sprawy umowy są w psCases.', reasons.slice(0, 20));
+                for (const item of items) if (item?.psCase) item.psCase = { id: item.psCase.id, label: known.get(item.psCase.id)!.label } as { id: unknown };
+                sent = JSON.stringify(req.body);
+            }
             const upstream = await deps.send(`${origin}/api/ps-sync/meetings/${id}${meetingId ? '/' + meetingId : ''}`, {
                 ...(sent ? { method: 'POST', body: sent } : { method: 'GET' }),
                 redirect: 'error', signal: AbortSignal.timeout(25_000),
@@ -61,7 +73,7 @@ export function fidmanMeetings(deps: Dependencies) {
             const row = await readDocumentBody(upstream, maxRead);
             const keys = writing ? ['contractId', 'meetingId', 'saved'] : meetingId ? VIEW : ['contractId', 'meetings'];
             if (!exactKeys(row, keys) || row.contractId !== id || (meetingId && row.meetingId !== meetingId)) throw new Error('context');
-            return res.send(row);
+            return res.send(writing || !meetingId ? row : { ...row, psCases: await deps.cases(id) });
         } catch {
             return fail(503, writing ? 'Nie można potwierdzić zapisu propozycji. Najpierw odczytaj spotkanie i sprawdź openProposals.' : 'Nie udało się odczytać spotkania z FIDmana.');
         }

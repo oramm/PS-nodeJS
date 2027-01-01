@@ -1,6 +1,7 @@
 import { fidmanWorkspace, workspaceRoleEnabled } from '../../sbAccess/fidmanWorkspace';
 import { fidmanProcedure, procedureRoleEnabled } from '../../sbAccess/fidmanProcedure';
 import { fidmanMeetings, meetingsRoleEnabled } from '../../sbAccess/fidmanMeetings';
+import FidmanLettersRepository from '../../letters/FidmanLettersRepository';
 import { eagFidmanAccount } from '../../sbAccess/eagAccess';
 import { fidmanStart, nysaStartMode } from '../../sbAccess/fidmanStart';
 import { nysaContractLinked } from '../../sbAccess/FidmanStartRepository';
@@ -73,7 +74,7 @@ app.get('/fidmanProcedure/:contractId/documents/list/:offset', procedure);
 app.get('/fidmanProcedure/:contractId/documents/read/:fileId/:version/:offset', procedure);
 app.post('/fidmanProcedure/:contractId/start/proposals', procedure);
 
-const meetings = fidmanMeetings({ enabled: eagFidmanAccount, target: () => Setup.FidmanSync, send: (...args) => fetch(...args) });
+const meetings = fidmanMeetings({ enabled: eagFidmanAccount, target: () => Setup.FidmanSync, send: (...args) => fetch(...args), cases: (id) => FidmanLettersRepository.casesForAgent(id) });
 app.get('/fidmanMeetings/:contractId', meetings);
 app.get('/fidmanMeetings/:contractId/:meetingId', meetings);
 app.post('/fidmanMeetings/:contractId/:meetingId', meetings);

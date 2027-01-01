@@ -78,7 +78,7 @@ export default class FidmanLettersRepository {
     }
 
     /** Sprawy umowy do agendy spotkania w FIDmanie, z tematami, w których leżą. */
-    static async cases(q: CasesQuery) {
+    static async cases(q: Omit<CasesQuery, 'personId'>) {
         const contract = await ToolsDb.getQueryCallbackAsync('SELECT Id FROM Contracts WHERE Id = ? AND FidmanContractId = ?', undefined, [q.contractId, q.fidmanContractId]) as { Id: number }[];
         if (!contract.length) return undefined;
         const [cases, topics] = await Promise.all([
@@ -97,6 +97,13 @@ export default class FidmanLettersRepository {
             milestone: [c.milestoneType, (c.milestone?.trim().length ?? 0) > 1 && c.milestone!.trim()].filter(Boolean).join(' - ') || null,
             topics: topics.filter((t) => t.caseId === c.id).map((t) => ToolsDb.sqlToString(t.title)),
         }));
+    }
+
+    /** Te same sprawy dla agenta; opis jak w oknie „Powiąż punkt” w FIDmanie. */
+    static async casesForAgent(fidmanContractId: number) {
+        const [contract] = await ToolsDb.getQueryCallbackAsync('SELECT Id FROM Contracts WHERE FidmanContractId = ?', undefined, [fidmanContractId]) as { Id: number }[];
+        const cases = contract && await this.cases({ contractId: contract.Id, fidmanContractId });
+        return (cases ?? []).map(({ id, number, type, name, topics }) => ({ id, label: [number, type, name].filter(Boolean).join(' · ').slice(0, 400), topics })).filter((c) => c.label);
     }
 
     /** Wysyłki mailem bez szkiców. */
