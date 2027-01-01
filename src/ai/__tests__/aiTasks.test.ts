@@ -32,6 +32,11 @@ test('bez wyboru działa pierwszy model; wyłączenie, brak klucza, limit i wyco
     await expect(modelFor('TIDY')).rejects.toThrow(/nie jest jeszcze skonfigurowana/);
     spent = 10;
     await expect(modelFor('SPEECH')).rejects.toThrow(/limit/);
+    process.env.POMOC_ANTHROPIC_API_KEY = 'a';
+    setting = undefined;
+    await expect(modelFor('MEETING_CASES')).rejects.toThrow(/dla spotkań/);
+    const sums = query.mock.calls.map(([sql]) => sql).filter((sql) => /^SELECT COALESCE/.test(sql));
+    expect([sums.at(-2), sums.at(-1)]).toEqual([expect.stringContaining("Task NOT LIKE 'MEETING%'"), expect.stringContaining("Task LIKE 'MEETING%'")]);
 });
 
 test('koszt idzie do rejestru także wtedy, gdy model urwał odpowiedź', async () => {

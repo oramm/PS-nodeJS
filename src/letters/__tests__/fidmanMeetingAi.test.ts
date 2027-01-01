@@ -16,23 +16,25 @@ it('styl: oddaje tylko zmienione wpisy, a zmiana liczby, jednostki albo przeczen
         { n: 1, tekst: 'Wykonawca dostarczy karty do 15.01.' }, { n: 2, tekst: 'Termin wynosi 15 dni.' }, { n: 3, tekst: 'Zamawiający uznaje roszczenie.' }, { n: 4, tekst: 'Bez zmian.' },
     ]));
     expect(result).toEqual({ items: [{ id: 'a', text: 'Wykonawca dostarczy karty do 15.01.' }], rejected: 3 });
+    const kept = async (before: string, after: string) => (await improveStyle([{ id: 'x', text: before }], says([{ n: 1, tekst: after }]))).items.length === 1;
+    expect(await kept('roboty niezgodne z projektem', 'Roboty zgodne z projektem.')).toBe(false);
+    expect(await kept('dokumentacja nie kompletna', 'Dokumentacja niekompletna.')).toBe(true);
     await expect(improveStyle(items, async () => 'nie umiem')).rejects.toThrow(/nie da się odczytać/);
 });
 
 it('sprawy: numer spoza umowy nie przechodzi, a temat tylko dla sprawy bez tematu', async () => {
     const one = { number: 'S01', type: 'Zmiany', name: 'Aneks', milestone: 'Umowa' };
     const cases = [{ ...one, id: 5, topics: [] }, { ...one, id: 6, topics: ['Aneksy'] }];
-    const items = ['a', 'b', 'c', 'd'].map((id) => ({ id, text: 'punkt', caseId: 999 }));
+    const items = ['a', 'b', 'c', 'd', 'e'].map((id) => ({ id, text: 'punkt', caseId: 999 }));
     let sent = '';
     const { items: found } = await assignCases(items, cases, [{ id: 'z', title: 'Dojazd' }], ['Aneksy'], async (_system, data) => {
         sent = data;
-        return says([{ n: 1, sprawa: 5, temat: 1, powod: ' Dotyczy aneksu. ' }, { n: 2, sprawa: 6, temat: 1, powod: 'x' }, { n: 3, sprawa: 999, zagadnienie: 1, temat: 1, powod: 'x' }])();
+        return says([{ n: 1, sprawa: 5, temat: 1, powod: ' Dotyczy aneksu. ' }, { n: 2, sprawa: 6, temat: 1, powod: 'x' }, { n: 3, sprawa: null, zagadnienie: 1, temat: 1, powod: 'x' }, { n: 4, sprawa: 999 }])();
     });
     expect(found).toEqual([
         { id: 'a', case: { id: 5, label: 'S01 · Zmiany · Aneks' }, matterId: null, topic: 'Aneksy', why: 'Dotyczy aneksu.' },
         { id: 'b', case: { id: 6, label: 'S01 · Zmiany · Aneks' }, matterId: null, topic: null, why: 'x' },
         { id: 'c', case: null, matterId: 'z', topic: null, why: 'x' },
-        { id: 'd', case: null, matterId: null, topic: null, why: '' },
     ]);
     expect(sent).toContain('"obecna_sprawa":null');
 });

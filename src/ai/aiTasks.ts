@@ -26,9 +26,12 @@ export const AI_TASKS: Record<AiTask, { name: string; models: Model[] }> = {
     MEETING_CASES: { name: 'Przypisanie punktów spotkań do spraw (FIDman)', models: [SONNET, OPUS, HAIKU, LUNA] },
 };
 export const OFF = 'off';
-/** Wspólny limit czynności z tej listy; Pomoc ma własny. Po jego wyczerpaniu notatki działają dalej, tylko bez modelu. */
+/** Wspólny limit czynności z tej listy oprócz spotkań; Pomoc ma własny. Po jego wyczerpaniu notatki działają dalej, tylko bez modelu. */
 // shortcut: równoczesne wywołania mogą przekroczyć limit o swój koszt (po kilka centów); rezerwować koszt z góry, gdy dojdą drogie czynności.
 export const MONTHLY_LIMIT_USD = 10;
+/** Spotkania używają droższych modeli, więc mają osobny limit i nie zabiorą firmie dyktowania ani notatek. */
+export const MEETING_LIMIT_USD = 10;
+const forMeetings = (task: string) => task.startsWith('MEETING_');
 
 /** Czynność jest wyłączona, bez klucza albo po limicie: to stan do pokazania osobie, nie awaria. */
 export class AiUnavailable extends Error {}
@@ -47,14 +50,15 @@ const MONTH = "CreatedAt >= DATE_FORMAT(UTC_TIMESTAMP(), '%Y-%m-01')";
 export async function modelFor(task: AiTask): Promise<Model> {
     const [[setting], [spent]] = await Promise.all([
         q('SELECT Model AS model FROM AiTaskSettings WHERE Task = ?', [task]),
-        q(`SELECT COALESCE(SUM(CostUsd), 0) AS usd FROM AiUsage WHERE ${MONTH}`),
+        q(`SELECT COALESCE(SUM(CostUsd), 0) AS usd FROM AiUsage WHERE ${MONTH} AND Task ${forMeetings(task) ? '' : 'NOT '}LIKE 'MEETING%'`),
     ]);
     const { name, models } = AI_TASKS[task];
     // Model wycofany z listy nie może po cichu przejść na innego dostawcę.
     const model = setting ? models.find((item) => item.id === setting.model) : models[0];
     if (!model) throw new AiUnavailable(`Czynność „${name}” jest wyłączona.`);
     if (!keyOf(model.provider)) throw new AiUnavailable(`Czynność „${name}” nie jest jeszcze skonfigurowana na serwerze.`);
-    if (Number(spent.usd) >= MONTHLY_LIMIT_USD) throw new AiUnavailable('Miesięczny limit kosztów modeli AI jest wyczerpany.');
+    if (Number(spent.usd) >= (forMeetings(task) ? MEETING_LIMIT_USD : MONTHLY_LIMIT_USD))
+        throw new AiUnavailable(`Miesięczny limit kosztów modeli AI${forMeetings(task) ? ' dla spotkań' : ''} jest wyczerpany.`);
     return model;
 }
 
@@ -79,10 +83,12 @@ export async function complete(task: AiTask, personId: number | null, system: st
     const model = await modelFor(task);
     // Dobór sprawy wymaga namysłu, więc tu myślenie zostaje włączone w każdym modelu.
     const thinks = task === 'MEETING_CASES' || ('thinks' in model && model.thinks);
-    const max = (thinks ? 8000 : 1000) + text.length;
+    const max = Math.min((thinks ? 8000 : 1000) + text.length, 32_000);
+    // Na spotkania czeka FIDman, najwyżej 29 s: późniejszy wynik byłby zapłacony i stracony.
+    const timeout = forMeetings(task) ? 27_000 : 60_000;
     let answer: string | undefined, input = 0, output = 0, finished: boolean;
     if (model.provider === 'anthropic') {
-        const result: any = await createAnthropicClient(keyOf('anthropic')!).messages.create({
+        const result: any = await createAnthropicClient(keyOf('anthropic')!, (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(timeout) })).messages.create({
             model: model.id, max_tokens: max, ...(!thinks && { thinking: { type: 'disabled' } }), output_config: { effort: 'low' },
             system, messages: [{ role: 'user', content: text }],
         } as any);
@@ -90,7 +96,7 @@ export async function complete(task: AiTask, personId: number | null, system: st
         ({ input_tokens: input = 0, output_tokens: output = 0 } = result.usage ?? {});
         finished = result.stop_reason === 'end_turn';
     } else {
-        const client = new OpenAI({ apiKey: keyOf('openai'), maxRetries: 0, timeout: 60_000 });
+        const client = new OpenAI({ apiKey: keyOf('openai'), maxRetries: 0, timeout });
         const result = await client.chat.completions.create({
             model: model.id, max_completion_tokens: max, reasoning_effort: (thinks ? 'low' : 'none') as any, store: false,
             messages: [{ role: 'system', content: system }, { role: 'user', content: text }],
@@ -110,9 +116,10 @@ export async function aiOverview() {
            FROM AiTaskSettings s LEFT JOIN Persons p ON p.Id = s.ChangedBy`),
         q(`SELECT Task AS task, COUNT(*) AS uses, SUM(CostUsd) AS usd FROM AiUsage WHERE ${MONTH} GROUP BY Task`),
     ]);
+    const spent = (meetings: boolean) => usage.reduce((sum: number, row: any) => sum + (forMeetings(row.task) === meetings ? Number(row.usd) : 0), 0);
     return {
-        limitUsd: MONTHLY_LIMIT_USD,
-        spentUsd: usage.reduce((sum: number, row: any) => sum + Number(row.usd), 0),
+        limitUsd: MONTHLY_LIMIT_USD, spentUsd: spent(false),
+        meetingLimitUsd: MEETING_LIMIT_USD, meetingSpentUsd: spent(true),
         tasks: (Object.keys(AI_TASKS) as AiTask[]).map((task) => {
             const { name, models } = AI_TASKS[task];
             const setting = settings.find((row: any) => row.task === task);
