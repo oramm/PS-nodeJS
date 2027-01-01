@@ -123,14 +123,14 @@ export async function feedCandidates(user: UserData, scope: ProjectScope | undef
         ${pilot.length ? ['LetterId', 'RegardingLetterId', 'RepliesToLetterId'].flatMap(field => [field, 'Trash' + field])
             .map(field => `UNION SELECT ${field} FROM MailDispatches WHERE ${field} IS NOT NULL`).join(' ') : ''}
     )`, letters('linkedLetters', 'JOIN pointed ON pointed.Id=Letters.Id'));
-    // Koperta stoi w wierszu swojego pisma, więc numer drugiego pisma z tej samej koperty nie może jej znaleźć.
-    // `letters` ma też pisma z pozostałych wiadomości rozmowy; po ich numerach też się szuka. Pozostałe kolumny liczą tylko własne powiązania maila.
+    // Koperta stoi w wierszu swojego pisma, więc numer innego pisma z tego maila albo rozmowy nie może jej znaleźć: pokazałby nie to pismo.
+    // `letters` ma też pisma z pozostałych wiadomości rozmowy; po ich numerach szuka się pozostałych maili. Inne kolumny liczą tylko własne powiązania maila.
     const envelope = 'k.mailId=im.Id AND k.mailId<=>l.envelope', other = 'k.mailId=im.Id AND NOT (k.mailId<=>l.envelope)';
     // Kolejność złączeń stała: przy 3 tys. maili ta wybierana przez bazę była do trzech razy wolniejsza.
     if (ids.length) ctes.push(`mailLinks AS (
         SELECT im.Id, MAX(IF(${envelope},l.hit,NULL)) hit, MAX(${envelope}) carried,
             MAX(${other}) linked, MIN(IF(${other},l.contractId,NULL)) contractId,
-            GROUP_CONCAT(IF(${envelope},NULL,CONCAT_WS(' ',l.Number,l.Description)) SEPARATOR ' ') txt,
+            IF(MAX(${envelope}),NULL,GROUP_CONCAT(CONCAT_WS(' ',l.Number,l.Description) SEPARATOR ' ')) txt,
             CONCAT('[',GROUP_CONCAT(JSON_OBJECT('id',l.Id,'number',l.Number,'mailId',k.mailId,'role',k.role)),']') letters
         FROM linkedLetters l STRAIGHT_JOIN (${threadLinksSql}) k ON k.letterId=l.Id STRAIGHT_JOIN IncomingMails im ON ${threadOf('im')}=k.threadKey GROUP BY im.Id
     )`);

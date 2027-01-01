@@ -79,6 +79,15 @@ const defaultDeps = (): CorrespondenceDeps => ({
 });
 
 /** Odczyt poczty projektów i przypisania maili do pism i spraw (POCZTA_PROJEKTU-2). IMAP tylko do odczytu. */
+/** Całą transakcję można powtórzyć, bo baza już ją cofnęła. */
+async function retryLocked<T>(work: () => Promise<T>): Promise<T> {
+    for (let attempt = 1; ; attempt++) {
+        try { return await work(); } catch (error: any) {
+            if (attempt >= 3 || !['ER_LOCK_DEADLOCK', 'ER_LOCK_WAIT_TIMEOUT'].includes(error?.code)) throw error;
+        }
+    }
+}
+
 export default class CorrespondenceController {
     constructor(private readonly deps: CorrespondenceDeps = defaultDeps()) {}
 
@@ -159,19 +168,13 @@ export default class CorrespondenceController {
         if (typeof value !== 'boolean') throw new CorrespondenceError('Wybierz stan poufności.', 400);
         if (!canReadConfidential(user.systemRoleName)) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
         const readable = await this.deps.readableMailboxIds(user);
-        for (let attempt = 1; ; attempt++) {
-            try {
-                await this.deps.transaction(async conn => {
-                    const account = await new SbAccessRepository().getPersonAccount(user.enviId, conn);
-                    if (!account?.isActive || !canReadConfidential(account.systemRoleName)
-                        || !await this.deps.repo.setConfidential(conn, id, readable, user.enviId, value))
-                        throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
-                });
-                return { confidential: value };
-            } catch (error: any) {
-                if (attempt >= 3 || !['ER_LOCK_DEADLOCK', 'ER_LOCK_WAIT_TIMEOUT'].includes(error?.code)) throw error;
-            }
-        }
+        await retryLocked(() => this.deps.transaction(async conn => {
+            const account = await new SbAccessRepository().getPersonAccount(user.enviId, conn);
+            if (!account?.isActive || !canReadConfidential(account.systemRoleName)
+                || !await this.deps.repo.setConfidential(conn, id, readable, user.enviId, value))
+                throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
+        }));
+        return { confidential: value };
     }
 
     async setHidden(user: UserData, id: number, hidden: boolean) {
@@ -406,7 +409,7 @@ export default class CorrespondenceController {
         const readable = await this.deps.readableMailboxIds(user);
         if (!(await repo.visibleMessage(id, readable, 'history', user))) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
         await this.requireLetter(letterId, user, scope);
-        return withMutableLetter(letterId, (lock, state) => this.deps.transaction(async conn => {
+        return withMutableLetter(letterId, (lock, state) => retryLocked(() => this.deps.transaction(async conn => {
             await this.requireLetter(letterId, user, scope, conn);
             const mails = await repo.mailsOfLetter(letterId, conn);
             const carries = !unlink && role === 'CARRIES';
@@ -423,7 +426,7 @@ export default class CorrespondenceController {
             }
             if (!unlink) await repo.linkLetter(letterId, id, role, user!.enviId, conn);
             return { id, letterId, linked: !unlink };
-        }, lock));
+        }, lock)));
     }
     static setLetter(user: UserData | undefined, scope: ProjectScope | undefined, id: number, body: unknown) {
         return this.shared.setLetter(user, scope, id, body);

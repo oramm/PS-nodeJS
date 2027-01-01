@@ -364,6 +364,9 @@ async function main() {
             await link(20, envelope, 'CARRIES'); // starszy mail (niższy numer) dopisany później nie zostaje kopertą
             assert.deepEqual(await mailsOfLetter(conn, 20), [again, envelope]);
             assert.equal((await about(20))[0], again);
+            await letter(24, passedAnswer); // drugie pismo w rozmowie o piśmie 20
+            const letters20 = (await list({ filter: 'LETTERS', searchText: number }, staffUser)).map(row => row.key);
+            assert.deepEqual(letters20, ['letter:20'], 'szukanie numeru nie pokazuje innego pisma z tej samej rozmowy');
             await conn.query('UPDATE MailboxMessages SET DeletedAt=UTC_TIMESTAMP() WHERE IncomingMailId IN (?)', [[envelope, passed]]);
             assert.deepEqual((await about(20, staffUser))[1], { [envelope]: 'CARRIES', [answer]: 'THREAD', [passedAnswer]: 'THREAD' }, 'skasowany mail z pismem zostaje przy piśmie, skasowany mail o piśmie znika');
             console.log('SQL OK — wymiana maili przy piśmie, na liście, w temacie i w FIDmanie');

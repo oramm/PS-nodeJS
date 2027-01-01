@@ -427,6 +427,16 @@ describe('CorrespondenceController', () => {
         expect(repo.linkLetter).not.toHaveBeenCalled();
     });
 
+    test('powiązanie z pismem ponawia się po zakleszczeniu', async () => {
+        const locked = () => { throw Object.assign(new Error('x'), { code: 'ER_LOCK_DEADLOCK' }); };
+        repo.linkLetter.mockImplementationOnce(locked).mockImplementationOnce(locked);
+        await expect(controller.setLetter(u, undefined, 3, { letterId: 8 })).resolves.toMatchObject({ linked: true });
+        expect(repo.linkLetter).toHaveBeenCalledTimes(3);
+        repo.linkLetter.mockImplementation(locked);
+        await expect(controller.setLetter(u, undefined, 3, { letterId: 8 })).rejects.toMatchObject({ code: 'ER_LOCK_DEADLOCK' });
+        expect(repo.linkLetter).toHaveBeenCalledTimes(6);
+    });
+
     test('edycja pisma nie podmienia maila po cichu', async () => {
         repo.mailReadable.mockResolvedValue(true);
         repo.mailsOfLetter.mockResolvedValue([2, 4]);
