@@ -92,7 +92,7 @@ test('ekran nie dostaje kluczy, a wybór spoza listy nie przechodzi', async () =
     expect(overview.tasks.map(({ task, model }) => [task, model])).toEqual([['SPEECH', 'gpt-transcribe'], ['TIDY', 'claude-haiku-5-5'], ['CONTACTS', 'claude-haiku-5-5'],
         ['LETTER_READ', 'gpt-6-luna'], ['RECEIPT_READ', 'gpt-6-luna'], ['CV_READ', 'gpt-6-luna'],
         ['MEETING_STYLE', 'claude-haiku-5-5'], ['MEETING_CASES', 'claude-sonnet-5-6'], ['HELP', 'claude-sonnet-5-5']]);
-    expect(overview.tasks[1].models[0]).toEqual({ id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', ready: true });
+    expect(overview.tasks[1].models[0]).toEqual({ id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', provider: 'Anthropic', ready: true });
     query.mockClear();
     // Klauzule informacyjne wymieniają przy dokumentach tylko OpenAI.
     for (const [task, model] of [['CV_READ', 'claude-haiku-5-5'], ['LETTER_READ', 'claude-haiku-5-5'], ['RECEIPT_READ', 'claude-haiku-5-5'], ['TIDY', 'gpt-transcribe'], ['constructor', 'off'], ['SPEECH', undefined]]) expect(await chooseModel(task!, model, 8)).toBe(false);

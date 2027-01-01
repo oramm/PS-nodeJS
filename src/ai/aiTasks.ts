@@ -167,7 +167,7 @@ export async function aiOverview() {
             return {
                 task, name, group: task === 'HELP' ? 'HELP' : forMeetings(task) ? 'MEETING' : 'PS', model: setting?.model ?? models[0].id, changedBy: setting?.changedBy ?? null, changedAt: setting?.changedAt ?? null,
                 uses: Number(used?.uses ?? 0), usd: Number(used?.usd ?? 0),
-                models: models.map(({ id, label, provider }) => ({ id, label, ready: !!keyOf(provider) })),
+                models: models.map(({ id, label, provider }) => ({ id, label, provider: provider === 'openai' ? 'OpenAI' : 'Anthropic', ready: !!keyOf(provider) })),
             };
         }),
     };
