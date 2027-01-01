@@ -43,6 +43,15 @@ test('koszt idzie do rejestru także wtedy, gdy model urwał odpowiedź', async 
     expect(query.mock.calls.pop()![0]).toMatch(/^INSERT INTO AiUsage/);
 });
 
+test('Sonnet i Opus nie dostają wyłączenia myślenia, bo API je odrzuca', async () => {
+    create.mockResolvedValue({ content: [{ type: 'thinking' }, { type: 'text', text: '[]' }], stop_reason: 'end_turn', usage: {} } as never);
+    await complete('MEETING_CASES', 8, 's', 't');
+    await complete('MEETING_STYLE', 8, 's', 't');
+    setting = 'claude-opus-5-6';
+    await complete('MEETING_STYLE', 8, 's', 't');
+    expect(create.mock.calls.map(([sent]: any) => [sent.model, sent.thinking?.type])).toEqual([['claude-sonnet-5-6', undefined], ['claude-haiku-5-5', 'disabled'], ['claude-opus-5-6', undefined]]);
+});
+
 test('brak środków u dostawcy to komunikat dla osoby, a inna awaria zostaje awarią do ponowienia', async () => {
     mockTranscribe.mockRejectedValueOnce(Object.assign(new Error('429'), { status: 429, type: 'insufficient_quota' }));
     await expect(transcribe(Buffer.from('x'), 'webm', 8)).rejects.toThrow(/skończyły się środki/);
@@ -53,7 +62,8 @@ test('brak środków u dostawcy to komunikat dla osoby, a inna awaria zostaje aw
 
 test('ekran nie dostaje kluczy, a wybór spoza listy nie przechodzi', async () => {
     const overview = await aiOverview();
-    expect(overview.tasks.map(({ task, model }) => [task, model])).toEqual([['SPEECH', 'gpt-transcribe'], ['TIDY', 'claude-haiku-5-5'], ['CONTACTS', 'claude-haiku-5-5']]);
+    expect(overview.tasks.map(({ task, model }) => [task, model])).toEqual([['SPEECH', 'gpt-transcribe'], ['TIDY', 'claude-haiku-5-5'], ['CONTACTS', 'claude-haiku-5-5'],
+        ['MEETING_STYLE', 'claude-haiku-5-5'], ['MEETING_CASES', 'claude-sonnet-5-6']]);
     expect(overview.tasks[1].models[0]).toEqual({ id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', ready: true });
     query.mockClear();
     for (const [task, model] of [['TIDY', 'gpt-transcribe'], ['constructor', 'off'], ['SPEECH', undefined]]) expect(await chooseModel(task!, model, 8)).toBe(false);

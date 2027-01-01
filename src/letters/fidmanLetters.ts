@@ -62,7 +62,7 @@ async function describe(ids: number[], q: LettersQuery, systemRoleName: SystemRo
     });
 }
 
-async function role(personId: number) {
+export async function role(personId: number) {
     const account = await FidmanLettersRepository.account(personId);
     return account?.active === 1 && account.fidman === 1 && canReadConfidential(account.role) ? account.role : undefined;
 }
@@ -106,6 +106,6 @@ const cases: RequestHandler = async (req, res) => {
     }
 };
 
-const invalidJson: ErrorRequestHandler = (_error, _req, res, _next) => { res.status(400).end(); };
+export const invalidJson: ErrorRequestHandler = (_error, _req, res, _next) => { res.status(400).end(); };
 export const fidmanLetters = [fidmanAuth('FIDMAN_LETTERS_TOKEN'), express.json({ limit: '4kb' }), list, invalidJson];
 export const fidmanCases = [fidmanAuth('FIDMAN_LETTERS_TOKEN'), express.json({ limit: '4kb' }), cases, invalidJson];

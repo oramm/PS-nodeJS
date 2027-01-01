@@ -3,19 +3,27 @@ import { createAnthropicClient } from '../pomoc/service';
 import ToolsDb from '../tools/ToolsDb';
 
 /** Ceny w USD z cenników dostawców (2026-12-27): `minute` za minutę nagrania, `input` i `output` za milion tokenów. */
-type Model = { id: string; label: string; provider: 'openai' | 'anthropic' } & ({ minute: number } | { input: number; output: number });
-export type AiTask = 'SPEECH' | 'TIDY' | 'CONTACTS';
+type Model = { id: string; label: string; provider: 'openai' | 'anthropic' } & ({ minute: number } | {
+    input: number; output: number;
+    /** Myślenia nie da się wyłączyć (API odrzuca `disabled`); zużywa ono limit odpowiedzi. */
+    thinks?: true;
+});
+export type AiTask = 'SPEECH' | 'TIDY' | 'CONTACTS' | 'MEETING_STYLE' | 'MEETING_CASES';
 
-const TEXT_MODELS: Model[] = [
-    { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', provider: 'anthropic', input: 0.1, output: 0.5 },
-    { id: 'gpt-6-luna', label: 'OpenAI GPT-6 Luna', provider: 'openai', input: 0.1, output: 0.5 },
-];
+const HAIKU: Model = { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', provider: 'anthropic', input: 0.1, output: 0.5 };
+const LUNA: Model = { id: 'gpt-6-luna', label: 'OpenAI GPT-6 Luna', provider: 'openai', input: 0.1, output: 0.5 };
+const SONNET: Model = { id: 'claude-sonnet-5-6', label: 'Claude Sonnet 5.6', provider: 'anthropic', input: 2, output: 10, thinks: true };
+const OPUS: Model = { id: 'claude-opus-5-6', label: 'Claude Opus 5.6', provider: 'anthropic', input: 4, output: 20, thinks: true };
+const TEXT_MODELS = [HAIKU, LUNA];
 
 /** Pierwszy model czynności działa, dopóki nikt nie wybierze innego. Claude przez API nie przyjmuje nagrań. */
 export const AI_TASKS: Record<AiTask, { name: string; models: Model[] }> = {
     SPEECH: { name: 'Głos na tekst', models: [{ id: 'gpt-transcribe', label: 'OpenAI (gpt-transcribe)', provider: 'openai', minute: 0.0045 }] },
     TIDY: { name: 'Porządkowanie notatek', models: TEXT_MODELS },
     CONTACTS: { name: 'Kontakty ze stopek maili', models: TEXT_MODELS },
+    MEETING_STYLE: { name: 'Stylistyka notatek ze spotkań (FIDman)', models: [HAIKU, LUNA, SONNET, OPUS] },
+    // Pomiar 2027-01-01 na 60 prawdziwych pismach i 155 sprawach: Haiku często nie wskazywał sprawy, a Luna zgadywała.
+    MEETING_CASES: { name: 'Przypisanie punktów spotkań do spraw (FIDman)', models: [SONNET, OPUS, HAIKU, LUNA] },
 };
 export const OFF = 'off';
 /** Wspólny limit czynności z tej listy; Pomoc ma własny. Po jego wyczerpaniu notatki działają dalej, tylko bez modelu. */
@@ -69,11 +77,13 @@ export async function transcribe(audio: Buffer, extension: string, personId: num
 
 export async function complete(task: AiTask, personId: number | null, system: string, text: string): Promise<string> {
     const model = await modelFor(task);
-    const max = 1000 + text.length;
+    // Dobór sprawy wymaga namysłu, więc tu myślenie zostaje włączone w każdym modelu.
+    const thinks = task === 'MEETING_CASES' || ('thinks' in model && model.thinks);
+    const max = (thinks ? 8000 : 1000) + text.length;
     let answer: string | undefined, input = 0, output = 0, finished: boolean;
     if (model.provider === 'anthropic') {
         const result: any = await createAnthropicClient(keyOf('anthropic')!).messages.create({
-            model: model.id, max_tokens: max, thinking: { type: 'disabled' }, output_config: { effort: 'low' },
+            model: model.id, max_tokens: max, ...(!thinks && { thinking: { type: 'disabled' } }), output_config: { effort: 'low' },
             system, messages: [{ role: 'user', content: text }],
         } as any);
         answer = result.content?.filter((block: any) => block.type === 'text').map((block: any) => block.text).join('');
@@ -82,7 +92,7 @@ export async function complete(task: AiTask, personId: number | null, system: st
     } else {
         const client = new OpenAI({ apiKey: keyOf('openai'), maxRetries: 0, timeout: 60_000 });
         const result = await client.chat.completions.create({
-            model: model.id, max_completion_tokens: max, reasoning_effort: 'none' as any, store: false,
+            model: model.id, max_completion_tokens: max, reasoning_effort: (thinks ? 'low' : 'none') as any, store: false,
             messages: [{ role: 'system', content: system }, { role: 'user', content: text }],
         }).catch(outOfCredit);
         answer = result.choices[0]?.message.content ?? undefined;

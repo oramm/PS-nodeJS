@@ -88,8 +88,8 @@ type AgentRouteRow = readonly [method: string, path: string, access: AgentRouteA
 export const AGENT_ROUTE_TABLE: readonly AgentRouteRow[] = [
     ['POST', '/client-error', 'zamkniete', 'Techniczna trasa do zgłaszania błędów z przeglądarki.'],
     ['GET', '/admin/bug-events', 'zamkniete', 'Lista błędów aplikacji dla administratora.'],
-    ['GET', '/admin/ai-models', 'zamkniete', 'Wybór modeli AI i ich koszt; dla administratora i kierownika ENVI.'],
-    ['PUT', '/admin/ai-models/:task', 'zamkniete', 'Zmienia model AI czynności; dla administratora i kierownika ENVI.'],
+    ['GET', '/admin/ai-models', 'odczyt', 'Dostawca i model AI każdej czynności w PS i FIDmanie (tasks: task, name, model, models do wyboru, koszt miesiąca). Tylko gdy osoba jest administratorem albo kierownikiem ENVI.'],
+    ['PUT', '/admin/ai-models/:task', 'zapis', 'Tylko na polecenie osoby. Zmienia model czynności dla całej firmy: {model: id z listy models tej czynności albo "off"}. Tylko gdy osoba jest administratorem albo kierownikiem ENVI. Kluczy dostawców tu nie ma.'],
     ['GET', '/pomoc/available', 'odczyt', 'Sprawdza, czy Pomoc w aplikacji jest dostępna.'],
     ['POST', '/pomoc/ask', 'zamkniete', 'Pomoc w aplikacji (płatny model AI) jest dla ludzi, agent jej nie używa.'],
     ['POST', '/login', 'zamkniete', 'Logowanie do systemu.'],
@@ -496,6 +496,7 @@ export const AGENT_ROUTE_TABLE: readonly AgentRouteRow[] = [
     ['POST', '/fidmanMail/draft/upload', 'zamkniete', 'Poczta wyłącznie dla serwera FIDmana.'],
     ['POST', '/fidmanLetters/list', 'zamkniete', 'Lista pism wyłącznie dla serwera FIDmana.'],
     ['POST', '/fidmanLetters/cases', 'zamkniete', 'Sprawy umowy wyłącznie dla serwera FIDmana.'],
+    ['POST', '/fidmanLetters/meetingAi', 'zamkniete', 'Styl notatek i przypisanie do spraw przez API modeli, wyłącznie dla serwera FIDmana.'],
     ['POST', '/eagAccess/check', 'zamkniete', 'Sprawdza dostęp do EAG wyłącznie dla serwera aplikacji.'],
     ['GET', '/sbAccess/eag', 'zamkniete', 'Pokazuje zarządzającym dostęp do EAG.'],
     ['PUT', '/sbAccess/eag/:personId', 'zamkniete', 'Zmienia dostęp do EAG.'],

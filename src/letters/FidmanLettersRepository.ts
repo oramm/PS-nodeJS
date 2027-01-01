@@ -99,6 +99,14 @@ export default class FidmanLettersRepository {
         }));
     }
 
+    /** Otwarte tematy projektu, do którego należy umowa. */
+    static async openTopics(contractId: number) {
+        const rows = await ToolsDb.getQueryCallbackAsync(
+            `SELECT t.Title title FROM Topics t JOIN Contracts k ON k.Id = t.ContractId JOIN Contracts c ON c.ProjectOurId = k.ProjectOurId
+             WHERE c.Id = ? AND t.ClosedAt IS NULL ORDER BY t.Id LIMIT 300`, undefined, [contractId]) as { title: string }[];
+        return rows.map((row) => ToolsDb.sqlToString(row.title) as string);
+    }
+
     /** Te same sprawy dla agenta; opis jak w oknie „Powiąż punkt” w FIDmanie. */
     static async casesForAgent(fidmanContractId: number) {
         const [contract] = await ToolsDb.getQueryCallbackAsync('SELECT Id FROM Contracts WHERE FidmanContractId = ?', undefined, [fidmanContractId]) as { Id: number }[];
