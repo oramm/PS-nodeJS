@@ -15,7 +15,7 @@ const letter = (id: number, isOur: number, day: number, links: Links = {}, mailI
     data: { number: 'P-' + id, description: '', isOur, status: null, registrationDate: date(day).slice(0, 10), creationDate: null } });
 const mail = (id: number, direction: 'IN' | 'OUT', day: number, links: Links = {}, thread = 't' + id): Candidate => ({
     ...common, kind: 'mail', id, date: date(day), thread, attention: 0, active: 1, links,
-    data: { subject: '', from: 'a', snippet: '', mailboxId: 5, direction, regardingLetterId: links.regarding } });
+    data: { subject: '', from: 'a', snippet: '', mailboxId: 5, direction, letters: links.regarding ? [{ id: links.regarding, number: '', role: 'ABOUT' }] : [] } });
 const dispatch = (id: number, state: 'DRAFT' | 'SENT', day: number, links: Links = {}): Candidate => ({
     ...common, kind: 'dispatch', id, date: date(day), copyId: null, numberMatch: 0, links,
     data: { subject: '', mailboxId: 5, state, copyState: 'NONE', createdBy: 8, author: 'A', letterId: links.letter ?? null, regardingLetterId: links.regarding } });
@@ -109,7 +109,7 @@ describe('trasa listy', () => {
     test('szuka pism warunkiem rejestru i oddaje pismo z rejestru, a mailowi kontrakt z aliasem i sprawę', async () => {
         const withIds = mail(3, 'IN', 3);
         Object.assign(withIds.data, { contextContractId: 30, contextCaseId: 40, projectOurId: 'PR' });
-        query.mockImplementation(async (sql: string) => sql.startsWith('WITH') ? [letter(1, 1, 1), withIds]
+        query.mockImplementation(async (sql: string) => sql.startsWith('SET STATEMENT') ? [letter(1, 1, 1), withIds]
             : sql.includes('FROM Contracts c') ? [{ id: 30, number: 'K/1', alias: 'SUW', _type: '{"name":"Żółty"}', _contractors: '[{"id":1,"shortName":"Wodrem"}]' }]
             : sql.includes('FROM Cases') ? [{ id: 40, number: 2, name: null, typeName: 'Raporty', folderNumber: '02', isUnique: 0, milestoneType: 'Nadzór' }]
             : [{ id: 3, attachments: '[{"inline":true},{"inline":false}]' }]);

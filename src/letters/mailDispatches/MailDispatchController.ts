@@ -356,6 +356,8 @@ export default class MailDispatchController extends BaseController<Dispatch, Mai
             const { kind: _kind, mailboxId: _box, sourceMailId: _source, ...fields } = b as Record<string, unknown>;
             Object.assign(d, Validator.fields(d, fields));
         }
+        if (kind === 'FORWARD' && !actor.fidman && (b as { regardingLetterId?: unknown }).regardingLetterId === undefined)
+            d.regardingLetterId = await this.repository.forwardedLetter(box, sourceMailId!, actor);
         const ctx = await this.access(actor, d, boxes);
         this.setPrivacy(actor, d, ctx, b, true);
         const letter = ctx.letter;

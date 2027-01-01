@@ -2,6 +2,7 @@ import { MailReader, privateDispatch, visible } from '../mailboxes/mailPrivacy';
 import mysql from 'mysql2/promise';
 import Setup from '../setup/Setup';
 import ToolsDb from '../tools/ToolsDb';
+import { linkLetterMail } from './letterMails';
 
 /** Operacje na piśmie pod blokadą w transakcji kontrolera. */
 export default class LetterDispatchRepository {
@@ -16,19 +17,20 @@ export default class LetterDispatchRepository {
 
     async lockLetter(conn: mysql.PoolConnection, letterId: number) {
         const rows = (await ToolsDb.getQueryCallbackAsync(
-            `SELECT Id, IsOur, Status, IncomingMailId, ProjectId, DATE_FORMAT(CreationDate, '%Y-%m-%d') AS CreationDay FROM Letters WHERE Id = ? FOR UPDATE`,
+            `SELECT Id, IsOur, Status, ProjectId, DATE_FORMAT(CreationDate, '%Y-%m-%d') AS CreationDay FROM Letters WHERE Id = ? FOR UPDATE`,
             conn,
             [letterId],
         )) as any[];
-        return rows[0] as { Id: number; IsOur: number; Status: string; IncomingMailId: number | null; ProjectId: number | null; CreationDay: string } | undefined;
+        return rows[0] as { Id: number; IsOur: number; Status: string; ProjectId: number | null; CreationDay: string } | undefined;
     }
 
     async markSent(conn: mysql.PoolConnection, letterId: number, mailId: number | null, day: string, editorId: number,
         comment = 'Potwierdzenie z Wysłanych, mail nr ' + mailId): Promise<void> {
         await conn.query(
-            'UPDATE Letters SET Status = ?, RegistrationDate = ?, IncomingMailId = COALESCE(?, IncomingMailId), EditorId = ? WHERE Id = ? AND IsOur = 1',
-            [Setup.OurLetterStatus.SENT, day, mailId, editorId, letterId],
+            'UPDATE Letters SET Status = ?, RegistrationDate = ?, EditorId = ? WHERE Id = ? AND IsOur = 1',
+            [Setup.OurLetterStatus.SENT, day, editorId, letterId],
         );
+        if (mailId) await linkLetterMail(conn, letterId, mailId, 'CARRIES', editorId);
         await conn.query(
             `INSERT INTO LetterEvents (LetterId, EditorId, EventType, Comment)
              SELECT ?, ?, ?, ? FROM DUAL WHERE NOT EXISTS

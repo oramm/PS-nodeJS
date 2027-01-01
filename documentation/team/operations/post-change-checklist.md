@@ -1,3 +1,16 @@
+## 2026-12-31 – MAIL_PISMO-2 – powiązania pism z mailami, wiele do wielu
+
+- Kolejność: kopia bazy, migracja 017 z letters (tabela Letters_Mails i przeniesienie powiązań), serwer, zaraz potem strona. Poza godzinami pracy: do startu nowego serwera stary zapisuje powiązania tylko w starych polach. Bez nowych zmiennych i zależności. Między migracją a wydaniem serwera nie zmieniać ustawień Heroku.
+- Kontrola par, a nie samych liczb. Oba zapytania mają dać 0, po migracji i zaraz po starcie nowego serwera (do naprawy pismo powiązane w tym oknie z poufnym mailem jest jawne):
+  - `SELECT COUNT(*) FROM Letters l WHERE NOT (l.IncomingMailId <=> (SELECT k.IncomingMailId FROM Letters_Mails k WHERE k.LetterId=l.Id AND k.Role='CARRIES' ORDER BY k.Id LIMIT 1));`
+  - `SELECT COUNT(*) FROM IncomingMails m WHERE NOT (m.RegardingLetterId <=> (SELECT k.LetterId FROM Letters_Mails k WHERE k.IncomingMailId=m.Id AND k.Role='ABOUT' ORDER BY k.Id LIMIT 1));`
+- Po wydaniu serwera najpierw kontrola par, dopiero potem ewentualna naprawa. Rozbieżność to zapis starego serwera z okna wydania i obowiązuje stare pole: powiązanie dopisane powtarza INSERT IGNORE z 017, a odpięte albo zamienione trzeba usunąć z Letters_Mails. Zanim ktoś zacznie wiązać maile w nowej wersji, bo wtedy obowiązuje już tabela.
+- Kolumn Letters.IncomingMailId i IncomingMails.RegardingLetterId nie ustawiać ręcznie. Są lustrem dla starej wersji i skilla rejestracji pism, zapisuje je tylko letterMails.ts. Po trwałym skasowaniu maila lustro bywa puste mimo kolejnego maila z pismem. Usunąć je razem z funkcją mirror osobnym wydaniem, gdy wydanie się przyjmie i skill przestanie je czytać.
+- PUT /letter/:id z innym incomingMailId niż zapisany zwraca 409 (dotąd po cichu podmieniał mail). Mail zmienia się w widoku wiadomości.
+- Po wydaniu: pismo z odpowiedzią na maila pokazuje całą rozmowę z powodem przy każdym mailu, przekazanie maila z pismem dostaje „dotyczy pisma”, odpięcie działa. Współpracownik nie widzi numerów pism spoza swoich projektów.
+- Wycofanie strony: w każdej chwili. Wycofanie serwera: najpierw przeliczyć oba stare pola dwoma UPDATE z 017_letters_mails_down (bez DROP). Stary serwer zna jeden mail przy piśmie, więc gdy `SELECT LetterId FROM Letters_Mails WHERE Role='CARRIES' GROUP BY LetterId HAVING COUNT(*)>1` coś zwraca, cofnąć tylko stronę albo świadomie zostawić drugie powiązania w tabeli, niewidoczne do ponownego wydania. Tabeli nie usuwać. Serwera NIE cofać, gdy poniższe zapytanie coś zwraca: stary serwer patrzy tylko na pierwszy mail i pokazałby poufne pismo osobom bez uprawnień. Stary serwer nie zna wpisu 017 w rejestrze migracji, więc jego weryfikacja (migrate.js verify) go odrzuci: przed cofnięciem uzgodnić rejestr.
+  - `SELECT k.LetterId FROM Letters_Mails k JOIN IncomingMails m ON m.Id=k.IncomingMailId LEFT JOIN MailThreadPrivacy p ON p.ThreadKey=COALESCE(m.ThreadKey,m.MessageId) AND p.Confidential=1 WHERE k.Role='CARRIES' GROUP BY k.LetterId HAVING COUNT(p.ThreadKey)>0 AND SUBSTRING_INDEX(GROUP_CONCAT(p.ThreadKey IS NOT NULL ORDER BY k.Id),',',1)='0';`
+
 ## 2026-12-31 – MAIL_PISMO-1, poprawki po odbiorze
 
 - Kolejność: po wspólnym wydaniu poczty i notatek; serwer, potem strona. Bez migracji, zmiennych i zależności. Obie części działają też osobno.

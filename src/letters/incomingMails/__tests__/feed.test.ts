@@ -261,7 +261,7 @@ test('pismo po ID ma ten sam zakres i kopertę co LETTERS', async () => {
     const scope = { projectOurIds: ['A'] };
     boxes.mockResolvedValue([5]);
     query.mockResolvedValueOnce([letter(), mail()]).mockResolvedValueOnce([]).mockResolvedValueOnce([letter()]);
-    await expect(feedLetter(user, scope, '1')).resolves.toEqual({ ...page([letter(), mail()], 'LETTERS').rows[0], drafts: [], regardingMails: [] });
+    await expect(feedLetter(user, scope, '1')).resolves.toEqual({ ...page([letter(), { ...mail(), data: { ...mail().data, letters: [] } } as Candidate], 'LETTERS').rows[0], drafts: [], regardingMails: [] });
     expect(query.mock.calls[0][0]).toContain('AND Letters.Id=1');
     await expect(feedLetter(user, undefined, 2)).rejects.toMatchObject({ status: 404 });
     await expect(feedLetter(user, scope, 2)).rejects.toMatchObject({ status: 404 });
@@ -330,12 +330,17 @@ test('szkic maila o piśmie ma własny wiersz, szkic wysyłki pisma jest znaczni
     expect(page(trash, 'TRASH')).toMatchObject({ rows: [{ dispatch: { deletedBy: 8, deletedAt: date } }], draftCount: 0 });
 });
 
-test('mail roboczy jest przy piśmie bez zmiany jego koperty', () => {
-    const work = mail(12);
-    if (work.kind !== 'mail') throw new Error();
-    work.data.regardingLetterId = 1;
-    const rows = [letter(), mail(), work];
-    const page = feedPage(rows, { filter: 'LETTERS', letterId: 1 }, 8, true);
-    expect(page.rows).toMatchObject([{ envelope: { id: 7 }, regardingMails: [{ id: 12 }] }]);
-    expect(keys(rows, 'MAIL')).toEqual(['mail:12']);
+test('przy piśmie są wszystkie jego maile z powodem, koperta stoi osobno', () => {
+    const linked = (id: number, role: 'CARRIES' | 'ABOUT' | 'THREAD') => {
+        const item = mail(id);
+        if (item.kind !== 'mail') throw new Error();
+        item.data.letters = [{ id: 1, number: 'P-1', role }];
+        return { ...item, thread: 't' + id };
+    };
+    const rows = [letter(), linked(7, 'CARRIES'), linked(12, 'ABOUT'), linked(13, 'THREAD'), linked(14, 'CARRIES'), { ...linked(15, 'THREAD'), active: 0 }, mail(16)];
+    expect(feedPage(rows, { filter: 'LETTERS', letterId: 1 }, 8, true).rows).toMatchObject([{ envelope: { id: 7 },
+        regardingMails: [{ id: 14, role: 'CARRIES' }, { id: 13, role: 'THREAD' }, { id: 12, role: 'ABOUT' }] }]);
+    // Drugi mail niosący pismo nie znika z listy: tylko koperta stoi w wierszu pisma.
+    expect(keys(rows, 'MAIL')).toEqual(['mail:16', 'mail:14', 'mail:13', 'mail:12']);
+    expect(feedPage(rows, { filter: 'MAIL', withoutLetter: true }, 8, true).rows.map(r => r.id)).toEqual([16]);
 });

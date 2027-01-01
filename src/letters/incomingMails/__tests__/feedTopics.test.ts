@@ -6,8 +6,8 @@ const date = '2026-07-01T12:00:00.000Z';
 const base = { inScope: 1, textMatch: 1 };
 const letter = (id: number, links: Links = {}, data = {}, mailId: number | null = null): Candidate => ({ ...base, kind: 'letter', id, mailId, links: { project: 1, contract: 2, ...links },
     data: { number: 'P-' + id, description: 'Opis', isOur: 0, status: null, registrationDate: '2026-07-01', creationDate: '2026-07-01', ...data } } as Candidate);
-const mail = (id: number, thread: string, links: Links = {}): Candidate => ({ ...base, kind: 'mail', id, date, thread, attention: 0, active: 1, links,
-    data: { subject: 's', from: 'a', snippet: '', mailboxId: 5, direction: 'IN' } } as Candidate);
+const mail = (id: number, thread: string, links: Links = {}, role = 'ABOUT'): Candidate => ({ ...base, kind: 'mail', id, date, thread, attention: 0, active: 1, links,
+    data: { subject: 's', from: 'a', snippet: '', mailboxId: 5, direction: 'IN', letters: links.regarding ? [{ id: links.regarding, number: '', role }] : [] } } as Candidate);
 const dispatch = (id: number, links: Links, copyId: number | null = null): Candidate => ({ ...base, kind: 'dispatch', id, date, copyId, numberMatch: 0, links,
     data: { letterId: null, subject: 's', state: 'SENT', copyState: 'OK', createdBy: 8, author: 'A', mailboxId: 5 } } as Candidate);
 const link = (topicId: number, to: Partial<TopicLink>): TopicLink => ({ topicId, title: 'T' + topicId, contractId: 2, closed: false, letterId: null, mailId: null, caseId: null, ...to });
@@ -25,7 +25,13 @@ test('przypisany mail pociąga swój wątek i odpowiedź wysłaną z PS razem z 
         .toEqual({ 'mail:7': '3:DIRECT', 'mail:8': '3:THREAD', 'mail:9': '3:THREAD', 'dispatch:4': '3:THREAD' });
 });
 test('przypisany mail, z którego powstało pismo, przypisuje pismo', () => {
-    expect(reasons([letter(1, {}, {}, 7), mail(7, 'a')], [link(3, { mailId: 7 })])).toMatchObject({ 'letter:1': '3:DIRECT' });
+    expect(reasons([letter(1, { mails: '7,8' }, {}, 7), mail(7, 'a')], [link(3, { mailId: 7 })])).toMatchObject({ 'letter:1': '3:DIRECT' });
+    // Drugi mail tego samego pisma też wystarczy.
+    expect(reasons([letter(1, { mails: '7,8' }, {}, 7), mail(8, 'b')], [link(3, { mailId: 8 })])).toMatchObject({ 'letter:1': '3:DIRECT' });
+});
+test('rozmowa o piśmie z tematu wchodzi do tematu z powodem „ta sama rozmowa”', () => {
+    expect(reasons([letter(1), mail(7, 'a', { regarding: 1 }, 'CARRIES'), mail(8, 'a', { regarding: 1 }, 'THREAD')], [link(3, { letterId: 1 })]))
+        .toEqual({ 'letter:1': '3:DIRECT', 'mail:7': '3:LETTER', 'mail:8': '3:THREAD' });
 });
 test('odpowiedź na pismo jest mocniejszym powodem niż wspólna sprawa rejestrowa', () => {
     expect(reasons([letter(1, { cases: '70' }), letter(2, { cases: '70', related: 'P-1' }, { isOur: 1 })], [link(3, { letterId: 1 }), link(3, { caseId: 70 })]))

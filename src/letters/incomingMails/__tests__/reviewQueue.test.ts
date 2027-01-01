@@ -61,7 +61,7 @@ test('stan skrzynek zna „Moje projekty”', async () => {
     expect(syncableInScope).toHaveBeenLastCalledWith([5], {});
 });
 test('„Przejrzane”: pismo tylko dla osoby z kolejką i z dostępem do pisma', async () => {
-    query.mockImplementation(async (sql: string) => sql.startsWith('WITH ') ? [letter(1, 1)] : { affectedRows: 1 });
+    query.mockImplementation(async (sql: string) => sql.startsWith('SET STATEMENT') ? [letter(1, 1)] : { affectedRows: 1 });
     await expect(reviewLetter(user(), undefined, '1', true)).resolves.toEqual({ id: 1, reviewed: true });
     expect(query).toHaveBeenLastCalledWith(expect.stringContaining('UPDATE Letters SET ReviewedBy=?'), undefined, [8, 1]);
     query.mockClear();

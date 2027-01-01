@@ -4,7 +4,7 @@ const mail = (over: Partial<SentMatchMail> = {}): SentMatchMail => ({
     id: 1, day: '2026-12-10', subject: 'Pismo 7093 w sprawie odbioru', attachmentNames: [], recipients: ['klient@gmina.pl'], hasPdf: true, ...over,
 });
 const letter = (over: Partial<SentMatchCandidate> = {}): SentMatchCandidate => ({
-    id: 10, number: '7093', creationDay: '2026-12-05', status: 'Zatwierdzony', incomingMailId: null, entityEmails: ['klient@gmina.pl'], ...over,
+    id: 10, number: '7093', creationDay: '2026-12-05', status: 'Zatwierdzony', mailIds: [], entityEmails: ['klient@gmina.pl'], ...over,
 });
 
 describe('matchSentLetter', () => {
@@ -23,15 +23,15 @@ describe('matchSentLetter', () => {
     test('LOW bez numeru: jedyne zatwierdzone pismo, adres i data, PDF w mailu', () => {
         expect(matchSentLetter(mail({ subject: 'Odpowiedz' }), [letter()])).toMatchObject({ level: 'LOW', letterId: 10 });
         expect(matchSentLetter(mail({ subject: 'Odpowiedz', hasPdf: false }), [letter()]).level).toBe('NONE');
-        expect(matchSentLetter(mail({ subject: 'Odpowiedz' }), [letter({ incomingMailId: 99 })]).level).toBe('NONE');
+        expect(matchSentLetter(mail({ subject: 'Odpowiedz' }), [letter({ mailIds: [99] })]).level).toBe('NONE');
         expect(matchSentLetter(mail({ subject: 'Odpowiedz' }), [letter(), letter({ id: 11, number: '7094' })]).level).toBe('NONE');
     });
     test('CONFLICT: numer pasuje do kilku pism', () => {
         expect(matchSentLetter(mail({ subject: '7093 i 7094' }), [letter(), letter({ id: 11, number: '7094' })]).level).toBe('CONFLICT');
     });
     test('CONFLICT: pismo powiazane z innym mailem; z tym samym to NONE', () => {
-        expect(matchSentLetter(mail(), [letter({ incomingMailId: 55 })]).level).toBe('CONFLICT');
-        expect(matchSentLetter(mail(), [letter({ incomingMailId: 1 })]).level).toBe('NONE');
+        expect(matchSentLetter(mail(), [letter({ mailIds: [55] })]).level).toBe('CONFLICT');
+        expect(matchSentLetter(mail(), [letter({ mailIds: [1] })]).level).toBe('NONE');
     });
     test('CONFLICT: mail starszy niz pismo; NONE: mail po 45 dniach', () => {
         expect(matchSentLetter(mail({ day: '2026-12-01' }), [letter()]).level).toBe('CONFLICT');

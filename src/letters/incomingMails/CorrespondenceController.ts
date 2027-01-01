@@ -79,6 +79,15 @@ const defaultDeps = (): CorrespondenceDeps => ({
 });
 
 /** Odczyt poczty projektów i przypisania maili do pism i spraw (POCZTA_PROJEKTU-2). IMAP tylko do odczytu. */
+/** Całą transakcję można powtórzyć, bo baza już ją cofnęła. */
+async function retryLocked<T>(work: () => Promise<T>): Promise<T> {
+    for (let attempt = 1; ; attempt++) {
+        try { return await work(); } catch (error: any) {
+            if (attempt >= 3 || !['ER_LOCK_DEADLOCK', 'ER_LOCK_WAIT_TIMEOUT'].includes(error?.code)) throw error;
+        }
+    }
+}
+
 export default class CorrespondenceController {
     constructor(private readonly deps: CorrespondenceDeps = defaultDeps()) {}
 
@@ -159,19 +168,13 @@ export default class CorrespondenceController {
         if (typeof value !== 'boolean') throw new CorrespondenceError('Wybierz stan poufności.', 400);
         if (!canReadConfidential(user.systemRoleName)) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
         const readable = await this.deps.readableMailboxIds(user);
-        for (let attempt = 1; ; attempt++) {
-            try {
-                await this.deps.transaction(async conn => {
-                    const account = await new SbAccessRepository().getPersonAccount(user.enviId, conn);
-                    if (!account?.isActive || !canReadConfidential(account.systemRoleName)
-                        || !await this.deps.repo.setConfidential(conn, id, readable, user.enviId, value))
-                        throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
-                });
-                return { confidential: value };
-            } catch (error: any) {
-                if (attempt >= 3 || !['ER_LOCK_DEADLOCK', 'ER_LOCK_WAIT_TIMEOUT'].includes(error?.code)) throw error;
-            }
-        }
+        await retryLocked(() => this.deps.transaction(async conn => {
+            const account = await new SbAccessRepository().getPersonAccount(user.enviId, conn);
+            if (!account?.isActive || !canReadConfidential(account.systemRoleName)
+                || !await this.deps.repo.setConfidential(conn, id, readable, user.enviId, value))
+                throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
+        }));
+        return { confidential: value };
     }
 
     async setHidden(user: UserData, id: number, hidden: boolean) {
@@ -198,7 +201,7 @@ export default class CorrespondenceController {
         const readable = await this.deps.readableMailboxIds(user);
         // Obca albo nieistniejąca wiadomość to 404, nie 403: nie zdradzamy, że istnieje.
         if (!(await this.deps.repo.visibleMessage(id, readable, 'history', user))) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
-        const rows = await this.deps.repo.threadMessages(id, readable, user, scope);
+        const rows = await this.deps.repo.threadMessages(id, readable, user);
         const locations = await this.deps.repo.locations(rows.map((r) => r.id), readable, user);
         const pilot = dispatchMailboxIds();
         const allowed = readable.filter(id => pilot.has(String(id)));
@@ -249,7 +252,7 @@ export default class CorrespondenceController {
         const states = new Map((await repo.syncStates([...mailboxes.keys()])).map((s) => [s.mailboxId, s]));
         const letters = await repo.letters(ids, scope, user);
         const letterCases = await repo.caseIdsOfLetters(letters.map((l) => l.id));
-        const letterCaseOf = (row: MessageRow) => letterCases.find((lc) => letters.some((l) => l.id === lc.letterId && l.incomingMailId === row.id))?.caseId ?? null;
+        const letterCaseOf = (row: MessageRow) => letterCases.find((lc) => letters.some((l) => l.id === lc.letterId && l.incomingMailId === row.id && l.role !== 'THREAD'))?.caseId ?? null;
         const caseIdOf = (row: MessageRow) => row.caseId ?? letterCaseOf(row);
         const cases = new Map((await repo.cases([...new Set(rows.map(caseIdOf).filter((c): c is number => !!c))], scope)).map((c) => [c.id, c]));
 
@@ -283,8 +286,9 @@ export default class CorrespondenceController {
                     ...syncTimes(state),
                     lastError: state?.error ?? null,
                 },
-                ...(row.regardingLetterId && { _regardingLetter: { id: row.regardingLetterId, number: row.regardingLetterNumber } }),
-                _letters: letters.filter((l) => l.incomingMailId === row.id).map((l) => ({ id: l.id, number: l.number, envelopeLocked: !!l.envelopeLocked })),
+                _letters: letters.filter((l) => l.incomingMailId === row.id && l.role === 'CARRIES').map((l) => ({ id: l.id, number: l.number, envelopeLocked: !!l.envelopeLocked })),
+                // Pisma, których mail dotyczy: wprost (ABOUT) albo przez tę samą rozmowę (THREAD).
+                _aboutLetters: letters.filter((l) => l.incomingMailId === row.id && l.role !== 'CARRIES').map(({ id, number, role }) => ({ id, number, role })),
                 // fromLetter: sprawa wynika z pisma - odpiąć ją można tylko w piśmie, nie w mailu.
                 _case: caseRow ? { id: caseRow.id, name: caseRow.name, _typeFolderNumber_TypeName_Number_Name: caseLabel(caseRow), fromLetter: !row.caseId } : null,
                 // Adresaci i numer kopii OUT, na której stoi propozycja - potwierdzenie odsyła ten numer (r5 B3).
@@ -400,23 +404,29 @@ export default class CorrespondenceController {
     }
 
     async setLetter(user: UserData | undefined, scope: ProjectScope | undefined, id: number, body: unknown) {
-        const { letterId, unlink } = CorrespondenceValidator.letterRequest(body);
+        const { letterId, unlink, role } = CorrespondenceValidator.letterRequest(body);
         const { repo } = this.deps;
         const readable = await this.deps.readableMailboxIds(user);
         if (!(await repo.visibleMessage(id, readable, 'history', user))) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
         await this.requireLetter(letterId, user, scope);
-        return withMutableLetter(letterId, lock => this.deps.transaction(async conn => {
+        return withMutableLetter(letterId, (lock, state) => retryLocked(() => this.deps.transaction(async conn => {
             await this.requireLetter(letterId, user, scope, conn);
-            if (unlink) {
+            const mails = await repo.mailsOfLetter(letterId, conn);
+            const carries = !unlink && role === 'CARRIES';
+            // Pierwszy mail niosący pismo jest dowodem wysłania. Gdy wysyłał PS, nie wskazuje go ani nie zdejmuje człowiek.
+            if ((state === 'SENT' || state === 'ATTEMPTED') && (carries ? !mails.length : mails[0] === id))
+                throw new CorrespondenceError('Kopertą pisma zarządza wysyłka PS.', 409);
+            if (carries) {
+                // Także przy kolejnym mailu: po odpięciu pierwszego zostałby kopertą.
+                if (await repo.forbiddenEnvelope(id, letterId, conn))
+                    throw new CorrespondenceError('Kopia wysyłki z PS nie może być ręcznie przypisana do pisma wychodzącego.', 409);
+            } else if (unlink || mails.includes(id)) {
                 // Odpiąć wolno tylko pismo powiązane z TĄ wiadomością.
                 if (!(await repo.unlinkLetter(letterId, id, conn))) throw new CorrespondenceError('To pismo nie jest powiązane z tą wiadomością.', 409);
-            } else if (await repo.forbiddenEnvelope(id, letterId, conn)) {
-                throw new CorrespondenceError('Kopia wysyłki z PS nie może być ręcznie przypisana do pisma wychodzącego.', 409);
-            } else if (!(await repo.linkLetter(letterId, id, conn))) {
-                throw new CorrespondenceError('To pismo ma już powiązany inny mail.', 409);
             }
+            if (!unlink) await repo.linkLetter(letterId, id, role, user!.enviId, conn);
             return { id, letterId, linked: !unlink };
-        }, lock), false, true);
+        }, lock)));
     }
     static setLetter(user: UserData | undefined, scope: ProjectScope | undefined, id: number, body: unknown) {
         return this.shared.setLetter(user, scope, id, body);
@@ -450,7 +460,7 @@ export default class CorrespondenceController {
                 if (!mail) throw new CorrespondenceError('Nie znaleziono wiadomości.', 404);
                 if (Number(mail.psCopy))
                     throw new CorrespondenceError('Ta wiadomość wyszła z PS. Status pisma zmienia tylko wysyłka pisma z PS, nie mail roboczy.', 409);
-                if (letter.IncomingMailId === id && letter.Status === 'Wysłany') return { id, letterId, status: 'Wysłany', alreadyConfirmed: true };
+                if (letter.Status === 'Wysłany' && (await repo.mailsOfLetter(letterId, conn)).includes(id)) return { id, letterId, status: 'Wysłany', alreadyConfirmed: true };
                 const day = warsawDay(new Date(mail.date));
                 const candidates = await repo.sentCandidates(letter.ProjectId!, day, scope, user, conn);
                 const match = this.matchOne(mail, location.recipientAddresses, candidates);
@@ -471,10 +481,10 @@ export default class CorrespondenceController {
      * Pismo można powiązać z mailem ze skrzynki projektu (`mailProtected`) tylko, gdy wołający czyta któreś jego położenie.
      * Stara koperta skilla (bez położeń i nie z synchronizacji) nie podlega kontroli. Brak zmiany powiązania też.
      */
-    async assertMailLinkAllowed(user: UserData | undefined, mailId: unknown, currentMailId?: number | null, letterId?: number, outgoing = true): Promise<void> {
+    async assertMailLinkAllowed(user: UserData | undefined, mailId: unknown, currentMailIds?: number[], letterId?: number, outgoing = true): Promise<void> {
         if (mailId === undefined || mailId === null || mailId === '') return;
         const id = CorrespondenceValidator.positiveInt(mailId, 'incomingMailId');
-        if (currentMailId === id) return;
+        if (currentMailIds?.includes(id)) return;
         const { repo } = this.deps;
         if (!isSystemAgent(user) && !canReadConfidential(user?.systemRoleName)) {
             if (!await repo.mailReadable(id, await this.deps.readableMailboxIds(user), user))
@@ -484,14 +494,18 @@ export default class CorrespondenceController {
         if (outgoing && await repo.forbiddenEnvelope(id, letterId))
             throw new CorrespondenceError('Kopia wysyłki z PS nie może być ręcznie przypisana do pisma wychodzącego.', 409);
     }
-    static assertMailLinkAllowed(user: UserData | undefined, mailId: unknown, currentMailId?: number | null, outgoing = true) {
-        return this.shared.assertMailLinkAllowed(user, mailId, currentMailId, undefined, outgoing);
+    static assertMailLinkAllowed(user: UserData | undefined, mailId: unknown, currentMailIds?: number[], outgoing = true) {
+        return this.shared.assertMailLinkAllowed(user, mailId, currentMailIds, undefined, outgoing);
     }
 
-    /** Jak wyżej dla edycji istniejącego pisma: porównuje z powiązaniem zapisanym w bazie. */
+    /** Jak wyżej dla edycji istniejącego pisma: porównuje z powiązaniami zapisanymi w bazie. */
     async assertLetterMailLinkAllowed(user: UserData | undefined, letterId: number, mailId: unknown): Promise<void> {
         if (mailId === undefined || mailId === null || mailId === '') return;
-        return this.assertMailLinkAllowed(user, mailId, await this.deps.repo.letterIncomingMailId(letterId), letterId);
+        const mails = await this.deps.repo.mailsOfLetter(letterId);
+        await this.assertMailLinkAllowed(user, mailId, mails, letterId);
+        // Edycja pisma nie podmienia maila po cichu: nie wiadomo, czy ma to być kolejny mail, czy poprawka błędnego.
+        if (mails.length && !mails.includes(Number(mailId)))
+            throw new CorrespondenceError('Pismo ma już inny mail. Błędny najpierw odepnij, a kolejny przypisz do pisma w widoku wiadomości.', 409);
     }
     static assertLetterMailLinkAllowed(user: UserData | undefined, letterId: number, mailId: unknown) {
         return this.shared.assertLetterMailLinkAllowed(user, letterId, mailId);

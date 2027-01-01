@@ -436,7 +436,7 @@ export interface LetterData extends GenericDocumentData {
     responseDueDate?: string;
     responseIKNumber?: string | null;
     addedToApprovedDocumentation?: boolean;
-    /** Koperta: mail przychodzący, z którego pismo zarejestrowano (Letters.IncomingMailId).
+    /** Koperta: mail przychodzący, z którego pismo zarejestrowano. Zapisywany do Letters_Mails z rolą CARRIES.
      *  Jeden mail może być kopertą kilku pism. Puste przy pismach wychodzących. */
     incomingMailId?: number | null;
     /** Czy pismo założył agent. Liczone ze zdarzenia utworzenia (CREATED), nie z autora

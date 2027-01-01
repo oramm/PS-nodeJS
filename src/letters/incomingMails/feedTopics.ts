@@ -46,7 +46,7 @@ export function assignTopics(rows: Candidate[], links: TopicLink[]): Map<string,
     const projects = new Map<number, (ReplyLetter & { row: Candidate })[]>();
     for (const r of rows) {
         if (r.kind !== 'letter') continue;
-        add(r, [...(byLetter.get(r.id) ?? []), ...(byMail.get(r.mailId!) ?? [])], 'DIRECT');
+        add(r, [...(byLetter.get(r.id) ?? []), ...String(r.links?.mails ?? '').split(',').flatMap((id) => byMail.get(Number(id)) ?? [])], 'DIRECT');
         add(r, cases(r), 'CASE');
         const { number, description, status, isOur, registrationDate, creationDate } = r.data;
         const project = r.links?.project ?? 0;
@@ -59,19 +59,19 @@ export function assignTopics(rows: Candidate[], links: TopicLink[]): Map<string,
 
     const threads = new Map<string, TopicLink[]>();
     for (const r of rows) if (r.kind === 'mail' && byMail.has(r.id)) threads.set(r.thread, [...(threads.get(r.thread) ?? []), ...byMail.get(r.id)!]);
-    const letterTopics = (r: Candidate) => [r.links?.letter, r.links?.regarding, r.links?.replies].flatMap((id) => id ? of('letter:' + id) : []);
+    const letterTopics = (ids: (number | null | undefined)[]) => ids.flatMap((id) => id ? of('letter:' + id) : []);
     const mails = new Map<number, Candidate>();
     for (const r of rows) {
         if (r.kind !== 'mail') continue;
         mails.set(r.id, r);
         add(r, byMail.get(r.id), 'DIRECT');
-        add(r, letterTopics(r), 'LETTER');
+        for (const letter of r.data.letters ?? []) add(r, letterTopics([letter.id]), letter.role === 'THREAD' ? 'THREAD' : 'LETTER');
         add(r, threads.get(r.thread), 'THREAD');
         add(r, cases(r), 'CASE');
     }
     for (const r of rows) {
         if (r.kind !== 'dispatch') continue;
-        add(r, letterTopics(r), 'LETTER');
+        add(r, letterTopics([r.links?.letter, r.links?.regarding, r.links?.replies]), 'LETTER');
         if (r.links?.source) add(r, of('mail:' + r.links.source), 'THREAD');
         add(r, cases(r), 'CASE');
         // Wysyłka i jej kopia ze skrzynki to jedna pozycja listy.

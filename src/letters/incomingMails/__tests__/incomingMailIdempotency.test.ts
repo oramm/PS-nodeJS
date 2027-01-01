@@ -133,7 +133,7 @@ describe('wiersz założony przez synchronizację poczty (AgentRegisteredAt NULL
         expect(result.isNew).toBe(true);
         // pkt 16: przejęcie atomowe z warunkiem braku pisma w tej samej instrukcji
         const claim = (ToolsDb.getQueryCallbackAsync as jest.Mock).mock.calls[3];
-        expect(claim[0]).toMatch(/AgentRegisteredAt IS NULL AND NOT EXISTS \(SELECT 1 FROM Letters WHERE Letters.IncomingMailId = \?\)/);
+        expect(claim[0]).toMatch(/AgentRegisteredAt IS NULL AND NOT EXISTS \(SELECT 1 FROM Letters_Mails lk WHERE lk.IncomingMailId = \? AND lk.Role = 'CARRIES'\)/);
         expect(claim[2]).toEqual([614, 77, 77]);
     });
 

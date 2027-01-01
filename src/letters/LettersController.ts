@@ -42,6 +42,7 @@ import {
     syncCaseShortcutNames,
 } from './resolveShortcutParentId';
 import { isCasesOnlyEdit, LetterDbEditContext, stampDispatchDate } from './letterEditScope';
+import { linkLetterMail } from './letterMails';
 import EntitiesController from '../entities/EntitiesController';
 import LetterCaseAssociationsController from './associations/LetterCaseAssociationsController';
 import MilestoneRepository from '../contracts/milestones/MilestoneRepository';
@@ -415,6 +416,8 @@ export default class LettersController extends BaseController<
         return await ConsolidationGuard.letterCreate(letter._cases.map(item => item.id), async (conn: mysql.PoolConnection) => {
             // 1. Dodaj główny rekord Letter do bazy
             await instance.repository.addInDb(letter, conn, true);
+            if (letter._incomingMailId)
+                await linkLetterMail(conn, letter.id!, letter._incomingMailId, 'CARRIES', letter.editorId ?? null);
 
             // 2. Dla OurLetter: ustaw number = id
             // WAŻNE: Nowy OurLetter przychodzi bez number (undefined) - ustawiamy go tutaj po zapisie
@@ -900,10 +903,12 @@ export default class LettersController extends BaseController<
             // Pusta tablica przechodzi dalej celowo: `ToolsDb.editInDb` rzuca
             // wtedy „No fields to update!" i tak ma zostać. Cichy brak zapisu
             // byłby gorszy od błędu.
+            // Mail niosący pismo to powiązanie, nie kolumna.
+            const isMail = (field: string) => field.toLowerCase() === 'incomingmailid';
             const hasDbColumnsToUpdate =
                 !fieldsToUpdate ||
                 fieldsToUpdate.length === 0 ||
-                fieldsToUpdate.some((field) => !field.startsWith('_'));
+                fieldsToUpdate.some((field) => !field.startsWith('_') && !isMail(field));
 
             // Sekwencyjnie, nie `Promise.all`. Gdy zapis wiersza pisma padnie,
             // `Promise.all` odrzuca od razu, transakcja jest wycofywana, ale
@@ -914,10 +919,12 @@ export default class LettersController extends BaseController<
                     letter,
                     conn,
                     true,
-                    fieldsToUpdate
+                    fieldsToUpdate?.filter((field) => !isMail(field))
                 );
                 console.log('letterData edited');
             }
+            if (letter._incomingMailId && (!fieldsToUpdate || fieldsToUpdate.some(isMail)))
+                await linkLetterMail(conn, letter.id!, letter._incomingMailId, 'CARRIES', letter.editorId ?? null);
 
             if (shouldUpdateCases) {
                 await this.editCaseAssociations(letter, conn);
@@ -1061,7 +1068,7 @@ export default class LettersController extends BaseController<
         return Lifecycle.queued(() => withMutableLetter(letter.id, async (_conn, state) => {
             if (state === 'SENT' || state === 'ATTEMPTED') {
                 // Kopia może zostać potwierdzona w trakcie edycji. Nie zapisuj starej koperty z DTO.
-                delete letter.incomingMailId;
+                delete letter._incomingMailId;
                 fieldsToUpdate = fieldsToUpdate?.filter(field => field.toLowerCase() !== 'incomingmailid');
                 if (fieldsToUpdate?.length === 0) return;
             }

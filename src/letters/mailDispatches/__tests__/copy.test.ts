@@ -64,7 +64,7 @@ test('porcje raw do 4 MiB i weryfikacja rzeczywistego położenia przed usunięc
 
 test.each([0, 1])('potwierdzenie kopii pod kluczem pochodnym wymaga wpisu próby (%i)', async affectedRows => {
     const query = jest.fn().mockResolvedValueOnce([[{ IncomingMailId: 71 }]])
-        .mockResolvedValueOnce([{ affectedRows: 1 }]).mockResolvedValueOnce([{ affectedRows }]);
+        .mockResolvedValueOnce([{ affectedRows: 1 }]).mockResolvedValueOnce([{ affectedRows }]).mockResolvedValue([[]]);
     const d = { id: 9, mailboxId: 1, attempt: 2, messageId: id } as any;
     const result = new MailDispatchRepository().confirmCopy({ query } as any, d, 'Sent', '10', 7, 71);
     if (affectedRows) await expect(result).resolves.toBe(true);
@@ -79,9 +79,10 @@ test.each([0, 1])('potwierdzenie kopii pod kluczem pochodnym wymaga wpisu próby
 
 test('potwierdzenie kopii zapisuje sprawę i powiązanie robocze w tej samej transakcji', async () => {
     const query = jest.fn().mockResolvedValueOnce([[{ IncomingMailId: 71 }]]).mockResolvedValue([{ affectedRows: 1 }]);
-    const d = { id: 9, mailboxId: 1, attempt: 2, messageId: id, caseId: 31, regardingLetterId: 88 } as any;
+    const d = { id: 9, mailboxId: 1, attempt: 2, messageId: id, caseId: 31, regardingLetterId: 88, claimedBy: 7 } as any;
     expect(await new MailDispatchRepository().confirmCopy({ query } as any, d, 'Sent', '10', 7, 71)).toBe(true);
-    expect(query).toHaveBeenCalledWith(expect.stringContaining('UPDATE IncomingMails SET CaseId'), [31, 88, 71]);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('UPDATE IncomingMails SET CaseId'), [31, 71]);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO Letters_Mails'), [88, 71, 'ABOUT', 7]);
 });
 
 test('P1.1 ochrona obejmuje pierwotny identyfikator przy kluczu pochodnym', () => {
@@ -90,7 +91,9 @@ test('P1.1 ochrona obejmuje pierwotny identyfikator przy kluczu pochodnym', () =
 test('P2.3 późna kopia uzupełnia wyłącznie puste pola', async () => {
     const query = jest.fn().mockResolvedValueOnce([[{ IncomingMailId: 71 }]]).mockResolvedValue([{ affectedRows: 1 }]);
     await new MailDispatchRepository().confirmCopy({ query } as any, { caseId: 4, regardingLetterId: 9 } as any, 'Sent', '2', 1, 71);
-    expect(query.mock.calls[3][0]).toContain('COALESCE(CaseId,');
-    expect(query.mock.calls[3][0]).toContain('CaseManuallySet');
-    expect(query.mock.calls[3][0]).toContain('COALESCE(RegardingLetterId,');
+    const sql = query.mock.calls.map(call => String(call[0])), at = sql.findIndex(text => text.includes('SET CaseId='));
+    expect(sql[at]).toContain('COALESCE(CaseId,');
+    expect(sql[at]).toContain('CaseManuallySet');
+    // Kolejność blokad: pismo, mail, dopiero potem zmiana maila. Odwrotna zakleszcza się z powiązaniem robionym przez człowieka.
+    expect(at).toBeGreaterThan(sql.findIndex(text => text.includes('FROM Letters WHERE Id=? FOR UPDATE')));
 });

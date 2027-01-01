@@ -131,6 +131,13 @@ test('kosz zwalnia wszystkie klucze pisma i oddziela treść od historii prób',
     expect(query.mock.calls[2][0]).toContain('Attempt=0');
     expect(query).toHaveBeenCalledTimes(3);
 });
+test('przekazanie maila z jednym pismem dostaje „dotyczy pisma”, które osoba może odłączyć', async () => {
+    const query = ToolsDb.getQueryCallbackAsync as jest.Mock;
+    const forwarded = (rows: object[]) => { query.mockResolvedValue(rows); return new Repository().forwardedLetter(box as any, 71, actor); };
+    expect(await forwarded([{ id: 9 }])).toBe(9);
+    expect(await forwarded([{ id: 9 }, { id: 10 }])).toBeNull();
+    expect(await forwarded([])).toBeNull();
+});
 test('robocze powiązanie nie zajmuje formalnego zlecenia', async () => {
     await service.createDraft(actor, { ...input, regardingLetterId: 9 });
     Object.assign(repo, { recipients: async () => [] });

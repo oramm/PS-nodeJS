@@ -15,8 +15,13 @@ import { addressBook } from '../letters/mailDispatches/addressBook';
 import MailDispatchRepository from '../letters/mailDispatches/MailDispatchRepository';
 import type { Dispatch } from '../letters/mailDispatches/dispatchDraft';
 import LetterRepository from '../letters/LetterRepository';
+import { linkLetterMail, LetterMailRole, mailsOfLetter, unlinkLetterMail } from '../letters/letterMails';
 import LetterFilesRepository from '../letters/letterFiles/LetterFilesRepository';
 import CaseEventRepository from '../contracts/milestones/cases/caseEvents/CaseEventRepository';
+import FidmanMailRepository from '../letters/fidmanMail/FidmanMailRepository';
+import { correspondenceFeed, feedLetter } from '../letters/incomingMails/FeedController';
+import MailboxController from '../mailboxes/MailboxController';
+import TopicRepository from '../topics/TopicRepository';
 import { roleReachesRoute } from '../setup/Sessions/projectScopedPolicy';
 
 // yarn ts-node src/scripts/test-mail-privacy.ts z jawnym lokalnym celem.
@@ -64,15 +69,15 @@ async function concurrentReview(a: PoolConnection) {
 async function main() {
     assert.equal(process.env.NODE_ENV, 'development');
     assert.equal(process.env.DB_HOST, '127.0.0.1');
-    assert.equal(process.env.DB_NAME, 'envikons_pisma');
+    assert.match(process.env.DB_NAME ?? '', /^envikons_\w*pism/); // tylko lokalna kopia do prób
     assert.equal(process.env.DB_PORT, '3306');
     const conn = await ToolsDb.pool.getConnection();
     try {
         await concurrentReview(conn);
         const sql = (s: string) => conn.query(s);
         const tables = ['Projects','Mailboxes','Contracts','Cases','CaseTypes','Milestones','Persons_Contracts',
-            'Letters','Letters_Entities','Letters_Cases','Entities','Persons','PersonAccounts','IncomingMails','MailboxMessages',
-            'MailDispatches','MailThreadPrivacy','MailDispatchAttempts','Topics_Mails','LetterEvents','Offers',
+            'Letters','Letters_Mails','Letters_Entities','Letters_Cases','Entities','Persons','PersonAccounts','IncomingMails','MailboxMessages',
+            'MailDispatches','MailThreadPrivacy','MailDispatchAttempts','Topics','Topics_Mails','Topics_Letters','Topics_Cases','MailContractAssignments','MailPersonReads','LetterEvents','Offers',
             'OurContractsData','Contracts_Entities','ContactAddresses','Cities','MilestoneTypes','ContractTypes',
             'Meetings','MeetingArrangements','ContractMeetingNotes','DocumentSignatures'];
         for (const t of tables) {
@@ -95,8 +100,9 @@ async function main() {
             const sync = new MailboxMessageRepository();
             const letters = new LetterRepository();
             const letter = async (id: number, incoming: number | null) => {
-                await conn.query(`INSERT INTO Letters (Id,ProjectId,Number,IsOur,CreationDate,RegistrationDate,LetterFilesCount,Status,RelatedLetterNumber,ResponseDueDate,ResponseIKNumber,IncomingMailId,EditorId)
-                    VALUES (?,1,?,?,CURDATE(),CURDATE(),0,'Test','',CURDATE(),'',?,1)`, [id, 'TEST'+id, +!incoming, incoming]);
+                await conn.query(`INSERT INTO Letters (Id,ProjectId,Number,IsOur,CreationDate,RegistrationDate,LetterFilesCount,Status,RelatedLetterNumber,ResponseDueDate,ResponseIKNumber,EditorId)
+                    VALUES (?,1,?,?,CURDATE(),CURDATE(),0,'Test','',CURDATE(),'',1)`, [id, 'TEST'+id, +!incoming]);
+                if (incoming) await linkLetterMail(conn, id, incoming, 'CARRIES', 1);
                 await conn.query("INSERT INTO Letters_Entities (LetterId,EntityId,LetterRole) VALUES (?,1,'MAIN')", [id]);
                 await conn.query('INSERT INTO Letters_Cases (LetterId,CaseId) VALUES (?,1)', [id]);
             };
@@ -144,7 +150,7 @@ async function main() {
                 const range = role === SystemRoleName.ENVI_COOPERATOR ? scope : undefined;
                 const check = (v: unknown, label: string) => assert.equal(Boolean(v), staff, role + ' ' + label);
                 check(await repo.mailReadable(first, [1], user), 'id');
-                assert.equal((await repo.threadMessages(first, [1], user, range)).length, staff ? 2 : 0, 'wątek');
+                assert.equal((await repo.threadMessages(first, [1], user)).length, staff ? 2 : 0, 'wątek');
                 check(await repo.visibleMessage(first, [1], 'active', user), 'aktywna wiadomość');
                 check((await deliveries.find({ id: 1, summaryFor: { user, scope: range } }, conn)).length, 'szkic ze źródła');
                 check((await feedCandidates(user, range, [1], [1], { filter: 'ALL', related: { kind: 'mail', id: first, mode: 'DIRECT' } })).length, 'powiązane');
@@ -205,7 +211,7 @@ async function main() {
             await repo.setConfidential(conn, first, [1], 1, false);
             assert.equal(await letters.canExport(1), true);
             assert.ok(await new LetterFilesRepository().letter(1, coop, scope), 'pliki po zdjęciu poufności');
-            assert.equal((await repo.threadMessages(first, [1], coop, scope)).length, 2);
+            assert.equal((await repo.threadMessages(first, [1], coop)).length, 2);
             assert.equal((await countDrafts(coop, scope, [1])).draftCount, 1);
             await sql('UPDATE MailDispatches SET RegardingLetterId=1 WHERE Id=1');
             assert.equal((await letterDraftCounts(coop, scope, [1], [1])).get(1), 1);
@@ -273,6 +279,97 @@ async function main() {
             }
             console.log('SQL OK — maskowanie numerów, przekazania, szkice i próby w toku');
             console.log('SQL OK — zdjęcie, obie strony scalenia i odpowiedź przed kopią');
+
+            // Wymiana maili wokół dwóch pism: koperta, odpowiedź, przekazanie dalej, odpowiedź na nie, drugi raz to samo pismo.
+            await sql("INSERT INTO Projects (Id,OurId,Name,Status,LettersGdFolderId) VALUES (2,'OBCY','Obcy','Test','test')");
+            await sql("INSERT INTO Contracts (Id,Name,ProjectOurId,MeetingProtocolsGdFolderId,MaterialCardsGdFolderId) VALUES (2,'Obcy','OBCY','test','test')");
+            await sql("INSERT INTO Milestones (Id,Name,ContractId,Status) VALUES (2,'Obcy',2,'Test')");
+            await sql('INSERT INTO Cases (Id,MilestoneId,TypeId) VALUES (2,2,1)');
+            await sql("INSERT INTO Mailboxes (Id,Code,Address,ProjectId,PasswordVersion,StatusCode,CreatedAt) VALUES (2,'obca','obca@example.org',2,1,'ACTIVE','2025-01-01')");
+            await sql('UPDATE Contracts SET FidmanContractId=77 WHERE Id=1');
+            const envelope = await receive(20, '<k1@test>');
+            const answer = await receive(21, '<k2@test>', '<k1@test>', true);
+            const passed = await receive(22, '<k3@test>', undefined, true);
+            const passedAnswer = await receive(23, '<k4@test>', '<k3@test>');
+            const again = await receive(24, '<k5@test>');
+            const foreign = await receive(25, '<k6@test>', '<k3@test>');
+            await conn.query('UPDATE MailboxMessages SET MailboxId=2 WHERE IncomingMailId=?', [foreign]);
+            for (const id of [20, 21, 22]) await letter(id, null);
+            await sql('UPDATE Letters SET ProjectId=2 WHERE Id=22');
+            await sql('UPDATE Letters_Cases SET CaseId=2 WHERE LetterId=22');
+            const link = (id: number, mail: number, role: LetterMailRole) => linkLetterMail(conn, id, mail, role, 1);
+            await link(20, envelope, 'CARRIES');
+            await link(21, envelope, 'CARRIES');
+            await link(20, passed, 'ABOUT');
+            await link(20, again, 'ABOUT');
+            await link(20, again, 'CARRIES');
+            await link(20, again, 'ABOUT'); // osłabić można tylko przez odpięcie
+            await link(22, envelope, 'ABOUT');
+            MailboxController.readableMailboxIds = async () => [1];
+            process.env.MAIL_DISPATCH_MAILBOX_IDS = '1';
+            const staffUser = reader(SystemRoleName.ENVI_EMPLOYEE);
+            const about = async (id: number, user = coop) => {
+                const row = await feedLetter(user, scope, id) as any;
+                return [row.envelope?.id, Object.fromEntries(row.regardingMails.map((m: any) => [m.id, m.role]))];
+            };
+            assert.deepEqual(await about(20), [envelope, { [answer]: 'THREAD', [passed]: 'ABOUT', [passedAnswer]: 'THREAD', [again]: 'CARRIES' }]);
+            assert.deepEqual(await about(21), [envelope, { [answer]: 'THREAD' }]);
+            const lettersOf = async (id: number, user: UserData, range?: typeof scope) =>
+                (await repo.letters([id], range, user)).map(l => l.id + ':' + l.role);
+            assert.deepEqual(await lettersOf(envelope, coop, scope), ['20:CARRIES', '21:CARRIES'], 'obce pismo poza zakresem');
+            assert.deepEqual(await lettersOf(envelope, staffUser), ['20:CARRIES', '21:CARRIES', '22:ABOUT']);
+            assert.deepEqual(await lettersOf(passedAnswer, coop, scope), ['20:THREAD']);
+            const list = async (body: object, user = coop) => (await correspondenceFeed(user, scope, body)).rows as any[];
+            const mailRows = (await list({ filter: 'MAIL' })).filter(row => row.id >= envelope);
+            assert.deepEqual(mailRows.map(row => [row.id, row.messagesInThread]).sort((a, b) => a[0] - b[0]), [[answer, 1], [passedAnswer, 2], [again, 1]]);
+            assert.ok(mailRows.every(row => row.mail.letters.every((l: any) => l.id !== 22)), 'numer obcego pisma');
+            assert.equal((await list({ filter: 'MAIL', withoutLetter: true })).filter(row => row.id >= envelope).length, 0);
+            const [[{ number }]] = await conn.query('SELECT Number number FROM Letters WHERE Id=20') as any;
+            const found = (await list({ filter: 'MAIL', searchText: number })).map(row => row.id);
+            assert.ok(found.includes(answer) && found.includes(passedAnswer), 'numer pisma znajduje też odpowiedzi z rozmowy');
+            // Klucz rozmowy starych wiadomości bywa pusty.
+            await conn.query('UPDATE IncomingMails SET ThreadKey=NULL WHERE Id=?', [envelope]);
+            assert.deepEqual(await about(21), [envelope, { [answer]: 'THREAD' }]);
+
+            await sql("INSERT INTO Topics (Id,ContractId,Title) VALUES (1,1,'Temat')");
+            await TopicRepository.setItem(1, { kind: 'mail', id: envelope, assigned: true } as any, conn);
+            const inTopic = async () => (await list({ filter: 'ALL', topicId: 1 }, staffUser))
+                .map(row => row.key + '=' + row.topics.find((t: any) => t.id === 1).by).sort();
+            assert.deepEqual(await inTopic(), [`letter:20=DIRECT`, `letter:21=DIRECT`, `mail:${answer}=THREAD`, `mail:${passedAnswer}=THREAD`, `mail:${again}=LETTER`].sort());
+            const board = async () => (await conn.query(`SELECT LetterId id FROM Topics_Letters WHERE TopicId=1 ORDER BY 1`))[0] as any[];
+            await TopicRepository.setItem(1, { kind: 'letter', id: 20, assigned: false } as any, conn);
+            assert.deepEqual((await board()).map(row => row.id), [21], 'drugie pismo z tego maila zostaje w temacie');
+            assert.deepEqual((await inTopic()).filter(key => key.startsWith('letter')), ['letter:21=DIRECT']);
+
+            // Odczyty FIDmana idą przez pulę, a tabele tymczasowe widzi tylko to połączenie.
+            const pool = ToolsDb.pool, poolQuery = pool.query;
+            pool.query = conn.query.bind(conn) as typeof pool.query;
+            const threads = await new FidmanMailRepository(coop, 1, 'TEST').page(1, '', 1).finally(() => { pool.query = poolQuery; });
+            assert.deepEqual(threads.map(row => row.id).filter(id => id >= envelope).sort(), [answer, passedAnswer, again].sort(), 'rozmowy umowy w FIDmanie');
+
+            await repo.setConfidential(conn, passed, [1], 1, true);
+            assert.deepEqual(await about(20), [envelope, { [answer]: 'THREAD', [again]: 'CARRIES' }], 'poufny mail o piśmie znika, pismo zostaje');
+            await repo.setConfidential(conn, passed, [1], 1, false);
+            await repo.setConfidential(conn, again, [1], 1, true);
+            await assert.rejects(about(20), { status: 404 }, 'drugi mail niosący pismo też czyni je poufnym');
+            assert.ok((await about(20, staffUser)));
+            assert.deepEqual(await lettersOf(answer, coop, scope), ['21:THREAD']);
+            await repo.setConfidential(conn, again, [1], 1, false);
+
+            await unlinkLetterMail(conn, 20, envelope);
+            assert.deepEqual(await about(20), [again, { [passed]: 'ABOUT', [passedAnswer]: 'THREAD' }], 'po odpięciu kopertą jest następny');
+            assert.deepEqual(await lettersOf(answer, coop, scope), ['21:THREAD']);
+            const [[mirrored]] = await conn.query('SELECT IncomingMailId id FROM Letters WHERE Id=20') as any;
+            assert.equal(mirrored.id, again);
+            await link(20, envelope, 'CARRIES'); // starszy mail (niższy numer) dopisany później nie zostaje kopertą
+            assert.deepEqual(await mailsOfLetter(conn, 20), [again, envelope]);
+            assert.equal((await about(20))[0], again);
+            await letter(24, passedAnswer); // drugie pismo w rozmowie o piśmie 20
+            const letters20 = (await list({ filter: 'LETTERS', searchText: number }, staffUser)).map(row => row.key);
+            assert.deepEqual(letters20, ['letter:20'], 'szukanie numeru nie pokazuje innego pisma z tej samej rozmowy');
+            await conn.query('UPDATE MailboxMessages SET DeletedAt=UTC_TIMESTAMP() WHERE IncomingMailId IN (?)', [[envelope, passed]]);
+            assert.deepEqual((await about(20, staffUser))[1], { [envelope]: 'CARRIES', [answer]: 'THREAD', [passedAnswer]: 'THREAD' }, 'skasowany mail z pismem zostaje przy piśmie, skasowany mail o piśmie znika');
+            console.log('SQL OK — wymiana maili przy piśmie, na liście, w temacie i w FIDmanie');
         });
     } finally {
         await conn.rollback();

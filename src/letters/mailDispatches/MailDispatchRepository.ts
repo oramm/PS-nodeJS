@@ -7,6 +7,7 @@ import BaseRepository from '../../repositories/BaseRepository';
 import ToolsDb from '../../tools/ToolsDb';
 import { Box, Dispatch, Draft, Letter, Location } from './dispatchDraft';
 import { letterListAccess } from '../letterListAccess';
+import { envelopeOf, lettersOfMail, linkLetterMail } from '../letterMails';
 import type { Actor } from './MailDispatchController';
 import type { LetterSignature } from './signedLetter';
 import { makeProjectScopeCondition } from '../../tools/ProjectScope';
@@ -105,7 +106,7 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
         const rows = await ToolsDb.getQueryCallbackAsync(
             `SELECT l.Id id,l.IsOur isOur,l.Number number,l.Description description,l.Status status,l.GdFolderId folder,
                 l.GdDocumentId document,${letterReference(actor?.user, 'l.RelatedLetterNumber')} related,l.LastUpdated lastUpdated,
-                l.IncomingMailId incomingMailId,${letterReference(actor?.user, 'l.ResponseIKNumber')} responseNumber,l.ResponseDueDate responseDueDate,
+                ${envelopeOf('l.Id')} incomingMailId,${letterReference(actor?.user, 'l.ResponseIKNumber')} responseNumber,l.ResponseDueDate responseDueDate,
                 l.CreationDate creationDate,l.RegistrationDate registrationDate,
                 (SELECT SignedGdFileId FROM DocumentSignatures WHERE SourceType='LETTER' AND LetterId=l.Id ORDER BY Id DESC LIMIT 1) signed
              FROM Letters l WHERE l.Id=? AND l.ProjectId=? AND (? IS NULL OR ? IN (${contracts}))
@@ -158,9 +159,16 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
     async candidates(box: Box, related: string | null, source: number | null, actor: Actor) {
         return (await ToolsDb.getQueryCallbackAsync(
             `SELECT l.Id id,l.Number number,l.Description description FROM Letters l WHERE l.IsOur=0 AND l.ProjectId=?
-             AND (l.Number=? OR l.IncomingMailId=?) AND (? IS NULL OR ? IN (${contracts}))
+             AND (l.Number=? OR l.Id IN (SELECT lk.LetterId FROM Letters_Mails lk WHERE lk.IncomingMailId=? AND lk.Role='CARRIES')) AND (? IS NULL OR ? IN (${contracts}))
              AND ${visibleLetter(actor, 'l.Id')}`,
             undefined, [box.projectId, related, source, box.contractId, box.contractId])) as Pick<Letter, 'id' | 'number' | 'description'>[];
+    }
+    /** Pismo, z którym wiąże przekazywany mail, o ile jest dokładnie jedno: ponowne przekazanie widać wtedy przy tym piśmie. */
+    async forwardedLetter(box: Box, source: number, actor: Actor): Promise<number | null> {
+        const rows = (await ToolsDb.getQueryCallbackAsync(
+            `SELECT l.Id id FROM ${lettersOfMail('l', '?')} AND l.ProjectId=? AND (? IS NULL OR ? IN (${contracts})) AND ${visibleLetter(actor, 'l.Id')} LIMIT 2`,
+            undefined, [source, box.projectId, box.contractId, box.contractId])) as { id: number }[];
+        return rows.length === 1 ? rows[0].id : null;
     }
     async mailboxAddresses(ids: number[]) {
         if (!ids.length) return [];
@@ -336,13 +344,13 @@ export default class MailDispatchRepository extends BaseRepository<Dispatch> {
             [folder, validity, uid, mailId, d.id, d.attempt, d.messageId]);
         if (result.affectedRows !== 1) return false;
         await this.attempt(d, { IncomingMailId: mailId }, conn);
-        if (d.caseId || d.regardingLetterId) {
-            await conn.query(`UPDATE IncomingMails SET CaseId=IF(CaseManuallySet,CaseId,COALESCE(CaseId,(SELECT Id FROM Cases WHERE Id=?))),
-                RegardingLetterId=COALESCE(RegardingLetterId,(SELECT Id FROM Letters WHERE Id=?)) WHERE Id=?`,
-                [d.caseId ?? null, d.regardingLetterId ?? null, mailId]);
-        }
-        await conn.query(`UPDATE Letters l JOIN MailDispatches d ON d.LetterId=l.Id
-            SET l.IncomingMailId=? WHERE d.Id=? AND d.State='SENT' AND l.IncomingMailId IS NULL`, [mailId, d.id]);
+        if (d.regardingLetterId) await linkLetterMail(conn, d.regardingLetterId, mailId, 'ABOUT', d.claimedBy);
+        // Przed przyjęciem wysyłki kopertę dopisze markSent.
+        const [sent] = await conn.query<mysql.RowDataPacket[]>("SELECT LetterId FROM MailDispatches WHERE Id=? AND State='SENT' AND LetterId IS NOT NULL", [d.id]);
+        if (sent.length) await linkLetterMail(conn, sent[0].LetterId, mailId, 'CARRIES', d.claimedBy);
+        // Po powiązaniach: one blokują najpierw pismo, potem mail.
+        if (d.caseId) await conn.query(
+            'UPDATE IncomingMails SET CaseId=IF(CaseManuallySet,CaseId,COALESCE(CaseId,(SELECT Id FROM Cases WHERE Id=?))) WHERE Id=?', [d.caseId, mailId]);
         await conn.query('DELETE FROM MailDispatchUploads WHERE DispatchId=?', [d.id]);
         await conn.query('DELETE FROM MailDispatchRaw WHERE MessageId=?', [d.messageId]);
         return true;
